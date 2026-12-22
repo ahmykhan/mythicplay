@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { Actor, CHUTE, FALL, GROUND, PLANE, bodyHeight, descend, eyeHeight } from "./actor";
 import type { AudioEngine } from "./audio";
-import { WEAPONS, WEAPON_ORDER, type LevelConfig, type WeaponId } from "./config";
+import { MOVE, WEAPONS, WEAPON_ORDER, type LevelConfig, type WeaponId } from "./config";
 import type { Effects } from "./effects";
 import { gunSkinGeometry, type OutfitDef } from "./cosmetics";
 import { MUZZLE_Z } from "./models";
@@ -88,6 +88,11 @@ export class LocalPlayer {
   shake = 0;
   slideT = 0;
   tacSprint = false;
+  /** tactical-sprint stamina, 0..1 (drained by tac-sprint, refills after a delay) */
+  stamina = 1;
+  private slideElapsed = 0;
+  private stamDelay = 0;
+  private tacExhausted = false;
   sprinting = false;
   private cooldown = 0;
   private switchT = 0;
@@ -309,6 +314,7 @@ export class LocalPlayer {
   /* -------------------------------------------------------------- update */
 
   update(dt: number, f: LocalFrame) {
+    dt = Math.min(dt, 0.05); // never tunnel physics on a lag spike
     const { input } = this.d;
     const me = this.me;
     this.t += dt;
@@ -549,6 +555,7 @@ export class LocalPlayer {
     const move = f.blocked ? { x: 0, y: 0, sprint: false } : input.move();
     const moving = Math.hypot(move.x, move.y);
     const crouchPressed = input.consume("crouch");
+    const sprintEdge = input.takeSprintEdge();
     if (input.consume("prone")) me.stance = me.stance === 2 ? 0 : 2;
     let jump = input.consume("jump") && !f.blocked;
 
@@ -558,7 +565,24 @@ export class LocalPlayer {
     if (!move.sprint || move.y < 0.4 || (this.sprintOut <= 0 && !input.aiming() && !input.firing())) this.sprintCancel = false;
     this.sprinting = !this.sprintCancel && move.sprint && move.y > 0.4 && this.aimT < 0.5 && this.heal < 0 && !this.firing && me.stance === 0 && this.slideT <= 0;
     this.sprintTime = this.sprinting ? this.sprintTime + dt : 0;
-    this.tacSprint = this.sprintTime > 1.0;
+    // double-tap Shift engages tactical sprint immediately; otherwise it builds up while sprinting
+    if (input.takeDoubleTapSprint() && this.sprinting) this.sprintTime = Math.max(this.sprintTime, MOVE.tacEngageTime);
+    this.tacSprint = this.sprinting && this.sprintTime >= MOVE.tacEngageTime && !this.tacExhausted && this.stamina > 0.01;
+    // stamina: tac-sprint drains it; it refills after a short delay, and an emptied bar
+    // must recover to tacResumeAt before tac-sprint works again
+    this.stamDelay = Math.max(0, this.stamDelay - dt);
+    if (this.tacSprint) {
+      this.stamina = Math.max(0, this.stamina - dt / MOVE.tacDuration);
+      this.stamDelay = MOVE.staminaRegenDelay;
+      // latch exhaustion at the cutoff (not exactly 0) so the bar can't flicker around empty
+      if (this.stamina <= 0.01) {
+        this.stamina = 0;
+        this.tacExhausted = true;
+      }
+    } else if (this.stamDelay <= 0 && this.stamina < 1) {
+      this.stamina = Math.min(1, this.stamina + dt / MOVE.staminaRegenTime);
+      if (this.tacExhausted && this.stamina >= MOVE.tacResumeAt) this.tacExhausted = false;
+    }
     if (this.sprinting) me.stance = 0;
     if (this.sprinting || this.tacSprint) this.inspectT = 0;
     // weapon lowers while sprinting and raises afterwards
@@ -584,7 +608,8 @@ export class LocalPlayer {
     // slide: crouch while moving fast
     if (crouchPressed) {
       if (this.slideT <= 0 && this.slideCd <= 0 && this.grounded && me.speed > 6.2 && me.stance === 0) {
-        this.slideT = 0.75;
+        this.slideT = MOVE.slideDuration;
+        this.slideElapsed = 0;
         this.slideYaw = this.yaw;
         this.inspectT = 0;
         me.stance = 1;
@@ -593,17 +618,24 @@ export class LocalPlayer {
     }
     if (this.slideT > 0) {
       this.slideT -= dt;
-      const k = 1 - Math.max(0, this.slideT) / 0.75;
-      const slideSpeed = lerp(9.5, 4.5, k);
+      this.slideElapsed += dt;
+      // exponential friction decay: fast burst that bleeds off smoothly
+      const slideSpeed = Math.max(MOVE.slideEndSpeed, MOVE.slideStartSpeed * Math.exp(-MOVE.slideFriction * this.slideElapsed));
       world.moveCircle(me.pos, Math.sin(this.slideYaw) * slideSpeed * dt, Math.cos(this.slideYaw) * slideSpeed * dt, 0.45, 1.3);
       me.speed = slideSpeed;
       if (jump) {
+        // slide-cancel into a hop
         this.slideT = 0;
         this.slideCd = SLIDE_CD;
         me.stance = 0;
-        this.vy = 6.2;
+        this.vy = MOVE.slideHopVel;
         this.grounded = false;
         jump = false;
+      } else if (sprintEdge) {
+        // slide-cancel straight back into a sprint, keeping momentum
+        this.slideT = 0;
+        this.slideCd = 0.4;
+        me.stance = 0;
       } else if (this.slideT <= 0) {
         this.slideCd = SLIDE_CD;
         me.stance = 0;
@@ -611,7 +643,7 @@ export class LocalPlayer {
     }
 
     this.stagger = Math.max(0, this.stagger - dt * 1.5);
-    let speed = me.stance === 2 ? 1.2 : me.stance === 1 ? 2.6 : this.aimT > 0.5 ? 3.0 : this.tacSprint ? 9.3 : this.sprinting ? 8.0 : 5.3;
+    let speed = me.stance === 2 ? MOVE.proneSpeed : me.stance === 1 ? MOVE.crouchSpeed : this.aimT > 0.5 ? MOVE.adsSpeed : this.tacSprint ? MOVE.tacSprint : this.sprinting ? MOVE.sprint : MOVE.walk;
     if (this.perk === "lightweight") speed *= 1.08;
     if (this.heal >= 0) speed = Math.min(speed, 2);
     if (this.stagger > 0.01) speed *= 1 - Math.min(0.9, this.stagger);
@@ -620,7 +652,9 @@ export class LocalPlayer {
     const px = me.pos.x;
     const pz = me.pos.z;
     if (this.slideT <= 0 && moving > 0.05) {
-      world.moveCircle(me.pos, (fx * move.y - fz * move.x) * speed * dt, (fz * move.y + fx * move.x) * speed * dt, 0.45, bodyHeight(me.stance));
+      // airborne movement keeps only part of the ground control (light air strafing)
+      const airK = this.grounded ? 1 : MOVE.airControl;
+      world.moveCircle(me.pos, (fx * move.y - fz * move.x) * speed * dt * airK, (fz * move.y + fx * move.x) * speed * dt * airK, 0.45, bodyHeight(me.stance));
     }
     if (this.slideT <= 0) me.speed = dt > 0 ? Math.hypot(me.pos.x - px, me.pos.z - pz) / dt : 0;
     me.mx = moving > 0.05 ? move.x / moving : 0;
@@ -639,14 +673,14 @@ export class LocalPlayer {
 
     if (jump && this.grounded && this.stagger < 0.3) {
       if (!this.tryMantle()) {
-        this.vy = 6.8;
+        this.vy = MOVE.jumpVel;
         this.grounded = false;
       }
     } else if (jump && !this.grounded && this.vy > -3 && this.mantleT <= 0) {
       // grab a ledge mid-jump instead of sailing past it
       this.tryMantle();
     }
-    this.vy -= 20 * dt;
+    this.vy -= (this.vy > 0 ? MOVE.gravityUp : MOVE.gravityDown) * dt; // heavier fall than rise
     me.pos.y += this.vy * dt;
     const ground = world.supportHeight(me.pos.x, me.pos.z, me.pos.y);
     if (me.pos.y <= ground || (this.grounded && this.vy <= 0 && me.pos.y - ground < 0.45)) {

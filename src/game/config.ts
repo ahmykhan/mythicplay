@@ -60,6 +60,39 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
 
 export const WEAPON_ORDER: WeaponId[] = ["rifle", "smg", "shotgun", "sniper"];
 
+/** Warzone-style movement tuning. Speeds are m/s; times are seconds. */
+export const MOVE = {
+  walk: 5.3,
+  sprint: 8.0,
+  /** tactical sprint: ~20% over sprint */
+  tacSprint: 9.6,
+  /** seconds of sprinting before tac-sprint engages on its own (double-tap Shift engages instantly) */
+  tacEngageTime: 0.65,
+  /** seconds of tac-sprint a full stamina bar provides */
+  tacDuration: 3.5,
+  /** delay after draining before stamina starts to refill */
+  staminaRegenDelay: 1.2,
+  /** seconds to refill a full stamina bar */
+  staminaRegenTime: 2.2,
+  /** stamina fraction that must recover before tac-sprint is available again after emptying */
+  tacResumeAt: 0.4,
+  jumpVel: 7.0,
+  gravityUp: 20,
+  /** snappier, heavier fall than rise */
+  gravityDown: 27,
+  slideHopVel: 6.2,
+  /** fraction of ground control kept while airborne */
+  airControl: 0.5,
+  slideDuration: 0.8,
+  slideStartSpeed: 9.8,
+  slideEndSpeed: 4.3,
+  /** exponential friction decay rate for the slide */
+  slideFriction: 3.2,
+  crouchSpeed: 2.6,
+  proneSpeed: 1.2,
+  adsSpeed: 3.0,
+};
+
 export interface Theme {
   name: string;
   skyTop: number;
