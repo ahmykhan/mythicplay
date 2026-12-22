@@ -86,8 +86,14 @@ export interface MapData {
   aliveCount?: number;
   /** UAV sweep phase 0..1 (2.5s cycle), -1 when the UAV is offline */
   uavPhase: number;
-  /** hostile positions revealed by the UAV, with height offset vs the player */
-  foes: { x: number; z: number; dy: number }[];
+  /** hostile positions revealed by the UAV (yaw set only for Advanced UAV) */
+  foes: { x: number; z: number; dy: number; yaw?: number }[];
+  /** Buy Station kiosks, drawn as green $ markers */
+  stations?: { x: number; z: number }[];
+  /** an enemy Counter-UAV is scrambling this minimap (compass stays readable) */
+  scrambled?: boolean;
+  /** match time, for the scramble static */
+  time?: number;
   pois: Poi[];
   /** building/container footprints drawn over the baked map so new structures read clearly */
   footprints?: readonly Footprint[];
@@ -167,6 +173,23 @@ export function drawMinimap(canvas: HTMLCanvasElement, d: MapData, full: boolean
     g.globalAlpha = 1;
   }
 
+  if (d.stations) {
+    g.font = "800 9px sans-serif";
+    g.textAlign = "center";
+    g.textBaseline = "middle";
+    for (const st of d.stations) {
+      const x = sx(st.x);
+      const y = sy(st.z);
+      if (x < -8 || y < -8 || x > w + 8 || y > h + 8) continue;
+      g.fillStyle = "#1d9e57";
+      g.fillRect(x - 5, y - 5, 10, 10);
+      g.strokeStyle = "#0b2e1a";
+      g.strokeRect(x - 5, y - 5, 10, 10);
+      g.fillStyle = "#eafff3";
+      g.fillText("$", x, y + 0.5);
+    }
+  }
+
   if (d.path) {
     g.strokeStyle = "rgba(255,255,255,0.95)";
     g.lineWidth = 2.5;
@@ -235,11 +258,28 @@ export function drawMinimap(canvas: HTMLCanvasElement, d: MapData, full: boolean
       const y = sy(f.z);
       if (x < -8 || x > w + 8 || y < -8 || y > h + 8) continue;
       g.fillStyle = "#ff3b30";
-      g.beginPath();
-      g.arc(x, y, 3.4, 0, Math.PI * 2);
-      g.fill();
-      g.strokeStyle = "#fff";
-      g.stroke();
+      if (f.yaw !== undefined) {
+        // Advanced UAV: a triangle pointing the way the hostile is facing
+        g.save();
+        g.translate(x, y);
+        g.rotate(-f.yaw);
+        g.beginPath();
+        g.moveTo(0, -6.5);
+        g.lineTo(4.6, 5);
+        g.lineTo(0, 2.2);
+        g.lineTo(-4.6, 5);
+        g.closePath();
+        g.fill();
+        g.strokeStyle = "#fff";
+        g.stroke();
+        g.restore();
+      } else {
+        g.beginPath();
+        g.arc(x, y, 3.4, 0, Math.PI * 2);
+        g.fill();
+        g.strokeStyle = "#fff";
+        g.stroke();
+      }
       if (Math.abs(f.dy) > 2.8) {
         g.fillStyle = "#ffd21f";
         g.font = `700 ${full ? 13 : 11}px sans-serif`;
@@ -247,6 +287,25 @@ export function drawMinimap(canvas: HTMLCanvasElement, d: MapData, full: boolean
         g.fillText(f.dy > 0 ? "▲" : "▼", x, y - 7);
       }
     }
+  }
+
+  if (d.scrambled) {
+    // Counter-UAV static: enemy returns smear into noise, friendlies stay put
+    const t = d.time ?? 0;
+    g.fillStyle = "rgba(10,14,10,0.35)";
+    g.fillRect(0, 0, w, h);
+    for (let i = 0; i < 90; i++) {
+      const px = (Math.abs(Math.sin(i * 12.9898 + t * 7.3)) * 43758.5453) % 1;
+      const py = (Math.abs(Math.sin(i * 78.233 + t * 5.1)) * 12543.21) % 1;
+      g.globalAlpha = 0.25 + 0.5 * Math.abs(Math.sin(i * 3.7 + t * 9));
+      g.fillStyle = i % 3 ? "#9be7a0" : "#ff5a4a";
+      g.fillRect(px * w, py * h, 2.2, 2.2);
+    }
+    g.globalAlpha = 1;
+    g.fillStyle = "#ff8a5e";
+    g.font = "800 11px sans-serif";
+    g.textAlign = "center";
+    g.fillText("COUNTER-UAV", w / 2, 14);
   }
 
   g.strokeStyle = "#fff";

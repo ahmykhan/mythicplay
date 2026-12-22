@@ -96,6 +96,7 @@ function SettingsPanel({ game, hud }: { game: Game; hud: HudState }) {
       <Toggle label="Open microphone" value={s.openMic} on="ON" off="OFF" onChange={(v) => game.updateSettings({ openMic: v })} />
       <Toggle label="Graphics" value={s.quality === "high"} on="HIGH" off="LOW" onChange={(v) => game.updateSettings({ quality: v ? "high" : "low" })} />
       <Toggle label="BR format (local)" value={s.brMode === "duos"} on="DUOS" off="SOLOS" onChange={(v) => game.updateSettings({ brMode: v ? "duos" : "solos" })} />
+      <Toggle label="Resurgence (12s early redeploy)" value={s.resurgence} on="ON" off="OFF" onChange={(v) => game.updateSettings({ resurgence: v })} />
     </div>
   );
 }

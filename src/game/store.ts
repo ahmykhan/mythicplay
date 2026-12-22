@@ -78,6 +78,8 @@ export interface Settings {
   quality: "high" | "low";
   /** local BR format: every bot solo, or bot pairs/duos (+ friendly AI) */
   brMode: "solos" | "duos";
+  /** Resurgence: eliminated fighters redeploy after 12s in the early circles */
+  resurgence: boolean;
 }
 
 export type PopKind = "armor" | "elim" | "head" | "long" | "multi" | "info";
@@ -202,6 +204,23 @@ export interface HudState {
   pop: PopItem[];
   stims: number;
   uavCharges: number;
+  /** ground-cash wallet */
+  cash: number;
+  /** gas-mask filter seconds remaining (0 = none) */
+  gasMask: number;
+  hasSelfRevive: boolean;
+  counterActive: boolean;
+  advancedUav: boolean;
+  /** stacked active UAVs (1 = basic, 3 = Advanced with facing triangles) */
+  uavStack: number;
+  /** Trophy System devices in inventory (N to deploy) */
+  trophies: number;
+  buyOpen: boolean;
+  buyStation: string;
+  duos: boolean;
+  redeployReady: boolean;
+  /** seconds until Resurgence redeploy while eliminated (-1 = none) */
+  respawnIn: number;
   results: Results | null;
   /** online matches can't freeze, so their menu is an overlay */
   menuOpen: boolean;

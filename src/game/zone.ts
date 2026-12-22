@@ -314,6 +314,11 @@ export class Zone {
     return event;
   }
 
+  /** 0 = first circle … 2 = third circle, 3+ = late circles */
+  get phaseIndex() {
+    return this.phase;
+  }
+
   get label() {
     if (this.finished) return "FINAL CIRCLE";
     const t = Math.max(0, this.timer);

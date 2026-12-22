@@ -365,8 +365,8 @@ export function createAirdropCrate() {
   return mesh;
 }
 
-export type LootType = "ammo" | "medkit" | "armor" | "helmet" | "frag" | "smoke" | "plate" | "stim" | "gasmask";
-export const LOOT_COLORS: Record<LootType, number> = { ammo: 0xf2b41e, medkit: 0xff4a4a, armor: 0x48a8ff, helmet: 0x8fe06a, frag: 0xff8a1f, smoke: 0xd8d8d8, plate: 0x6fb7ff, stim: 0x35e0ff, gasmask: 0xb8e62e };
+export type LootType = "ammo" | "medkit" | "armor" | "helmet" | "frag" | "smoke" | "plate" | "stim" | "gasmask" | "cash" | "trophy";
+export const LOOT_COLORS: Record<LootType, number> = { ammo: 0xf2b41e, medkit: 0xff4a4a, armor: 0x48a8ff, helmet: 0x8fe06a, frag: 0xff8a1f, smoke: 0xd8d8d8, plate: 0x6fb7ff, stim: 0x35e0ff, gasmask: 0xb8e62e, cash: 0x7dff6a, trophy: 0x53d8ff };
 
 const lootCache = new Map<LootType, Geo>();
 const ringGeometry = new THREE.RingGeometry(0.46, 0.6, 28);
@@ -431,6 +431,19 @@ export function createLoot(type: LootType) {
         box(0.34, 0.16, 0.05, 0x9fd4e8, [0, 0.26, 0.14]),
         cyl(0.09, 0.09, 0.14, 0x8a9296, [-0.16, 0.14, 0.1]),
         cyl(0.09, 0.09, 0.14, 0x8a9296, [0.16, 0.14, 0.1]),
+      ]);
+    } else if (type === "cash") {
+      geo = merge([
+        box(0.5, 0.09, 0.26, 0x3f9e4d, [0, 0.1, 0]),
+        box(0.48, 0.08, 0.24, 0x57b964, [0.02, 0.18, 0]),
+        box(0.46, 0.08, 0.22, 0x3f9e4d, [-0.02, 0.26, 0.01]),
+        cyl(0.09, 0.09, 0.05, 0xf2c230, [0.18, 0.33, 0.02]),
+      ]);
+    } else if (type === "trophy") {
+      geo = merge([
+        cyl(0.24, 0.3, 0.22, 0x2c3844, [0, 0.11, 0]),
+        paint(new THREE.SphereGeometry(0.2, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.55).translate(0, 0.2, 0), 0x53d8ff),
+        cyl(0.02, 0.02, 0.34, 0x8a9296, [0.14, 0.42, 0]),
       ]);
     } else if (type === "plate") {
       geo = merge([

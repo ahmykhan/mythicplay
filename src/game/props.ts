@@ -23,6 +23,8 @@ export class Grenades {
   private readonly world: World;
   private readonly effects: Effects;
   private readonly onBoom: (kind: Nade, pos: THREE.Vector3, owner: number) => void;
+  /** Trophy Systems get first claim on an explosive in flight (engine hook) */
+  private trophyHook: ((kind: Nade, pos: THREE.Vector3, owner: number) => boolean) | null = null;
   private readonly onGlass?: (pos: THREE.Vector3) => void;
 
   constructor(scene: THREE.Scene, world: World, effects: Effects, onBoom: (kind: Nade, pos: THREE.Vector3, owner: number) => void, onGlass?: (pos: THREE.Vector3) => void) {
@@ -31,6 +33,10 @@ export class Grenades {
     this.effects = effects;
     this.onBoom = onBoom;
     this.onGlass = onGlass;
+  }
+
+  setTrophyHook(fn: ((kind: Nade, pos: THREE.Vector3, owner: number) => boolean) | null) {
+    this.trophyHook = fn;
   }
 
   add(owner: number, kind: Nade, p: V3, v: V3) {
@@ -51,6 +57,12 @@ export class Grenades {
     const dir = new THREE.Vector3();
     for (let i = this.list.length - 1; i >= 0; i--) {
       const g = this.list[i];
+      // a Trophy System sphere eats explosive throwables mid-flight
+      if (g.kind === "frag" && this.trophyHook?.(g.kind, g.pos, g.owner)) {
+        this.scene.remove(g.mesh);
+        this.list.splice(i, 1);
+        continue;
+      }
       g.fuse -= dt;
       g.vel.y -= 16 * dt;
       const step = g.vel.length() * dt;

@@ -1,3 +1,4 @@
+import type { BuyItemId } from "./config";
 import type { LootType, SoldierKind } from "./models";
 
 export type V3 = [number, number, number];
@@ -29,6 +30,10 @@ export interface MatchSetup {
   seed: number;
   actors: ActorSeed[];
   path: Flight;
+  /** host setting at launch: 12s respawns in the early circles */
+  resurgence?: boolean;
+  /** campaign duos format (enables Squadmate Redeploy) */
+  duos?: boolean;
 }
 
 /** Events decided by the host and applied by every client (including the host). */
@@ -36,8 +41,8 @@ export type Ev =
   | { k: "shot"; id: number; w: number; m: V3; ends: V3[] }
   | { k: "hurt"; id: number; x: number; z: number; dmg: number }
   | { k: "kill"; killer: number; victim: number; weapon: string; head: boolean; dist: number; left: number }
-  | { k: "grant"; id: number; loot: LootType }
-  | { k: "lootAdd"; items: [number, LootType, number, number, (boolean | undefined)?][] }
+  | { k: "grant"; id: number; loot: LootType; amt?: number }
+  | { k: "lootAdd"; items: [number, LootType, number, number, (boolean | undefined)?, (number | undefined)?][] }
   | { k: "lootDel"; id: number }
   | { k: "crateOpen"; id: number; by: number }
   | { k: "airdrop"; x: number; z: number; a: number }
@@ -50,7 +55,14 @@ export type Ev =
   | { k: "armorBreak"; id: number; x: number; z: number; by: number }
   | { k: "glassBreak"; i: number; x: number; y: number; z: number; stage?: "cracked" | "broken"; u?: number; v?: number; dir?: V3 }
   | { k: "vehBoom"; v: number; x: number; y: number; z: number }
-  | { k: "knock"; id: number; x: number; y: number; z: number };
+  | { k: "knock"; id: number; x: number; y: number; z: number }
+  | { k: "buyGrant"; id: number; item: BuyItemId }
+  | { k: "buyFail"; id: number; item: BuyItemId; reason: string }
+  | { k: "airstrike"; id: number; x: number; z: number; yaw: number; at: number }
+  | { k: "flare"; x: number; y: number; z: number }
+  | { k: "trophy"; id: number; owner: number; x: number; y: number; z: number; veh: number }
+  | { k: "trophyHit"; id: number; left: number }
+  | { k: "respawn"; id: number; x: number; y: number; z: number };
 
 /** Requests a player sends to the host. */
 export type Req =
@@ -61,7 +73,9 @@ export type Req =
   | { k: "door"; i: number; loud?: boolean }
   | { k: "glass"; i: number; u?: number; v?: number; heavy?: boolean; body?: boolean; dir?: V3 }
   | { k: "airdrop" }
-  | { k: "vehHit"; v: number; dmg: number; x: number; y: number; z: number };
+  | { k: "vehHit"; v: number; dmg: number; x: number; y: number; z: number }
+  | { k: "buy"; item: BuyItemId; x?: number; z?: number; yaw?: number }
+  | { k: "trophy"; x: number; y: number; z: number; veh: number };
 
 export interface Snapshot {
   mt: number;

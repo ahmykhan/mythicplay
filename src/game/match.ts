@@ -1,7 +1,10 @@
 import * as THREE from "three";
 import { Actor, CHUTE, FALL, GROUND, PLANE, bodyHeight } from "./actor";
 import { Bot, BOT_HEALTH, BOT_WEAPON, type BotContext } from "./bot";
-import { MAX_ARMOR, PLATE_ARMOR, WEAPONS, WEAPON_ORDER, type EnemyKind, type LevelConfig } from "./config";
+import {
+  BUY_PRICES, BUY_STATIONS, MAX_ARMOR, PLATE_ARMOR, RESURGENCE_CRATE_BONUS, RESURGENCE_KILL_BONUS,
+  RESURGENCE_LAST_PHASE, RESURGENCE_TIME, WEAPONS, WEAPON_ORDER, type BuyItemId, type EnemyKind, type LevelConfig,
+} from "./config";
 import { alongFlight, jumpWindow, planeAt } from "./flight";
 import type { LootType } from "./models";
 import type { Pickups } from "./pickups";
@@ -40,6 +43,13 @@ export class Match {
   private huntTimer = 8;
   private endTimer = 0;
   private readonly runOver = new Map<number, number>();
+  /** Resurgence redeploy timers (actor id -> seconds left) */
+  private readonly respawnTimers = new Map<number, number>();
+  /** scheduled Precision Airstrikes (damage lands as the jets pass the centre) */
+  private readonly strikes: { owner: number; x: number; z: number; yaw: number; hitAt: number }[] = [];
+  private trophySeq = 1;
+  private readonly tmpV = new THREE.Vector3();
+  private readonly tmpV2 = new THREE.Vector3();
 
   constructor(d: Deps) {
     this.d = d;
@@ -95,6 +105,7 @@ export class Match {
       if (a.bot) {
         a.hp = cfg.hp * BOT_HEALTH[a.kind as EnemyKind];
         a.armor = PLATE_ARMOR; // bots drop in with one plate on
+        a.cash = 250 + Math.floor(Math.random() * 750); // a bot's wallet drops with them
       } else {
         a.hp = 100;
         a.armor = setup.mode === "campaign" ? Math.min(MAX_ARMOR, 50 + cfg.bonus.armor) : 0;
@@ -103,17 +114,38 @@ export class Match {
     zone.reset(cfg.zonePace);
 
     const rng = mulberry32(setup.seed ^ 0x99);
-    const kinds: LootType[] = ["ammo", "medkit", "armor", "helmet", "frag", "ammo", "smoke", "plate", "medkit", "plate", "stim", "gasmask"];
+    const kinds: LootType[] = ["ammo", "medkit", "armor", "helmet", "frag", "ammo", "smoke", "plate", "medkit", "plate", "stim", "gasmask", "cash"];
     const spots = [...world.lootSpots].sort(() => rng() - 0.5);
     const humans = actors.filter((a) => !a.bot).length;
     for (let i = 0; i < 22 + humans * 6; i++) {
       const p = spots[i] ?? world.randomOpenPoint(0, 0, 6, 74, rng);
-      if (p) this.dropLoot(kinds[i % kinds.length], p.x, p.z);
+      if (p) {
+        const t = kinds[i % kinds.length];
+        this.dropLoot(t, p.x, p.z, false, t === "cash" ? 250 : 0);
+      }
     }
   }
 
-  private dropLoot(type: LootType, x: number, z: number, hot = false) {
-    this.d.emit({ k: "lootAdd", items: [[this.lootId++, type, x, z, hot]] });
+  private dropLoot(type: LootType, x: number, z: number, hot = false, amt = 0) {
+    this.d.emit({ k: "lootAdd", items: [[this.lootId++, type, x, z, hot, amt || undefined]] });
+  }
+
+  /** Cash bundles (<= $500 a pickup) fountained from crates and corpses. */
+  private dropCash(amount: number, x: number, z: number) {
+    let left = Math.max(0, Math.round(amount));
+    while (left > 0) {
+      const chunk = Math.min(500, left);
+      left -= chunk;
+      this.dropLoot("cash", x + rand(-1.4, 1.4), z + rand(-1.4, 1.4), true, chunk);
+    }
+  }
+
+  /** Resurgence: shave seconds off dead team-mates' timers (kills / crates). */
+  private reduceRespawn(teamId: number, amount: number, exceptId = -1) {
+    for (const [id, t] of this.respawnTimers) {
+      const a = this.d.actors[id];
+      if (a && a.teamId === teamId && id !== exceptId) this.respawnTimers.set(id, Math.max(0, t - amount));
+    }
   }
 
   private aliveCount() {
@@ -180,6 +212,16 @@ export class Match {
     this.dropLoot("plate", px + rand(-1.1, 1.1), pz + rand(-1.1, 1.1), true);
     this.dropLoot("ammo", px + rand(-0.9, 0.9), pz + rand(-0.9, 0.9), true);
     this.dropLoot(Math.random() < 0.5 ? "stim" : "medkit", px + rand(-1.3, 1.3), pz + rand(-1.3, 1.3), true);
+    // the victim's wallet spills onto the ground in bundles
+    const cash = target.bot ? Math.max(target.cash, 250) : target.cash;
+    target.cash = 0;
+    if (cash > 0) this.dropCash(cash, px, pz);
+    // Resurgence: the killer's dead team-mates redeploy sooner; the victim
+    // joins the queue while the match is still in its early circles
+    if (by && by !== target) this.reduceRespawn(by.teamId, RESURGENCE_KILL_BONUS, by.id);
+    if (this.d.setup.resurgence && !this.over && this.d.zone.phaseIndex <= RESURGENCE_LAST_PHASE) {
+      this.respawnTimers.set(target.id, RESURGENCE_TIME);
+    }
   }
 
   explode(pos: THREE.Vector3, owner: number) {
@@ -234,6 +276,15 @@ export class Match {
           this.d.emit({ k: "glassBreak", i: r.i, x: pane.x, y: pane.y, z: pane.z, stage: stage === "cracked" ? "cracked" : "broken", u: r.u, v: r.v, dir: r.dir });
         }
       }
+    } else if (r.k === "buy") {
+      this.buyItem(a, r.item, r.x, r.z, r.yaw);
+    } else if (r.k === "trophy") {
+      if (a.downed || !Number.isFinite(r.x) || !Number.isFinite(r.y) || !Number.isFinite(r.z)) return;
+      const v = r.veh >= 0 ? this.d.vehicles[r.veh] : null;
+      if (r.veh >= 0) {
+        if (!v || v.exploded || a.pos.distanceTo(v.pos) > 6) return;
+      } else if (Math.hypot(a.pos.x - r.x, a.pos.z - r.z) > 6) return;
+      this.d.emit({ k: "trophy", id: this.trophySeq++, owner: from, x: r.x, y: r.y, z: r.z, veh: r.veh });
     } else if (r.k === "vehHit") {
       // host owns hull HP: validate loosely (range + sane damage), then apply
       const v = this.d.vehicles[r.v];
@@ -242,6 +293,124 @@ export class Match {
       }
     } else if (r.k === "airdrop") {
       a.wantDrop = 2;
+    }
+  }
+
+  /** Buy Station purchase: host validates station range, wallet and conditions. */
+  private buyItem(a: Actor, item: BuyItemId, x?: number, z?: number, yaw?: number) {
+    const fail = (reason: string) => this.d.emit({ k: "buyFail", id: a.id, item, reason });
+    const nearStation = BUY_STATIONS.some(
+      (s) => Math.hypot(s.x - a.pos.x, s.z - a.pos.z) < 4.5 && Math.abs(a.pos.y - this.d.world.getHeight(s.x, s.z)) < 4,
+    );
+    if (!nearStation) return fail("No Buy Station here");
+    const price = BUY_PRICES[item];
+    if (a.cash < price) return fail("Not enough cash");
+    let redeployTarget: Actor | null = null;
+    switch (item) {
+      case "gasmask":
+        if (a.gasMask >= 11) return fail("Gas mask already fitted");
+        break;
+      case "selfrevive":
+        if (a.hasSelfRevive) return fail("Self-revive already carried");
+        break;
+      case "counter":
+        if (a.counterT > 1) return fail("Counter-UAV already online");
+        break;
+      case "airstrike":
+        if (x === undefined || z === undefined || yaw === undefined || !Number.isFinite(x) || !Number.isFinite(z) || !Number.isFinite(yaw) || Math.hypot(x - a.pos.x, z - a.pos.z) > 150) {
+          return fail("Invalid strike target");
+        }
+        break;
+      case "redeploy":
+        if (!this.d.setup.duos) return fail("Duos only");
+        redeployTarget = this.d.actors.find((o) => o !== a && o.teamId === a.teamId && !o.alive) ?? null;
+        if (!redeployTarget) return fail("No dead squadmate");
+        break;
+      default:
+        break;
+    }
+    a.cash -= price;
+    if (item === "gasmask") a.gasMask = 12;
+    if (item === "selfrevive") a.hasSelfRevive = true;
+    this.d.emit({ k: "buyGrant", id: a.id, item });
+    if (item === "airstrike" && x !== undefined && z !== undefined && yaw !== undefined) {
+      const at = this.time;
+      this.strikes.push({ owner: a.id, x, z, yaw, hitAt: at + 2.6 });
+      this.d.emit({ k: "airstrike", id: a.id, x, z, yaw, at });
+    }
+    if (item === "redeploy" && redeployTarget) {
+      this.d.emit({ k: "flare", x: a.pos.x, y: a.pos.y + 2, z: a.pos.z });
+      this.respawnActor(redeployTarget);
+    }
+  }
+
+  /** Drop an eliminated fighter back in from the sky (Resurgence / Redeploy). */
+  private respawnActor(a: Actor) {
+    const { actors, world, zone } = this.d;
+    let spot: THREE.Vector3 | null = null;
+    const mate = actors.find((o) => o !== a && o.teamId === a.teamId && o.alive && o.air === GROUND);
+    if (mate) spot = world.randomOpenPoint(mate.pos.x, mate.pos.z, 3, 16);
+    if (!spot) spot = world.randomOpenPoint(zone.current.x, zone.current.z, 0, Math.max(4, zone.current.r * 0.7));
+    spot ??= new THREE.Vector3(zone.current.x, world.getHeight(zone.current.x, zone.current.z), zone.current.z);
+    a.alive = true;
+    a.downed = false;
+    a.downedOnce = false;
+    a.lifeState = "alive";
+    a.hp = 100;
+    a.armor = 0;
+    a.helmet = false;
+    a.gasMask = 0;
+    a.hasSelfRevive = false;
+    a.bleed = 0;
+    a.bleedoutTimer = 0;
+    a.revive = 0;
+    a.veh = -1;
+    a.seat = -1;
+    a.speed = 0;
+    a.wantDrop = 0;
+    a.deadFor = 0;
+    a.air = FALL;
+    a.yaw = rand(0, TAU);
+    a.pos.set(spot.x, Math.max(spot.y, world.getHeight(spot.x, spot.z)) + 75, spot.z);
+    this.respawnTimers.delete(a.id);
+    this.d.emit({ k: "respawn", id: a.id, x: a.pos.x, y: a.pos.y, z: a.pos.z });
+  }
+
+  private updateRespawns(dt: number) {
+    if (!this.d.setup.resurgence) return;
+    for (const [id, t] of [...this.respawnTimers]) {
+      const a = this.d.actors[id];
+      if (!a || a.alive || this.d.zone.phaseIndex > RESURGENCE_LAST_PHASE) {
+        this.respawnTimers.delete(id);
+        continue;
+      }
+      const nt = t - dt;
+      if (nt <= 0) this.respawnActor(a);
+      else this.respawnTimers.set(id, nt);
+    }
+  }
+
+  /** Airstrike damage lands as the twin jets cross the corridor centre. */
+  private applyAirstrikes(mt: number) {
+    for (let i = this.strikes.length - 1; i >= 0; i--) {
+      const s = this.strikes[i];
+      if (mt < s.hitAt) continue;
+      this.strikes.splice(i, 1);
+      const owner = this.d.actors[s.owner] ?? null;
+      const fx = Math.sin(s.yaw);
+      const fz = Math.cos(s.yaw);
+      const rx = Math.cos(s.yaw);
+      const rz = -Math.sin(s.yaw);
+      for (const a of this.d.actors) {
+        if (!a.alive || a.air === PLANE) continue;
+        const dx = a.pos.x - s.x;
+        const dz = a.pos.z - s.z;
+        if (Math.abs(dx * fx + dz * fz) > 44 || Math.abs(dx * rx + dz * rz) > 4) continue;
+        const chest = a.point(1, this.tmpV);
+        const above = this.tmpV2.set(a.pos.x, a.pos.y + 45, a.pos.z);
+        if (!this.d.world.lineOfSight(above, chest)) continue;
+        this.damage(a, 320, owner, false, "Precision Airstrike", true);
+      }
     }
   }
 
@@ -362,6 +531,8 @@ export class Match {
     if (this.over) return;
     this.updateVehicles(dt);
 
+    this.updateRespawns(dt);
+    this.applyAirstrikes(mt);
     const landing = mt > this.window[1];
     if (landing && zone.update(dt) === "shrink") {
       emit({ k: "say", title: "THE PLAYZONE IS SHRINKING", sub: "Get inside the white circle", tone: "warn" });
@@ -413,11 +584,13 @@ export class Match {
         if (Math.hypot(crate.x - a.pos.x, crate.z - a.pos.z) > 2.1 || Math.abs(a.pos.y - crate.y) > 2.4) continue;
         emit({ k: "crateOpen", id: crate.id, by: a.id });
         pickups.openCrate(crate.id); // idempotent: the event handler applies it on every client too
-        const kinds: LootType[] = crate.gold ? ["plate", "ammo", "armor", "gasmask"] : ["plate", "ammo", "medkit"];
+        const kinds: LootType[] = crate.gold ? ["plate", "ammo", "armor", "gasmask", "trophy"] : ["plate", "ammo", "medkit"];
         kinds.forEach((type, i) => {
           const ang = crate.id * 1.7 + i * 1.9;
           this.dropLoot(type, crate.x + Math.cos(ang) * 1.8, crate.z + Math.sin(ang) * 1.8, true);
         });
+        this.dropLoot("cash", crate.x + rand(-2, 2), crate.z + rand(-2, 2), true, crate.gold ? 800 : 300);
+        this.reduceRespawn(a.teamId, RESURGENCE_CRATE_BONUS, a.id);
         crateOpened = true;
         break;
       }
@@ -431,7 +604,7 @@ export class Match {
         if (item.type === "gasmask") a.gasMask = 12; // auto-equip, fresh filter
         const loot = item.type;
         emit({ k: "lootDel", id });
-        emit({ k: "grant", id: a.id, loot });
+        emit({ k: "grant", id: a.id, loot, amt: item.amount || undefined });
         break;
       }
       a.wantDrop = Math.max(0, a.wantDrop - dt);
@@ -468,7 +641,9 @@ export class Match {
 
     const alive = actors.filter((a) => a.alive);
     const teams = new Set(alive.map((a) => a.team));
-    if (teams.size <= 1 || !alive.some((a) => !a.bot)) {
+    if (this.respawnTimers.size > 0) {
+      this.endTimer = 0; // fighters are still inbound — nobody wins yet
+    } else if (teams.size <= 1 || !alive.some((a) => !a.bot)) {
       this.endTimer += dt;
       if (this.endTimer > 1.5) {
         this.over = true;

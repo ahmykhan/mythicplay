@@ -3,7 +3,7 @@ import { Accounts, type Profile } from "./accounts";
 import { Actor, FALL, GROUND, PLANE } from "./actor";
 import { AudioEngine } from "./audio";
 import { BOT_WEAPON } from "./bot";
-import { MAX_ARMOR, getLevel, getOnlineConfig, WEAPON_ORDER, type EnemyKind, type LevelConfig, type WeaponId } from "./config";
+import { BUY_PRICES, BUY_STATIONS, MAX_ARMOR, TROPHY_RADIUS, getLevel, getOnlineConfig, WEAPON_ORDER, type BuyItemId, type EnemyKind, type LevelConfig, type WeaponId } from "./config";
 import { gunSkinById, isGunSkinOwned, isOutfitOwned, outfitById } from "./cosmetics";
 import { Effects } from "./effects";
 import { flightYaw, jumpWindow, makeFlight, planeAt } from "./flight";
@@ -136,6 +136,10 @@ export class Game {
   private won = false;
   private winner: string | null = null;
   private mapOpen = false;
+  private buyOpen = false;
+  private buyStationIdx = -1;
+  /** predicted Resurgence redeploy time (match time) for the local player */
+  private respawnDeadline = -1;
   private outside = false;
   private readonly stepDist = new Map<number, number>();
   private readonly tagEls = new Map<number, HTMLSpanElement>();
@@ -168,14 +172,14 @@ export class Game {
   constructor(container: HTMLElement) {
     this.container = container;
     const touch = window.matchMedia?.("(pointer: coarse)").matches ?? false;
-    const settings = loadSettings({ sensitivity: 1, sound: true, autoFire: false, sprintLock: true, autoTac: true, openMic: false, voiceChannel: "all", quality: touch ? "low" : "high", brMode: "solos" });
+    const settings = loadSettings({ sensitivity: 1, sound: true, autoFire: false, sprintLock: true, autoTac: true, openMic: false, voiceChannel: "all", quality: touch ? "low" : "high", brMode: "solos", resurgence: false });
     const profile = this.accounts.restore();
     this.store = createStore<HudState>({
       phase: profile ? "menu" : "auth", touch, settings, profile, persistent: this.accounts.persistent,
       online: "off", busy: false, roomCode: "", lobby: [], myId: 0, lobbyMode: "ffa", botCount: 10, ping: 0,
       voiceOn: false, voiceError: null, voiceChannel: "all", voiceTalking: false, voicePeers: [],
       friends: [], friendsBusy: false, friendInvite: null, joinCode: roomCodeFromUrl(),
-      mode: "campaign", level: 1, themeName: "", score: 0, kills: 0, alive: 0, teamsAlive: 0, health: 100, armor: 0, armorAbs: 0, plateFlash: 0, uavActive: false, stimActive: false, stims: 0, uavCharges: 0, stamina: 1, armorBreakAt: 0, inGas: false, helmet: false,
+      mode: "campaign", level: 1, themeName: "", score: 0, kills: 0, alive: 0, teamsAlive: 0, health: 100, armor: 0, armorAbs: 0, plateFlash: 0, uavActive: false, stimActive: false, stims: 0, uavCharges: 0, cash: 0, gasMask: 0, hasSelfRevive: false, counterActive: false, advancedUav: false, uavStack: 0, trophies: 1, buyOpen: false, buyStation: "", duos: false, redeployReady: false, respawnIn: -1, stamina: 1, armorBreakAt: 0, inGas: false, helmet: false,
       medkits: 0, frags: 0, smokes: 0, lethal: "frag", tactical: "smoke", weapon: "rifle", arsenal: [], reload: -1, heal: -1, scoped: false, optic: "reddot", scopeK: 0, aimK: 0,
       aiming: false, stance: 0, lean: 0, air: GROUND, altitude: 0, canJump: false, vehicle: null, speed: 0,
       sliding: false, sprintLock: false, doorPrompt: null, loadout: this.loadout, stateName: "idle",
@@ -200,6 +204,7 @@ export class Game {
       this.audio.glass(clamp(1 - d / 70, 0.08, 1), this.panTo(pos.x, pos.z));
       this.effects.burst(pos, 0xbfe3f2, 10, 2.4, 0.06);
     });
+    this.grenades.setTrophyHook((kind, pos, owner) => this.tryTrophyIntercept(kind, pos, owner));
     this.vehicles = VEHICLE_SPOTS.map((sp) => spawnVehicle(this.scene, this.world, sp.kind, sp.x, sp.z, sp.yaw));
     this.planeMesh.visible = false;
     this.scene.add(this.hero.root, this.planeMesh, this.camera);
@@ -564,6 +569,9 @@ export class Game {
     this.damageFrom = [];
     this.shotBlips = [];
     this.mapOpen = false;
+    this.buyOpen = false;
+    this.buyStationIdx = -1;
+    this.respawnDeadline = -1;
     this.outside = false;
     this.resultsIn = -1;
     this.input.active = false;
@@ -575,7 +583,7 @@ export class Game {
   private leaveScreen(phase: Phase) {
     this.clearMatch();
     this.showcase();
-    this.store.set({ phase, results: null, marker: null, pop: [], feed: [], mapOpen: false, menuOpen: false, needsClick: false, dying: false, scoped: false });
+    this.store.set({ phase, results: null, marker: null, pop: [], feed: [], mapOpen: false, buyOpen: false, menuOpen: false, needsClick: false, dying: false, scoped: false });
     if (phase === "menu" || phase === "lobby") void this.refreshFriends();
   }
 
@@ -629,7 +637,11 @@ export class Game {
       const id = players.length + roster.length;
       actors.push({ id, name: "Buddy", team: 0, kind: "grunt", bot: true, peer: -1 });
     }
-    return { mode, level, seed, actors, path: makeFlight(rng) };
+    return {
+      mode, level, seed, actors, path: makeFlight(rng),
+      resurgence: this.store.get().settings.resurgence ?? false,
+      duos: mode === "campaign" && brMode === "duos",
+    };
   }
 
   private launch(setup: MatchSetup) {
@@ -696,7 +708,7 @@ export class Game {
 
     this.input.active = true;
     if (!this.store.get().touch) this.input.requestLock();
-    this.store.set({ phase: "playing", results: null, marker: null, pop: [], feed: [], menuOpen: false, mode: setup.mode });
+    this.store.set({ phase: "playing", results: null, marker: null, pop: [], feed: [], menuOpen: false, buyOpen: false, mode: setup.mode });
     const title = setup.mode === "campaign" ? `LEVEL ${setup.level} · ${this.cfg.theme.name.toUpperCase()}` : setup.mode === "ffa" ? "SOLO SHOWDOWN" : "TEAM MATCH";
     const sub =
       setup.mode === "campaign" ? (this.store.get().settings.brMode === "duos" ? "Duos — you and Buddy vs bot pairs. Pick your drop" : "Solos — every bot for themselves. Pick your drop")
@@ -999,6 +1011,84 @@ export class Game {
     return -Math.sin(wrapAngle(Math.atan2(x - l.me.pos.x, z - l.me.pos.z) - l.yaw)) * 0.8;
   }
 
+  /* ------------------------------------------------------- Buy Stations */
+
+  private nearBuyStation(): number {
+    const me = this.local?.me;
+    if (!me || !me.alive || me.downed || me.air !== GROUND || me.veh >= 0) return -1;
+    for (let i = 0; i < BUY_STATIONS.length; i++) {
+      const s = BUY_STATIONS[i];
+      if (Math.hypot(s.x - me.pos.x, s.z - me.pos.z) < 3.4 && Math.abs(me.pos.y - this.world.getHeight(s.x, s.z)) < 3) return i;
+    }
+    return -1;
+  }
+
+  private setBuyOpen(open: boolean, idx = this.buyStationIdx) {
+    this.buyOpen = open;
+    if (open) {
+      this.buyStationIdx = idx;
+      this.input.exitLock(); // free the cursor for the menu buttons
+      this.audio.swap();
+    } else if (!this.store.get().touch) {
+      this.input.requestLock();
+    }
+    this.store.set({ buyOpen: open, buyStation: open && idx >= 0 ? BUY_STATIONS[idx].name : "" });
+  }
+
+  /** Menu click: guests spend optimistically, the host re-validates (buyFail refunds). */
+  buyItem(item: BuyItemId) {
+    const local = this.local;
+    if (!local || !this.buyOpen) return;
+    const me = local.me;
+    if (!me.alive || me.downed) return;
+    const price = BUY_PRICES[item];
+    if (this.client) {
+      if (me.cash < price) {
+        this.announce("NOT ENOUGH CASH", `$${price} needed`, "warn");
+        this.audio.warning();
+        return;
+      }
+      me.cash -= price;
+    }
+    if (item === "airstrike") {
+      const dir = new THREE.Vector3();
+      this.camera.getWorldDirection(dir);
+      const origin = this.camera.position.clone();
+      const hit = this.world.raycastHit(origin, dir, 140);
+      const p = hit
+        ? origin.addScaledVector(dir, hit.t)
+        : new THREE.Vector3(me.pos.x + Math.sin(local.yaw) * 70, me.pos.y, me.pos.z + Math.cos(local.yaw) * 70);
+      this.request({ k: "buy", item, x: p.x, z: p.z, yaw: local.yaw });
+      this.setBuyOpen(false);
+      return;
+    }
+    this.request({ k: "buy", item });
+    if (item === "redeploy") this.setBuyOpen(false);
+  }
+
+  /** Trophy hook: an enemy frag inside a friendly sphere is eaten mid-flight. */
+  private tryTrophyIntercept(kind: "frag" | "smoke", pos: THREE.Vector3, owner: number) {
+    if (kind !== "frag") return false;
+    const gOwner = this.actors[owner];
+    const center = new THREE.Vector3();
+    for (const t of this.pickups.trophies.values()) {
+      if (t.charges <= 0) continue;
+      const tOwner = this.actors[t.owner];
+      if (gOwner && tOwner && gOwner.teamId === tOwner.teamId) continue;
+      this.pickups.trophyCenter(t, center);
+      if (center.distanceTo(pos) > TROPHY_RADIUS) continue;
+      t.charges--;
+      this.pickups.setTrophyCharges(t.id, t.charges);
+      this.effects.burst(pos, 0x53d8ff, 18, 5, 0.1);
+      this.effects.muzzle(pos, 1.6, true);
+      const d = pos.distanceTo(this.camera.position);
+      this.audio.boom(clamp(0.5 - d / 90, 0.08, 0.5), this.panTo(pos.x, pos.z));
+      if (this.match && !this.client) this.emit({ k: "trophyHit", id: t.id, left: t.charges });
+      return true;
+    }
+    return false;
+  }
+
   private onBoom(kind: "frag" | "smoke", pos: THREE.Vector3, owner: number) {
     const d = pos.distanceTo(this.camera.position);
     if (kind === "smoke") {
@@ -1115,13 +1205,13 @@ export class Game {
         break;
       case "grant":
         if (me && e.id === me.id) {
-          this.pushPop(this.local!.grant(e.loot), "info");
+          this.pushPop(this.local!.grant(e.loot, e.amt), "info");
           this.hudTimer = 0;
         }
         break;
       case "lootAdd":
-        for (const [id, type, x, z, hot] of e.items) {
-          const o = this.pickups.add(id, type, x, z, hot);
+        for (const [id, type, x, z, hot, amt] of e.items) {
+          const o = this.pickups.add(id, type, x, z, hot, amt ?? 0);
           if (hot) this.effects.beam(o.position, LOOT_COLORS[type]);
         }
         break;
@@ -1134,6 +1224,10 @@ export class Game {
         if (crate) this.effects.burst(new THREE.Vector3(crate.x, crate.y + 1.1, crate.z), crate.gold ? 0xffc233 : 0x35a7ff, 18, 4, 0.16);
         if (me && e.by === me.id) {
           this.announce("SUPPLY CRATE", crate?.gold ? "Gold cache — plates, ammo, armor and stim" : "Blue cache — plates, ammo and medkit", crate?.gold ? "gold" : "good");
+        }
+        if (this.respawnDeadline > 0 && me) {
+          const byA = this.actors[e.by];
+          if (byA && byA.teamId === me.teamId && e.by !== me.id) this.respawnDeadline = Math.max(this.mt, this.respawnDeadline - 2);
         }
         break;
       }
@@ -1153,6 +1247,69 @@ export class Game {
       case "nade":
         this.grenades.add(e.id, e.kind, e.p, e.v);
         break;
+      case "buyFail":
+        if (me && e.id === me.id) {
+          if (this.client) me.cash += BUY_PRICES[e.item];
+          this.announce("BUY FAILED", e.reason, "warn");
+          this.audio.warning();
+          this.hudTimer = 0;
+        }
+        break;
+      case "buyGrant":
+        if (me && e.id === me.id) {
+          this.pushPop(this.local!.grantBuy(e.item), "info");
+          this.hudTimer = 0;
+        }
+        break;
+      case "airstrike": {
+        this.pickups.callAirstrike(e.id, e.x, e.z, e.yaw, e.at);
+        if (me) {
+          const d = Math.hypot(e.x - me.pos.x, e.z - me.pos.z);
+          if (e.id === me.id) this.announce("AIRSTRIKE INBOUND", "Twin jets on your mark", "warn");
+          else if (d < 60) this.announce("AIRSTRIKE WARNING", "Get out of the red corridor", "warn");
+          this.audio.plane();
+        }
+        break;
+      }
+      case "flare": {
+        this.pickups.fireFlare(e.x, e.y, e.z);
+        this.effects.burst(new THREE.Vector3(e.x, e.y, e.z), 0xff3b30, 14, 4, 0.12);
+        break;
+      }
+      case "trophy": {
+        this.pickups.addTrophy(e.id, e.owner, e.x, e.y, e.z, e.veh);
+        this.effects.burst(new THREE.Vector3(e.x, e.y + 0.7, e.z), 0x53d8ff, 14, 3.5, 0.1);
+        break;
+      }
+      case "trophyHit":
+        this.pickups.setTrophyCharges(e.id, e.left);
+        break;
+      case "respawn": {
+        const a = this.actors[e.id];
+        if (a) {
+          a.alive = true;
+          a.downed = false;
+          a.lifeState = "alive";
+          a.hp = 100;
+          a.armor = 0;
+          a.helmet = false;
+          a.gasMask = 0;
+          a.hasSelfRevive = false;
+          a.air = FALL;
+          a.veh = -1;
+          a.seat = -1;
+          a.pos.set(e.x, e.y, e.z);
+          a.deadFor = 0;
+        }
+        if (me && e.id === me.id) {
+          this.respawnDeadline = -1;
+          this.local!.spectateId = -1;
+          this.announce("REDEPLOYED", "Back over the island", "good");
+          this.audio.heal();
+          this.hudTimer = 0;
+        }
+        break;
+      }
       case "say":
         this.announce(e.title, e.sub, e.tone);
         if (e.tone === "warn") this.audio.warning();
@@ -1202,11 +1359,15 @@ export class Game {
       if (long) this.pushPop("+150  LONGSHOT", "long");
       if (s.streak > 1) this.pushPop(STREAKS[Math.min(s.streak, STREAKS.length - 1)], "multi");
       if (s.streak === 3 && this.local) {
-        this.local.uavT = 20;
+        this.local.activateUav();
         this.pushPop("UAV ONLINE", "info");
       }
       this.mark("kill");
       this.audio.kill();
+    }
+
+    if (me && killer && killer !== me && killer.teamId === me.teamId && victim !== me && this.respawnDeadline > 0) {
+      this.respawnDeadline = Math.max(this.mt, this.respawnDeadline - 6);
     }
 
     // squad banners: last reviver gone, or you just died
@@ -1220,6 +1381,8 @@ export class Game {
       }
     }
     if (me && victim === me) {
+      const willRespawn = !!this.setup?.resurgence && this.zone.phaseIndex <= 2;
+      if (willRespawn) this.respawnDeadline = this.mt + 12;
       this.placement = e.left + 1;
       this.input.aimToggle = false;
       this.mapOpen = false;
@@ -1233,8 +1396,12 @@ export class Game {
         this.announce("ELIMINATED", `Spectating ${mate.name}`, "warn");
       } else {
         if (this.local) this.local.spectateId = killer?.id ?? -1;
-        this.resultsIn = 2.6;
-        this.announce("ELIMINATED", killer ? `by ${killer.name} · ${e.weapon}` : e.weapon, "warn");
+        this.resultsIn = willRespawn ? -1 : 2.6;
+        this.announce(
+          "ELIMINATED",
+          willRespawn ? "Resurgence — redeploying shortly" : killer ? `by ${killer.name} · ${e.weapon}` : e.weapon,
+          "warn",
+        );
       }
     }
     this.hudTimer = 0;
@@ -1321,14 +1488,16 @@ export class Game {
       this.input.reset();
       this.input.exitLock();
       this.mapOpen = false;
-      this.store.set({ menuOpen: true, mapOpen: false });
+      this.buyOpen = false;
+      this.store.set({ menuOpen: true, mapOpen: false, buyOpen: false });
       return;
     }
     this.input.active = false;
     this.input.reset();
     this.input.exitLock();
     this.mapOpen = false;
-    this.store.set({ phase: "paused", mapOpen: false, needsClick: false });
+    this.buyOpen = false;
+    this.store.set({ phase: "paused", mapOpen: false, buyOpen: false, needsClick: false });
   }
 
   resume() {
@@ -1343,7 +1512,8 @@ export class Game {
 
   toggleMap() {
     this.mapOpen = !this.mapOpen;
-    this.store.set({ mapOpen: this.mapOpen });
+    if (this.mapOpen) this.buyOpen = false;
+    this.store.set({ mapOpen: this.mapOpen, buyOpen: this.buyOpen });
   }
 
   setLoadout(l: Loadout) {
@@ -1455,7 +1625,7 @@ export class Game {
       plane: this.planePos,
       planeYaw: flightYaw(this.setup!.path),
       window: jumpWindow(this.setup!.path),
-      blocked: s.menuOpen || s.phase !== "playing",
+      blocked: s.menuOpen || s.buyOpen || s.phase !== "playing",
       autoFire: s.settings.autoFire && s.touch,
       sensitivity: s.settings.sensitivity,
     };
@@ -1473,6 +1643,10 @@ export class Game {
       this.invOpen = !this.invOpen;
       this.store.set({ invOpen: this.invOpen });
     }
+    // F toggles the Buy Station menu at a kiosk (wins over doors/airdrops nearby)
+    const buyIdx = this.nearBuyStation();
+    if (buyIdx >= 0 && this.input.consume("use")) this.setBuyOpen(!this.buyOpen || this.buyStationIdx !== buyIdx, buyIdx);
+    else if (this.buyOpen && (buyIdx < 0 || buyIdx !== this.buyStationIdx)) this.setBuyOpen(false);
     // F opens the airdrop when standing next to it
     if (this.local && this.pickups.airdrop?.state === "landed") {
       const d = this.pickups.airdrop;
@@ -1505,7 +1679,7 @@ export class Game {
     if (this.sendAcc >= 0.066) {
       this.sendAcc = 0;
       if (this.match && this.host) this.host.broadcast({ t: "snap", s: this.match.snapshot(this.mt) });
-      if (this.client && local) this.client.send({ t: "pose", s: local.me.pack(this.mt).slice(0, 15) });
+      if (this.client && local) this.client.send({ t: "pose", s: local.me.pack(this.mt) });
     }
     if (this.client) {
       this.pingAcc += dt;
@@ -1577,8 +1751,9 @@ export class Game {
         this.audio.engine(spd01, (1 - bestD / 130) * 0.9, Math.sin(rel), 1, this.farLoad);
       } else this.audio.engine(0, 0, 0, 1);
     } else if (local) this.audio.engine(0, 0, 0, 1);
+    this.pickups.update(dt, this.mt);
+    this.pickups.updateTrophies(this.vehicles);
     this.grenades.update(dt, this.mt);
-    this.pickups.update(dt);
     this.effects.update(dt, this.camera.position);
     this.footsteps(dt);
     this.world.update(dt, local?.me.pos ?? this.planePos, this.camera.position);
@@ -1675,6 +1850,19 @@ export class Game {
       );
     }
 
+    const foeList = this.actors.filter((a) => a !== me && a.alive && a.team !== me.team);
+    const scrambled = foeList.some((a) => a.counterT > 0 && a.pos.distanceTo(me.pos) < 60);
+    const uavFoes = local.uavActive
+      ? foeList.map((a, i) => {
+          let x = a.pos.x;
+          let z = a.pos.z;
+          if (scrambled) {
+            x += Math.sin(this.mt * 11 + i * 2.3) * 7;
+            z += Math.cos(this.mt * 9.3 + i * 1.7) * 7;
+          }
+          return { x, z, dy: a.pos.y - me.pos.y, ...(local.advancedUav ? { yaw: a.yaw } : {}) };
+        })
+      : [];
     const drop = this.pickups.airdrop;
     const airborne = me.air === PLANE || me.air === FALL;
     const data: MapData = {
@@ -1695,9 +1883,10 @@ export class Game {
       teamsAlive: new Set(this.actors.filter((a) => a.alive).map((a) => a.teamId)).size,
       aliveCount: this.actors.filter((a) => a.alive).length,
       uavPhase: local.uavActive ? (this.mt % 2.5) / 2.5 : -1,
-      foes: local.uavActive
-        ? this.actors.filter((a) => a !== me && a.alive && a.team !== me.team).map((a) => ({ x: a.pos.x, z: a.pos.z, dy: a.pos.y - me.pos.y }))
-        : [],
+      foes: uavFoes,
+      stations: BUY_STATIONS,
+      scrambled,
+      time: this.mt,
     };
     if (o.minimap) drawMinimap(o.minimap, data, false);
     if (this.mapOpen && o.bigmap) drawMinimap(o.bigmap, data, true);
@@ -1870,6 +2059,18 @@ export class Game {
       frags: local.frags,
       stims: local.stims,
       uavCharges: local.uavCharges,
+      cash: Math.max(0, Math.floor(me.cash)),
+      gasMask: Math.round(me.gasMask),
+      hasSelfRevive: me.hasSelfRevive,
+      counterActive: local.counterActive,
+      advancedUav: local.advancedUav,
+      uavStack: local.uavStack,
+      trophies: local.trophies,
+      buyOpen: this.buyOpen,
+      buyStation: this.buyOpen && this.buyStationIdx >= 0 ? BUY_STATIONS[this.buyStationIdx].name : "",
+      duos: !!this.setup.duos,
+      redeployReady: !!this.setup.duos && this.actors.some((a) => a !== me && a.teamId === me.teamId && !a.alive),
+      respawnIn: !me.alive && this.respawnDeadline > 0 ? Math.max(0, Math.ceil(this.respawnDeadline - this.mt)) : -1,
       smokes: local.smokes,
       lethal: this.loadout.lethal,
       tactical: this.loadout.tactical,
@@ -1900,6 +2101,7 @@ export class Game {
       invOpen: this.invOpen,
       doorPrompt: (() => {
         if (me.air !== GROUND || me.veh >= 0 || local.nearVehicle >= 0) return null;
+        if (this.nearBuyStation() >= 0) return "F — Buy Station";
         const drop = this.pickups.airdrop;
         if (drop?.state === "landed" && Math.hypot(drop.target.x - me.pos.x, drop.target.z - me.pos.z) < 2.6) return "F — Open airdrop";
         const di = local.doorTarget();

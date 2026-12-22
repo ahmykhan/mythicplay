@@ -94,6 +94,10 @@ export class Actor {
   bleed = 0;
   revive = 0;
   kills = 0;
+  /** ground-cash wallet (host-owned; mirrored to guests in the snapshot) */
+  cash = 0;
+  /** Counter-UAV seconds remaining (mirror field — the owner decrements it) */
+  counterT = 0;
   lastShot = -99;
   lastHurt = -99;
   landedAt = 1e9;
@@ -209,6 +213,7 @@ export class Actor {
       Math.ceil(this.hp), Math.ceil(this.armor), this.helmet ? 1 : 0, this.alive ? 1 : 0, this.kills, r(Math.min(9, time - this.lastShot)),
       this.downed ? 1 : 0, Math.round(this.gasMask * 10) / 10,
       this.veh >= 0 ? this.seat : -1,
+      Math.round(this.cash), Math.round(this.counterT),
     ];
   }
 
@@ -232,6 +237,8 @@ export class Actor {
     this.downed = d[21] === 1;
     this.gasMask = d[22] ?? 0;
     this.lifeState = this.downed ? "downed" : this.alive ? "alive" : "eliminated";
+    this.cash = d[24] ?? this.cash;
+    this.counterT = d[25] ?? 0;
   }
 }
 

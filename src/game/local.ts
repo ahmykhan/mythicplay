@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { Actor, CHUTE, FALL, GROUND, PLANE, bodyHeight, descend, eyeHeight } from "./actor";
 import { WarzonePlateAnimation } from "./plateAnim";
 import type { AudioEngine } from "./audio";
-import { MAX_ARMOR, MOVE, OPTIC_ORDER, OPTICS, PLATE_ARMOR, WEAPONS, WEAPON_OPTICS, WEAPON_ORDER, type LevelConfig, type OpticId, type WeaponId } from "./config";
+import { MAX_ARMOR, MOVE, OPTIC_ORDER, OPTICS, PLATE_ARMOR, WEAPONS, WEAPON_OPTICS, WEAPON_ORDER, type BuyItemId, type LevelConfig, type OpticId, type WeaponId } from "./config";
 import type { Effects } from "./effects";
 import { gunSkinGeometry, type OutfitDef } from "./cosmetics";
 import { createStimViewmodel, MUZZLE_Z } from "./models";
@@ -105,6 +105,12 @@ export class LocalPlayer {
   private slideHoldT = 0;
   private dustT = 0;
   uavT = 0;
+  /** stacked active UAVs: 1 = basic, 3 = Advanced (facing triangles on the map) */
+  uavStack = 0;
+  /** Counter-UAV seconds remaining (mirrored onto the actor for the host) */
+  counterT = 0;
+  /** Trophy System devices carried (N deploys one) */
+  trophies = 1;
   pingState: PingState | null = null;
   /** actor id to orbit after death (killer or last living team-mate); -1 = own corpse */
   spectateId = -1;
@@ -321,7 +327,7 @@ export class LocalPlayer {
 
   /* -------------------------------------------------------------- loot */
 
-  grant(loot: LootType) {
+  grant(loot: LootType, amt = 500) {
     this.d.audio.pickup();
     if (loot === "medkit") {
       this.medkits = Math.min(6, this.medkits + 1);
@@ -342,6 +348,14 @@ export class LocalPlayer {
     if (loot === "stim") {
       this.stims = Math.min(3, this.stims + 1);
       return "+1 STIM";
+    }
+    if (loot === "cash") {
+      this.me.cash += Math.max(0, Math.round(amt));
+      return `+$${Math.round(amt)}`;
+    }
+    if (loot === "trophy") {
+      this.trophies = Math.min(3, this.trophies + 1);
+      return "+1 TROPHY SYSTEM";
     }
     if (loot === "gasmask") {
       this.me.gasMask = 12; // auto-equip with a fresh 12s filter
@@ -364,6 +378,39 @@ export class LocalPlayer {
     this.smokes = 3;
     this.reloadT = 0;
     this.d.audio.heal();
+  }
+
+  /** Apply a Buy Station purchase the host has approved. */
+  grantBuy(item: BuyItemId): string {
+    switch (item) {
+      case "plate":
+        this.plates = Math.min(8, this.plates + 1);
+        return "+1 ARMOR PLATE";
+      case "gasmask":
+        this.me.gasMask = 12;
+        return "GAS MASK EQUIPPED";
+      case "selfrevive":
+        this.me.hasSelfRevive = true;
+        return "SELF-REVIVE READY";
+      case "uav":
+        this.uavCharges = Math.min(3, this.uavCharges + 1);
+        return "+1 UAV CHARGE";
+      case "counter":
+        this.counterT = 20;
+        return "COUNTER-UAV ONLINE";
+      case "airstrike":
+        return "AIRSTRIKE INBOUND";
+      case "redeploy":
+        return "SQUADMATE REDEPLOYING";
+    }
+  }
+
+  /** 3-kill streak (and friends): bring up a basic UAV sweep. */
+  activateUav() {
+    if (this.uavT <= 0) {
+      this.uavT = 20;
+      this.uavStack = Math.max(1, this.uavStack);
+    }
   }
 
   hurt() {
@@ -1683,13 +1730,20 @@ export class LocalPlayer {
       this.tacExhausted = false;
       if (me.hp < 100) me.hp = Math.min(100, me.hp + 16 * dt);
     }
-    // UAV: U brings up a 20s sweep (a 3-kill streak triggers it automatically too)
-    if (this.d.input.consume("uav") && this.uavCharges > 0 && this.uavT <= 0) {
+    // UAV: U brings up a 20s sweep (a 3-kill streak triggers it automatically too).
+    // Launching while one is already airborne stacks it: 3 stacked = Advanced UAV.
+    if (this.d.input.consume("uav") && this.uavCharges > 0) {
       this.uavCharges--;
+      if (this.uavT <= 0) this.uavStack = 1;
+      else this.uavStack = Math.min(3, this.uavStack + 1);
       this.uavT = 20;
       this.d.audio.uav();
     }
     this.uavT = Math.max(0, this.uavT - dt);
+    if (this.uavT <= 0) this.uavStack = 0;
+    this.counterT = Math.max(0, this.counterT - dt);
+    me.counterT = this.counterT; // mirror for the host snapshot (enemy minimap scramble)
+    if (this.d.input.consume("trophy") && !me.downed) this.deployTrophy();
     if (this.d.input.consume("heal")) {
       if (this.heal >= 0) this.heal = -1;
       else if (this.medkits > 0 && me.hp < 100) {
@@ -1757,6 +1811,40 @@ export class LocalPlayer {
     }
   }
 
+  /** N: plant a Trophy System at your feet — or stick it on the nearest hull's roof. */
+  private deployTrophy() {
+    const me = this.me;
+    const world = this.d.world;
+    if (this.trophies <= 0 || !me.alive) return;
+    let veh = me.veh;
+    if (veh < 0) {
+      let bestD = 3.6;
+      this.d.vehicles.forEach((v, i) => {
+        if (v.exploded) return;
+        const d = v.pos.distanceTo(me.pos);
+        if (d < bestD) {
+          bestD = d;
+          veh = i;
+        }
+      });
+    }
+    let x = me.pos.x;
+    let y = world.getHeight(me.pos.x, me.pos.z) + 0.4;
+    let z = me.pos.z;
+    if (veh >= 0) {
+      const v = this.d.vehicles[veh];
+      if (!v || v.exploded) return;
+      x = v.pos.x;
+      y = v.pos.y + v.spec.hitH + 0.45;
+      z = v.pos.z;
+    }
+    this.trophies--;
+    this.d.audio.swap();
+    this.d.effects.burst(this.v1.set(x, y + 0.4, z), 0x53d8ff, 14, 3.5, 0.1);
+    this.d.say("TROPHY SYSTEM", veh >= 0 ? "stuck on the roof" : "deployed", "info");
+    this.d.req({ k: "trophy", x, y, z, veh });
+  }
+
   get healProgress() {
     return this.heal >= 0 ? this.heal / HEAL_TIME : -1;
   }
@@ -1773,6 +1861,14 @@ export class LocalPlayer {
 
   get uavActive() {
     return this.uavT > 0;
+  }
+
+  get advancedUav() {
+    return this.uavT > 0 && this.uavStack >= 3;
+  }
+
+  get counterActive() {
+    return this.counterT > 0;
   }
 
   get stimActive() {
