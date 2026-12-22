@@ -55,6 +55,13 @@ export interface Door {
   collider: Extract<Collider, { t: "box" }>;
 }
 
+/** A breakable glass pane set into a window opening. `axis` is the wall run direction. */
+export interface GlassPane {
+  x: number; y: number; z: number; w: number; h: number; axis: "x" | "z";
+  broken: boolean;
+  mesh: THREE.Mesh;
+}
+
 export interface Poi {
   name: string;
   x: number;
@@ -173,6 +180,8 @@ export class World {
   readonly group = new THREE.Group();
   readonly colliders: Collider[] = [];
   readonly doors: Door[] = [];
+  /** breakable window panes (bullet/throwable logic only — no movement collider, so mantle/jump-through stays intact) */
+  readonly glass: GlassPane[] = [];
   /** stair endpoints for bot floor routing: bottom and top of every flight, in build order */
   readonly stairNodes: { x: number; y: number; z: number }[] = [];
   private readonly grid = new Map<number, Collider[]>();
@@ -185,6 +194,8 @@ export class World {
   private readonly heights = new Float32Array((N + 1) * (N + 1));
   private readonly mask = new Uint8Array(MASK * MASK);
   private readonly buckets = new Map<string, THREE.BufferGeometry[]>();
+  private readonly glassGeo = new THREE.PlaneGeometry(1, 1);
+  private readonly glassMat = new THREE.MeshBasicMaterial({ color: 0x9fc8d8, transparent: true, opacity: 0.3, side: THREE.DoubleSide, depthWrite: false });
   private readonly footprints: Footprint[] = [];
   private readonly treeDots: [number, number][] = [];
   private grass!: THREE.InstancedMesh;
@@ -431,6 +442,17 @@ export class World {
     this.stairNodes.push({ x, y: yBottom, z }, { x: endX, y: yTop, z: endZ });
   }
 
+  /** Register a window pane: translucent plane in the opening, tracked for breakage. */
+  private addGlass(cx: number, cy: number, cz: number, w: number, h: number, along: "x" | "z") {
+    const mesh = new THREE.Mesh(this.glassGeo, this.glassMat);
+    mesh.position.set(cx, cy, cz);
+    mesh.scale.set(w, h, 1);
+    if (along === "z") mesh.rotation.y = Math.PI / 2;
+    mesh.renderOrder = 3;
+    this.group.add(mesh);
+    this.glass.push({ x: cx, y: cy, z: cz, w, h, axis: along, broken: false, mesh });
+  }
+
   /**
    * Straight wall run with real punched openings: every solid piece gets a mesh
    * and its exact collider from the same block() call — doorways/windows are
@@ -453,6 +475,12 @@ export class World {
       piece(cur, a, yB, yT);
       piece(a, b, yB, o.y0); // sill
       piece(a, b, o.y1, yT); // header
+      // window openings (raised sill) get a breakable pane; doorways stay open
+      if (o.y0 > yB + 0.5 && o.y1 - o.y0 > 0.5) {
+        const midY = (o.y0 + o.y1) / 2;
+        if (along === "x") this.addGlass(cx + o.at, midY, cz, o.w, o.y1 - o.y0, "x");
+        else this.addGlass(cx, midY, cz + o.at, o.w, o.y1 - o.y0, "z");
+      }
       cur = b;
     }
     piece(cur, length / 2, yB, yT);
@@ -608,6 +636,11 @@ export class World {
         piece(s, -0.95, 0.95, 2.18, 2.27, "wood", trim, T + 0.08, false);
         piece(s, -0.9, -0.82, 1.0, 2.2, "wood", trim, T + 0.06, false);
         piece(s, 0.82, 0.9, 1.0, 2.2, "wood", trim, T + 0.06, false);
+        // breakable pane filling the window (sill 1.0 -> head 2.2, base-relative)
+        if (s === "S") this.addGlass(cx, base + 1.6, cz - d / 2, 1.7, 1.2, "x");
+        else if (s === "N") this.addGlass(cx, base + 1.6, cz + d / 2, 1.7, 1.2, "x");
+        else if (s === "W") this.addGlass(cx - w / 2, base + 1.6, cz, 1.7, 1.2, "z");
+        else this.addGlass(cx + w / 2, base + 1.6, cz, 1.7, 1.2, "z");
       } else {
         piece(s, -half, half, 0, H, mat, wall, T, true);
       }
@@ -2264,6 +2297,40 @@ export class World {
       }
     });
     return best;
+  }
+
+  /** Nearest intact pane crossed by a ray (bullets / thrown grenades), or null. */
+  raycastGlass(origin: THREE.Vector3, dir: THREE.Vector3, maxDist: number) {
+    let best: { pane: GlassPane; t: number } | null = null;
+    for (const pane of this.glass) {
+      if (pane.broken) continue;
+      const denom = pane.axis === "x" ? dir.z : dir.x;
+      if (Math.abs(denom) < 1e-9) continue;
+      const t = ((pane.axis === "x" ? pane.z - origin.z : pane.x - origin.x) / denom);
+      if (t < 0.05 || t > maxDist || (best && t >= best.t)) continue;
+      const px = origin.x + dir.x * t;
+      const py = origin.y + dir.y * t;
+      const pz = origin.z + dir.z * t;
+      const along = pane.axis === "x" ? px - pane.x : pz - pane.z;
+      if (Math.abs(along) > pane.w / 2 || Math.abs(py - pane.y) > pane.h / 2) continue;
+      best = { pane, t };
+    }
+    return best;
+  }
+
+  /** Shatter a pane (visual + raycast state). Returns true only the first time. */
+  breakGlass(i: number) {
+    const pane = this.glass[i];
+    if (!pane || pane.broken) return false;
+    pane.broken = true;
+    pane.mesh.visible = false;
+    return true;
+  }
+
+  /** Restore every pane and shut every door (called when a match starts). */
+  resetDynamics() {
+    for (const pane of this.glass) { pane.broken = false; pane.mesh.visible = true; }
+    this.doors.forEach((d, i) => { this.setDoor(i, false); d.amount = 0; d.group.rotation.y = 0; });
   }
 
   /* ------------------------------------------------- spatial hash broadphase */

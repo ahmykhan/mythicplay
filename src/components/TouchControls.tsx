@@ -212,6 +212,9 @@ export default function TouchControls({ game, hud }: { game: Game; hud: HudState
         <Pad label="Armor plate" className="bottom-[224px] right-[86px] h-12 w-12" onPress={() => input.press("plate")}>
           <Icon name="vest" className="h-6 w-6 text-[#6fb7ff]" />
         </Pad>
+        <Pad label="Ping" className="bottom-[282px] right-[140px] h-12 w-12" onPress={() => input.press("ping")}>
+          <span className="text-xs font-black tracking-wider text-[#ffc233]">PING</span>
+        </Pad>
         <Pad label="Melee" className="bottom-[224px] right-[140px] h-12 w-12" onPress={() => input.press("melee")}>
           <Icon name="jump" className="h-6 w-6 rotate-45" />
         </Pad>

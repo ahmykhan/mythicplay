@@ -80,7 +80,7 @@ export interface MapData {
   /** flight path, shown while in the plane or skydiving */
   path: Flight | null;
   /** recent nearby gunfire, for red blips */
-  shots: { x: number; z: number; a: number }[];
+  shots: { x: number; z: number; a: number; dy?: number }[];
   /** UAV sweep phase 0..1 (2.5s cycle), -1 when the UAV is offline */
   uavPhase: number;
   /** hostile positions revealed by the UAV, with height offset vs the player */
@@ -202,6 +202,12 @@ export function drawMinimap(canvas: HTMLCanvasElement, d: MapData, full: boolean
     g.beginPath();
     g.arc(x, y, 3, 0, Math.PI * 2);
     g.fill();
+    // elevation chevron when the shooter is well above/below the player
+    if (shot.dy !== undefined && Math.abs(shot.dy) > 2.8) {
+      g.fillStyle = "#ffd21f";
+      g.font = "700 11px sans-serif";
+      g.fillText(shot.dy > 0 ? "▲" : "▼", x, y - 6);
+    }
   }
   g.globalAlpha = 1;
 
@@ -231,7 +237,7 @@ export function drawMinimap(canvas: HTMLCanvasElement, d: MapData, full: boolean
       g.fill();
       g.strokeStyle = "#fff";
       g.stroke();
-      if (Math.abs(f.dy) > 1.5) {
+      if (Math.abs(f.dy) > 2.8) {
         g.fillStyle = "#ffd21f";
         g.font = `700 ${full ? 13 : 11}px sans-serif`;
         g.textAlign = "center";
@@ -291,4 +297,48 @@ export function drawMinimap(canvas: HTMLCanvasElement, d: MapData, full: boolean
   g.fill();
   g.stroke();
   g.restore();
+}
+
+/**
+ * Cracked gas-mask visor: invisible while the filter is healthy (frac >= 0.25),
+ * then hairline cracks creep in from the edges as the 12s filter runs out.
+ */
+export function drawGasMask(canvas: HTMLCanvasElement, frac: number) {
+  const { g, w, h } = prepare(canvas);
+  if (!w || frac >= 0.25 || frac <= 0) return;
+  const k = clamp01((0.25 - frac) / 0.25);
+  // faint fogged sheen creeping from the edges
+  const grad = g.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.32, w / 2, h / 2, Math.max(w, h) * 0.72);
+  grad.addColorStop(0, "rgba(205,232,245,0)");
+  grad.addColorStop(1, `rgba(205,232,245,${0.1 + 0.14 * k})`);
+  g.fillStyle = grad;
+  g.fillRect(0, 0, w, h);
+  // deterministic jagged cracks (stable frame-to-frame, intensity grows with k)
+  const cracks: [number, number, number, number][] = [
+    [0.06, 0.1, 0.3, 0.22], [0.94, 0.08, 0.72, 0.26], [0.08, 0.92, 0.34, 0.74],
+    [0.95, 0.9, 0.7, 0.7], [0.5, 0.03, 0.46, 0.2], [0.03, 0.5, 0.2, 0.44], [0.97, 0.52, 0.8, 0.48],
+  ];
+  g.strokeStyle = `rgba(232,247,255,${0.3 + 0.38 * k})`;
+  g.lineWidth = 1.1;
+  for (let i = 0; i < cracks.length; i++) {
+    if (k < i / cracks.length) break; // more cracks appear as the filter dies
+    const [x0, y0, x1, y1] = cracks[i];
+    let px = x0 * w, py = y0 * h;
+    g.beginPath();
+    g.moveTo(px, py);
+    const segs = 4;
+    for (let j = 1; j <= segs; j++) {
+      const t = j / segs;
+      const jitter = ((i * 37 + j * 61) % 13) - 6;
+      px = (x0 + (x1 - x0) * t) * w + jitter * (j < segs ? 1 : 0);
+      py = (y0 + (y1 - y0) * t) * h - jitter * 0.7 * (j < segs ? 1 : 0);
+      g.lineTo(px, py);
+    }
+    g.stroke();
+  }
+  g.globalAlpha = 1;
+}
+
+function clamp01(v: number) {
+  return Math.max(0, Math.min(1, v));
 }

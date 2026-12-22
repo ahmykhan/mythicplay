@@ -8,7 +8,7 @@ import { gunSkinById, isGunSkinOwned, isOutfitOwned, outfitById } from "./cosmet
 import { Effects } from "./effects";
 import { flightYaw, jumpWindow, makeFlight, planeAt } from "./flight";
 import { friendKey, friendTag, PresenceService, roomInviteLink, type FriendEntry } from "./friends";
-import { drawCompass, drawMinimap, type MapData } from "./hudDraw";
+import { drawCompass, drawGasMask, drawMinimap, type MapData } from "./hudDraw";
 import { Input, type Action } from "./input";
 import { loadLoadout, saveLoadout, type Loadout } from "./loadout";
 import { LocalPlayer, type LocalFrame } from "./local";
@@ -35,6 +35,8 @@ export interface Overlay {
   damage: HTMLDivElement | null;
   tags: HTMLDivElement | null;
   dmgnums: HTMLDivElement | null;
+  pings: HTMLDivElement | null;
+  gasmask: HTMLCanvasElement | null;
 }
 
 interface Snap {
@@ -76,7 +78,7 @@ function roomCodeFromUrl() {
 export class Game {
   readonly store: Store<HudState>;
   readonly input = new Input();
-  readonly overlay: Overlay = { compass: null, minimap: null, bigmap: null, crosshair: null, damage: null, tags: null, dmgnums: null };
+  readonly overlay: Overlay = { compass: null, minimap: null, bigmap: null, crosshair: null, damage: null, tags: null, dmgnums: null, pings: null, gasmask: null };
   readonly accounts = new Accounts();
 
   private readonly audio = new AudioEngine();
@@ -121,7 +123,7 @@ export class Game {
   private feed: (FeedEntry & { at: number })[] = [];
   private pops: PopItem[] = [];
   private damageFrom: { x: number; z: number; t: number }[] = [];
-  private shotBlips: { x: number; z: number; t: number }[] = [];
+  private shotBlips: { x: number; z: number; y: number; t: number }[] = [];
   private resultsIn = -1;
   private resultsDone = false;
   private placement = 1;
@@ -187,7 +189,11 @@ export class Game {
     this.effects = new Effects(this.scene, (x, z) => this.world.getHeight(x, z));
     this.zone = new Zone(this.scene);
     this.pickups = new Pickups(this.scene, this.world, this.effects);
-    this.grenades = new Grenades(this.scene, this.world, this.effects, (kind, pos, owner) => this.onBoom(kind, pos, owner));
+    this.grenades = new Grenades(this.scene, this.world, this.effects, (kind, pos, owner) => this.onBoom(kind, pos, owner), (pos) => {
+      const d = pos.distanceTo(this.camera.position);
+      this.audio.glass(clamp(1 - d / 70, 0.08, 1), this.panTo(pos.x, pos.z));
+      this.effects.burst(pos, 0xbfe3f2, 10, 2.4, 0.06);
+    });
     this.vehicles = VEHICLE_SPOTS.map(([x, z, yaw]) => new Vehicle(this.scene, this.world, x, z, yaw));
     this.planeMesh.visible = false;
     this.scene.add(this.hero.root, this.planeMesh, this.camera);
@@ -538,6 +544,7 @@ export class Game {
     this.local = null;
     this.setup = null;
     this.pickups.reset();
+    this.world.resetDynamics(); // fresh glass + shut doors for the next match
     this.grenades.clear();
     this.effects.clear();
     this.zone.hide();
@@ -647,7 +654,8 @@ export class Game {
         input: this.input, world: this.world, effects: this.effects, audio: this.audio, camera: this.camera,
         vehicles: this.vehicles, actors: this.actors, req: (r) => this.request(r), marker: (kind) => this.mark(kind),
         dmg: (pos, amount, head) => this.dmgNums.push({ pos: pos.clone(), text: String(Math.round(amount)), head, t: this.mt }),
-        door: (i) => this.toggleDoor(i),
+        door: (i, loud) => this.toggleDoor(i, loud),
+        pickups: this.pickups,
         say: (title, sub, tone) => this.announce(title, sub, tone), stats: this.stats,
       },
       this.cfg,
@@ -938,7 +946,7 @@ export class Game {
       a.helmet = d[17] === 1;
       a.kills = d[19];
       if (d[18] !== 1) a.alive = false;
-      if (a === me) return;
+      if (a === me) { a.gasMask = d[22] ?? a.gasMask; return; }
       const moved = a.air;
       a.unpackMotion(d);
       a.lastShot = this.mt - d[20];
@@ -987,7 +995,7 @@ export class Game {
         if (!a || a === me) return;
         a.lastShot = this.mt;
         if (me && Math.hypot(a.pos.x - me.pos.x, a.pos.z - me.pos.z) < 110) {
-          this.shotBlips = [...this.shotBlips, { x: a.pos.x, z: a.pos.z, t: this.mt }].slice(-24);
+          this.shotBlips = [...this.shotBlips, { x: a.pos.x, z: a.pos.z, y: a.pos.y, t: this.mt }].slice(-24);
         }
         const m = new THREE.Vector3(...e.m);
         const weapon = WEAPON_ORDER[e.w];
@@ -1004,6 +1012,16 @@ export class Game {
         const pan = this.panTo(a.pos.x, a.pos.z);
         this.audio.shot(weapon, clamp(1 - d / 100, 0.07, 1) * 0.55, pan);
         if (close && Math.random() < 0.5) this.audio.whiz(pan);
+        break;
+      }
+      case "glassBreak": {
+        // shooter's client already broke + sounded it locally; others do it here
+        if (this.world.breakGlass(e.i)) {
+          const p = new THREE.Vector3(e.x, e.y, e.z);
+          const d = p.distanceTo(this.camera.position);
+          this.audio.glass(clamp(1 - d / 70, 0.08, 1), this.panTo(e.x, e.z));
+          this.effects.burst(p, 0xbfe3f2, 10, 2.4, 0.06);
+        }
         break;
       }
       case "hurt":
@@ -1253,9 +1271,12 @@ export class Game {
     this.store.set({ loadout: { ...l } });
   }
 
-  private toggleDoor(i: number) {
-    if (this.client) this.client.send({ t: "req", r: { k: "door", i } });
-    else this.world.toggleDoor(i);
+  private toggleDoor(i: number, loud = false) {
+    if (this.client) this.client.send({ t: "req", r: { k: "door", i, loud } });
+    else if (loud) {
+      this.world.setDoor(i, true);
+      this.match?.request(this.local!.me.id, { k: "door", i, loud: true });
+    } else this.world.toggleDoor(i);
   }
 
   selectWeapon(id: WeaponId) {
@@ -1504,12 +1525,12 @@ export class Game {
     const bearing = (x: number, z: number) => ((-Math.atan2(x - me.pos.x, z - me.pos.z) * 180) / Math.PI + 360) % 360;
     if (o.compass) {
       const heading = ((((-local.yaw * 180) / Math.PI) % 360) + 360) % 360;
-      this.shotBlips = this.shotBlips.filter((b) => this.mt - b.t < 1.6);
+      this.shotBlips = this.shotBlips.filter((b) => this.mt - b.t < 1.4);
       drawCompass(
         o.compass,
         heading,
         mates.map((a) => bearing(a.pos.x, a.pos.z)),
-        this.shotBlips.map((b) => ({ brg: bearing(b.x, b.z), a: Math.max(0, 1.6 - (this.mt - b.t)) })),
+        this.shotBlips.map((b) => ({ brg: bearing(b.x, b.z), a: Math.max(0, 1.4 - (this.mt - b.t)) })),
       );
     }
 
@@ -1529,7 +1550,7 @@ export class Game {
       pois: this.world.pois,
       footprints: this.world.buildingFootprints(),
       crates: this.pickups.crates.filter((c) => !c.open).map((c) => ({ x: c.x, z: c.z, gold: c.gold, open: c.open })),
-      shots: this.shotBlips.map((b) => ({ x: b.x, z: b.z, a: Math.max(0, 1.2 - (this.mt - b.t)) })),
+      shots: this.shotBlips.map((b) => ({ x: b.x, z: b.z, dy: b.y - me.pos.y, a: Math.max(0, 1.4 - (this.mt - b.t)) })),
       uavPhase: local.uavActive ? (this.mt % 2.5) / 2.5 : -1,
       foes: local.uavActive
         ? this.actors.filter((a) => a !== me && a.alive && a.team !== me.team).map((a) => ({ x: a.pos.x, z: a.pos.z, dy: a.pos.y - me.pos.y }))
@@ -1560,6 +1581,8 @@ export class Game {
     }
     this.drawTags(mates);
     this.drawDmgNums();
+    this.drawPing();
+    if (o.gasmask) drawGasMask(o.gasmask, clamp(me.gasMask / 12, 0, 1));
   }
 
   /** Floating damage numbers at the hit point. */
@@ -1616,6 +1639,29 @@ export class Game {
       el.textContent = `▼ ${a.name} ${Math.round(dist)}m`;
       el.style.transform = `translate(${((v.x + 1) / 2) * w}px, ${((1 - v.y) / 2) * h}px) translate(-50%,-100%)`;
     }
+  }
+
+  /** Projected contextual ping marker (single-tap point or 4s red enemy tracker). */
+  private drawPing() {
+    const root = this.overlay.pings;
+    const local = this.local;
+    if (!root || !local) return;
+    let el = root.children[0] as HTMLElement | undefined;
+    if (!el) {
+      el = document.createElement("span");
+      el.className = "world-ping";
+      root.appendChild(el);
+    }
+    const p = local.pingState;
+    if (!p) { el.style.display = "none"; return; }
+    const v = new THREE.Vector3().copy(p.pos);
+    const dist = v.distanceTo(this.camera.position);
+    v.project(this.camera);
+    if (v.z > 1 || v.z < -1) { el.style.display = "none"; return; }
+    el.style.display = "block";
+    el.style.color = p.danger ? "#ff4747" : "#ffc233";
+    el.textContent = `${p.danger ? "◆" : "◇"} ${p.label} ${Math.round(dist)}m`;
+    el.style.transform = `translate(${((v.x + 1) / 2) * this.container.clientWidth}px, ${((1 - v.y) / 2) * this.container.clientHeight}px) translate(-50%,-140%)`;
   }
 
   private announce(title: string, sub: string, tone: Toast["tone"]) {

@@ -112,6 +112,7 @@ const KEYBOARD: [string, string][] = [
   ["Q  /  E", "Peek left / right"],
   ["Space", "Jump from plane · open chute · mantle low walls"],
   ["I", "Inspect weapon"],
+  ["Alt / MMB", "Ping (double-tap enemy = danger)"],
   ["Shift + C", "Slide"],
   ["F", "Open / close doors · drive · open airdrop"],
   ["4", "Use armor plate"],

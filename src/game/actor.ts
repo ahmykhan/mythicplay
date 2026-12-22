@@ -71,6 +71,8 @@ export class Actor {
   hp = 100;
   armor = 0;
   helmet = false;
+  /** gas-mask filter seconds remaining (0 = no mask); host decrements it in the zone */
+  gasMask = 0;
   alive = true;
   /** team modes: knocked down but still in the fight */
   downed = false;
@@ -192,7 +194,7 @@ export class Actor {
       r(this.pos.x), r(this.pos.y), r(this.pos.z), r(this.yaw), r(this.pitch), this.stance, this.lean, this.air, r(this.speed),
       r(this.mx), r(this.mz), WEAPON_ORDER.indexOf(this.weapon), this.aiming ? 1 : 0, r(this.reload), this.veh,
       Math.ceil(this.hp), Math.ceil(this.armor), this.helmet ? 1 : 0, this.alive ? 1 : 0, this.kills, r(Math.min(9, time - this.lastShot)),
-      this.downed ? 1 : 0,
+      this.downed ? 1 : 0, Math.round(this.gasMask * 10) / 10,
     ];
   }
 
@@ -212,6 +214,7 @@ export class Actor {
     this.reload = d[13];
     this.veh = d[14];
     this.downed = d[21] === 1;
+    this.gasMask = d[22] ?? 0;
   }
 }
 

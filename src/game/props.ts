@@ -23,12 +23,14 @@ export class Grenades {
   private readonly world: World;
   private readonly effects: Effects;
   private readonly onBoom: (kind: Nade, pos: THREE.Vector3, owner: number) => void;
+  private readonly onGlass?: (pos: THREE.Vector3) => void;
 
-  constructor(scene: THREE.Scene, world: World, effects: Effects, onBoom: (kind: Nade, pos: THREE.Vector3, owner: number) => void) {
+  constructor(scene: THREE.Scene, world: World, effects: Effects, onBoom: (kind: Nade, pos: THREE.Vector3, owner: number) => void, onGlass?: (pos: THREE.Vector3) => void) {
     this.scene = scene;
     this.world = world;
     this.effects = effects;
     this.onBoom = onBoom;
+    this.onGlass = onGlass;
   }
 
   add(owner: number, kind: Nade, p: V3, v: V3) {
@@ -54,7 +56,14 @@ export class Grenades {
       const step = g.vel.length() * dt;
       if (step > 0.001) {
         dir.copy(g.vel).normalize();
-        if (this.world.raycast(g.pos, dir, step) < step - 0.001) {
+        const gh = this.world.raycastGlass(g.pos, dir, step);
+        if (gh) {
+          // shatter straight through at 85% velocity
+          g.pos.addScaledVector(dir, gh.t + 0.03);
+          g.vel.multiplyScalar(0.85);
+          const idx = this.world.glass.indexOf(gh.pane);
+          if (idx >= 0 && this.world.breakGlass(idx)) this.onGlass?.(g.pos.clone());
+        } else if (this.world.raycast(g.pos, dir, step) < step - 0.001) {
           // slide along the wall: keep whichever axis moves are still free
           const mx = g.vel.x * dt;
           const my = g.vel.y * dt;

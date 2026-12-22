@@ -284,6 +284,36 @@ export class AudioEngine {
     this.tone({ freq: 520, to: 1040, dur: 0.14, gain: 0.18, type: "triangle" });
   }
 
+  /** Contextual ping chirp; double-tap danger marks get a sharper two-note alarm. */
+  ping(danger = false) {
+    if (danger) {
+      this.tone({ freq: 880, to: 660, dur: 0.07, gain: 0.16, type: "square" });
+      this.tone({ freq: 660, to: 520, dur: 0.1, gain: 0.14, type: "square", delay: 0.07 });
+    } else {
+      this.tone({ freq: 1320, to: 1760, dur: 0.07, gain: 0.12, type: "sine" });
+      this.burst({ dur: 0.03, gain: 0.06, freq: 5200, type: "highpass" });
+    }
+  }
+
+  /** Staggered glass shards: bright initial crash, then tinkling fragments settling. */
+  glass(vol = 1, pan = 0) {
+    if (vol < 0.03) return;
+    this.burst({ dur: 0.11, gain: 0.4 * vol, freq: 4200, sweep: 1200, type: "highpass", pan });
+    this.tone({ freq: 2900, to: 1900, dur: 0.09, gain: 0.16 * vol, type: "triangle", pan });
+    for (let i = 0; i < 5; i++) {
+      const d = 0.03 + i * 0.045 + Math.random() * 0.03;
+      this.burst({ dur: 0.05, gain: (0.16 - i * 0.02) * vol, freq: 3400 + Math.random() * 2600, type: "bandpass", q: 6, delay: d, pan });
+      this.tone({ freq: 2400 + Math.random() * 1800, dur: 0.04, gain: 0.07 * vol, type: "sine", delay: d, pan });
+    }
+  }
+
+  /** Sprint-burst door: wood crack + latch snap. */
+  doorBurst(pan = 0) {
+    this.burst({ dur: 0.16, gain: 0.5, freq: 900, sweep: 220, pan });
+    this.tone({ freq: 140, to: 55, dur: 0.14, gain: 0.35, type: "triangle", pan });
+    this.burst({ dur: 0.05, gain: 0.28, freq: 2800, type: "highpass", delay: 0.02, pan });
+  }
+
   heal() {
     this.tone({ freq: 440, dur: 0.18, gain: 0.14 });
     this.tone({ freq: 660, dur: 0.25, gain: 0.14, delay: 0.1 });

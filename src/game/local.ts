@@ -10,6 +10,7 @@ import type { Action, Input } from "./input";
 import type { LootType } from "./models";
 import { slotOrder, type Loadout } from "./loadout";
 import type { Vehicle } from "./props";
+import type { Pickups } from "./pickups";
 import type { Nade, Perk, Req } from "./types";
 import { TAU, clamp, damp, lerp, rand, wrapAngle } from "./utils";
 import { WATER_Y, type World } from "./world";
@@ -38,7 +39,8 @@ export interface LocalDeps {
   req: (r: Req) => void;
   marker: (kind: "hit" | "head" | "armor") => void;
   dmg: (pos: THREE.Vector3, amount: number, head: boolean) => void;
-  door: (i: number) => void;
+  door: (i: number, loud?: boolean) => void;
+  pickups?: Pickups;
   say: (title: string, sub: string, tone: "info" | "warn") => void;
   stats: { shots: number; hits: number };
 }
@@ -51,6 +53,15 @@ export interface LocalFrame {
   blocked: boolean;
   autoFire: boolean;
   sensitivity: number;
+}
+
+/** Contextual ping: static point, or a danger mark tracking an enemy for 4s. */
+export interface PingState {
+  pos: THREE.Vector3;
+  until: number;
+  enemyId: number;
+  label: string;
+  danger: boolean;
 }
 
 const perWeapon = (fn: (id: WeaponId) => number) =>
@@ -94,6 +105,7 @@ export class LocalPlayer {
   private slideHoldT = 0;
   private dustT = 0;
   uavT = 0;
+  pingState: PingState | null = null;
   stimT = 0;
   stims = 1;
   uavCharges = 1;
@@ -126,6 +138,8 @@ export class LocalPlayer {
   private throwT = 0;
   private meleeT = 0;
   private inspectT = 0;
+  private lastPingTap = -1e9;
+  private doorBurstCd = 0;
   private recoil = 0;
   private recoilSide = 1;
   private bloom = 0;
@@ -322,6 +336,10 @@ export class LocalPlayer {
       this.stims = Math.min(3, this.stims + 1);
       return "+1 STIM";
     }
+    if (loot === "gasmask") {
+      this.me.gasMask = 12; // auto-equip with a fresh 12s filter
+      return "GAS MASK EQUIPPED";
+    }
     if (loot === "armor") return "+50 ARMOR VEST";
     if (loot === "helmet") return "LEVEL 3 HELMET";
     for (const id of WEAPON_ORDER) this.reserve[id] = Math.min(WEAPONS[id].maxReserve, this.reserve[id] + WEAPONS[id].ammoPickup);
@@ -354,6 +372,7 @@ export class LocalPlayer {
     const { input } = this.d;
     const me = this.me;
     this.t += dt;
+    this.updatePing();
     this.updateLook(dt, f);
     this.nearVehicle = -1;
     this.nearAirdrop = false;
@@ -665,6 +684,24 @@ export class LocalPlayer {
     }
     if (this.sprinting) me.stance = 0;
     if (this.sprinting || this.tacSprint) { this.inspectT = 0; this.reloadT = 0; } // sprinting cancels a reload
+    this.doorBurstCd = Math.max(0, this.doorBurstCd - dt);
+    // sprinting straight into a closed door bursts it open (and alerts nearby bots on the host)
+    if ((this.sprinting || this.tacSprint) && move.y > 0.4 && this.doorBurstCd <= 0 && this.grounded) {
+      const di = this.doorTarget();
+      if (di >= 0) {
+        const door = world.doors[di];
+        const dx = door.x - me.pos.x;
+        const dz = door.z - me.pos.z;
+        const dist = Math.hypot(dx, dz);
+        const facing = dist > 0.01 ? (dx * Math.sin(this.yaw) + dz * Math.cos(this.yaw)) / dist : 0;
+        if (!door.open && dist < 1.9 && facing > 0.35) {
+          this.d.door(di, true);
+          audio.doorBurst();
+          this.d.effects.burst(this.v1.set(door.x, me.pos.y + 1.2, door.z), 0x8a6a48, 8, 2.2, 0.06);
+          this.doorBurstCd = 0.8;
+        }
+      }
+    }
     // weapon lowers while sprinting and raises afterwards
     this.raiseT = damp(this.raiseT, this.sprinting ? 0 : 1, 10, dt);
     this.sprintOut = Math.max(0, this.sprintOut - dt);
@@ -951,6 +988,7 @@ export class LocalPlayer {
     }
     if (input.consume("reload")) this.startReload();
     if (input.consume("inspect") && !f.blocked) this.startInspect();
+    if (input.consume("ping") && !f.blocked) this.placePing();
     if (input.consume("optic") && !f.blocked) {
       // cycle this weapon's optic: iron -> red dot -> holo -> 2x -> 3x -> 4x -> 8x
       const next = OPTIC_ORDER[(OPTIC_ORDER.indexOf(this.opticId) + 1) % OPTIC_ORDER.length];
@@ -992,6 +1030,88 @@ export class LocalPlayer {
     if (this.mag[id] === 0 && this.cooldown < -0.15 && this.switchT <= 0 && this.heal < 0) this.startReload();
     me.reload = this.reloadT > 0 ? 1 - this.reloadT / (def.reload * (this.perk === "fastHands" ? 0.75 : 1)) : -1;
     me.aiming = this.aimT > 0.4 || this.firing;
+  }
+
+  /** Warzone-style ping: single tap marks what you're looking at; double-tap (within 350ms) on an enemy pins a 4s red danger tracker. */
+  private placePing() {
+    const me = this.me;
+    const { world, audio } = this.d;
+    if (!me.alive || me.air !== GROUND || me.downed || me.veh >= 0) return;
+    this.aimBasis();
+    const start = new THREE.Vector3();
+    const base = new THREE.Vector3();
+    this.aimRay(start, base);
+    const now = this.t;
+    const doubleTap = now - this.lastPingTap <= 0.35;
+    this.lastPingTap = now;
+    const wallHit = world.raycastHit(start, base, 160, 0, true);
+    const wallT = wallHit ? wallHit.t : 160;
+    let foe: Actor | null = null;
+    let foeT = Infinity;
+    for (const e of this.enemies()) {
+      const hit = e.intersect(start, base, wallT, 0.08);
+      if (hit && hit.t < foeT) { foeT = hit.t; foe = e; }
+    }
+    if (foe && doubleTap) {
+      const pos = foe.point(1, new THREE.Vector3());
+      this.pingState = { pos, until: now + 4, enemyId: foe.id, label: "ENEMY SPOTTED", danger: true };
+      audio.ping(true);
+      return;
+    }
+    if (doubleTap && this.pingState && this.pingState.enemyId >= 0) {
+      const e = this.d.actors[this.pingState.enemyId];
+      if (e?.alive && e.team !== me.team) {
+        e.point(1, this.pingState.pos);
+        this.pingState.until = now + 4;
+        this.pingState.label = "ENEMY SPOTTED";
+        this.pingState.danger = true;
+        audio.ping(true);
+        return;
+      }
+    }
+    if (foe) {
+      const pos = foe.point(1, new THREE.Vector3());
+      this.pingState = { pos, until: now + 6, enemyId: -1, label: "ENEMY", danger: false };
+      audio.ping(false);
+      return;
+    }
+    const groundHit = world.raycastHit(start, base, 140);
+    const dist = groundHit ? groundHit.t : 70;
+    const pos = start.clone().addScaledVector(base, dist);
+    this.pingState = { pos, until: now + 10, enemyId: -1, label: this.classifyPing(pos), danger: false };
+    audio.ping(false);
+  }
+
+  private classifyPing(pos: THREE.Vector3) {
+    const me = this.me;
+    for (const v of this.d.vehicles) {
+      if (Math.hypot(v.pos.x - pos.x, v.pos.z - pos.z) < 3.4 && Math.abs(v.pos.y - pos.y) < 3.5) return "VEHICLE";
+    }
+    const pk = this.d.pickups;
+    if (pk) {
+      const drop = pk.airdrop;
+      if (drop?.state === "landed" && Math.hypot(drop.target.x - pos.x, drop.target.z - pos.z) < 3.2) return "SUPPLY DROP";
+      for (const c of pk.crates) {
+        if (!c.open && Math.hypot(c.x - pos.x, c.z - pos.z) < 2.8) return "SUPPLY CRATE";
+      }
+      for (const item of pk.items.values()) {
+        const p = item.obj.position;
+        if (Math.hypot(p.x - pos.x, p.z - pos.z) < 2.4 && Math.abs(p.y - pos.y) < 3) return "LOOT";
+      }
+    }
+    void me;
+    return "LOCATION";
+  }
+
+  private updatePing() {
+    const p = this.pingState;
+    if (!p) return;
+    if (this.t > p.until) { this.pingState = null; return; }
+    if (p.enemyId >= 0) {
+      const e = this.d.actors[p.enemyId];
+      if (!e?.alive) { this.pingState = null; return; }
+      e.point(1, p.pos);
+    }
   }
 
   private melee() {
@@ -1138,6 +1258,11 @@ export class LocalPlayer {
           dir.copy(end0).sub(start).normalize();
         }
       }
+      // breakable glass: the pane (if crossed before the endpoint) shatters and
+      // the bullet continues straight through at 85% velocity/damage
+      const glassHit = world.raycastGlass(start, dir, shotRange);
+      let glassDone = false;
+      let glassMult = 1;
       // wallbangs: keep going through thin walls while the penetration budget lasts
       let origin = start.clone();
       let budget = def.penetration;
@@ -1159,12 +1284,24 @@ export class LocalPlayer {
             limb = hit.limb;
           }
         }
+        if (glassHit && !glassDone && glassHit.t < origin.distanceTo(start) + best) {
+          glassDone = true;
+          glassMult = 0.85;
+          const paneIdx = world.glass.indexOf(glassHit.pane);
+          if (paneIdx >= 0 && world.breakGlass(paneIdx)) {
+            const gp = start.clone().addScaledVector(dir, glassHit.t);
+            effects.burst(gp, 0xbfe3f2, 12, 2.6, 0.06);
+            const gd = gp.distanceTo(camera.position);
+            audio.glass(clamp(1 - gd / 70, 0.12, 1), -Math.sin(wrapAngle(Math.atan2(gp.x - me.pos.x, gp.z - me.pos.z) - this.yaw)) * 0.8);
+            this.d.req({ k: "glass", i: paneIdx });
+          }
+        }
         if (target) {
           end.copy(origin).addScaledVector(dir, best);
           const dist = target.pos.distanceTo(me.pos);
           const fall = dist > def.falloff ? Math.max(0.45, 1 - ((dist - def.falloff) / (def.range - def.falloff)) * 0.6) : 1;
           const zone = head ? def.headMult * (target.kind === "heavy" ? 0.65 : 1) : limb ? def.limbMult : 1;
-          const damage = def.damage * fall * mult * zone;
+          const damage = def.damage * fall * mult * zone * glassMult;
           const prev = struck.get(target);
           struck.set(target, { damage: (prev?.damage ?? 0) + damage, head: head || !!prev?.head, pos: end.clone() });
           effects.burst(end, 0x9e141c, head ? 9 : 4, 2.6, 0.065);
@@ -1583,6 +1720,11 @@ export class LocalPlayer {
     pz = lerp(pz, -0.5, inspectK);
     ry -= inspectK * 0.9;
     rx += inspectK * 0.25;
+    // flourish: a slow roll/tilt so the gun (and its skin) catches the light
+    const inspP = this.inspectT > 0 ? 1 - this.inspectT / INSPECT_TIME : 0;
+    rz += inspectK * 0.55 * Math.sin(inspP * Math.PI * 2);
+    py += inspectK * 0.025 * Math.sin(inspP * Math.PI * 2 + 1.2);
+    pz -= inspectK * 0.04;
     // wall pullback so the gun never clips into cover
     pz += this.wallK * 0.15;
     py -= this.wallK * 0.03;

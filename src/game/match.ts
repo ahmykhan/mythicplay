@@ -77,7 +77,7 @@ export class Match {
     zone.reset(cfg.zonePace);
 
     const rng = mulberry32(setup.seed ^ 0x99);
-    const kinds: LootType[] = ["ammo", "medkit", "armor", "helmet", "frag", "ammo", "smoke", "plate", "medkit", "plate", "stim"];
+    const kinds: LootType[] = ["ammo", "medkit", "armor", "helmet", "frag", "ammo", "smoke", "plate", "medkit", "plate", "stim", "gasmask"];
     const spots = [...world.lootSpots].sort(() => rng() - 0.5);
     const humans = actors.filter((a) => !a.bot).length;
     for (let i = 0; i < 22 + humans * 6; i++) {
@@ -178,7 +178,23 @@ export class Match {
     } else if (r.k === "heal") {
       a.hp = Math.min(100, a.hp + 75);
     } else if (r.k === "door") {
-      this.d.world.toggleDoor(r.i);
+      if (r.loud) {
+        // sprint-burst door: open it and alert bots within 22m to the noise
+        this.d.world.setDoor(r.i, true);
+        const d = this.d.world.doors[r.i];
+        if (d) {
+          const at = new THREE.Vector3(d.x, a.pos.y, d.z);
+          for (const b of this.bots.values()) {
+            if (b.actor.pos.distanceTo(at) < 22) b.hear(at, 3);
+          }
+        }
+      } else this.d.world.toggleDoor(r.i);
+    } else if (r.k === "glass") {
+      const pane = this.d.world.glass[r.i];
+      if (pane) {
+        this.d.world.breakGlass(r.i); // may already be broken on the shooter's client
+        this.d.emit({ k: "glassBreak", i: r.i, x: pane.x, y: pane.y, z: pane.z });
+      }
     } else if (r.k === "airdrop") {
       a.wantDrop = 2;
     }
@@ -198,6 +214,15 @@ export class Match {
     const m = a.soldier.muzzle.getWorldPosition(new THREE.Vector3());
     const chest = target.point(1, new THREE.Vector3());
     const range = m.distanceTo(chest);
+    let dmgMult = 1;
+    const gh = this.d.world.raycastGlass(m, chest.clone().sub(m).normalize(), range);
+    if (gh) {
+      const gi = this.d.world.glass.indexOf(gh.pane);
+      if (gi >= 0 && this.d.world.breakGlass(gi)) {
+        dmgMult = 0.85; // through the pane at 85% velocity
+        this.d.emit({ k: "glassBreak", i: gi, x: gh.pane.x, y: gh.pane.y, z: gh.pane.z });
+      }
+    }
     const ends: [number, number, number][] = [];
     for (let i = 0; i < (weapon === "shotgun" ? 4 : 1); i++) {
       const end = chest.clone();
@@ -213,7 +238,7 @@ export class Match {
       ends.push([end.x, end.y, end.z]);
     }
     this.d.emit({ k: "shot", id: a.id, w: WEAPON_ORDER.indexOf(weapon), m: [m.x, m.y, m.z], ends });
-    if (hit) this.damage(target, damage, a, false, WEAPONS[weapon].name);
+    if (hit) this.damage(target, damage * dmgMult, a, false, WEAPONS[weapon].name);
   };
 
   update(dt: number, mt: number) {
@@ -263,7 +288,8 @@ export class Match {
         continue;
       }
       if (landing && (a.air === GROUND || a.air === CHUTE) && !zone.contains(a.pos.x, a.pos.z)) {
-        this.damage(a, cfg.zoneDps * dt, null, false, "Blue Zone", true);
+        if (a.gasMask > 0) a.gasMask = Math.max(0, a.gasMask - dt); // filter burns down instead of health
+        else this.damage(a, cfg.zoneDps * dt, null, false, "Blue Zone", true);
       }
       // HP regenerates after 5s out of combat (armor never does — plate up instead)
       if (mt - a.lastHurt > 5 && a.hp < 100) a.hp = Math.min(100, a.hp + 12 * dt);
@@ -276,7 +302,7 @@ export class Match {
         if (Math.hypot(crate.x - a.pos.x, crate.z - a.pos.z) > 2.1 || Math.abs(a.pos.y - crate.y) > 2.4) continue;
         emit({ k: "crateOpen", id: crate.id, by: a.id });
         pickups.openCrate(crate.id); // idempotent: the event handler applies it on every client too
-        const kinds: LootType[] = crate.gold ? ["plate", "ammo", "armor", "stim"] : ["plate", "ammo", "medkit"];
+        const kinds: LootType[] = crate.gold ? ["plate", "ammo", "armor", "gasmask"] : ["plate", "ammo", "medkit"];
         kinds.forEach((type, i) => {
           const ang = crate.id * 1.7 + i * 1.9;
           this.dropLoot(type, crate.x + Math.cos(ang) * 1.8, crate.z + Math.sin(ang) * 1.8, true);
@@ -288,9 +314,10 @@ export class Match {
       for (const [id, item] of pickups.items) {
         const p = item.obj.position;
         if (Math.hypot(p.x - a.pos.x, p.z - a.pos.z) > 1.2 || Math.abs(p.y - a.pos.y) > 1.6) continue;
-        if ((item.type === "armor" && a.armor >= MAX_ARMOR) || (item.type === "helmet" && a.helmet)) continue;
+        if ((item.type === "armor" && a.armor >= MAX_ARMOR) || (item.type === "helmet" && a.helmet) || (item.type === "gasmask" && a.gasMask >= 12)) continue;
         if (item.type === "armor") a.armor = Math.min(MAX_ARMOR, a.armor + PLATE_ARMOR);
         if (item.type === "helmet") a.helmet = true;
+        if (item.type === "gasmask") a.gasMask = 12; // auto-equip, fresh filter
         const loot = item.type;
         emit({ k: "lootDel", id });
         emit({ k: "grant", id: a.id, loot });
