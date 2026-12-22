@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { rankOf, type Profile } from "../game/accounts";
 import { GUN_SKINS, OUTFITS, isGunSkinOwned, isOutfitOwned, unlockLabel } from "../game/cosmetics";
 import { friendTag, roomInviteLink } from "../game/friends";
-import { getLevel, WEAPONS, WEAPON_ORDER } from "../game/config";
+import { getLevel, OPTICS, OPTIC_ORDER, WEAPONS, WEAPON_ORDER } from "../game/config";
 import { PERKS } from "../game/loadout";
 import type { Game } from "../game/engine";
 import { MAX_PLAYERS } from "../game/net";
@@ -120,6 +120,7 @@ const KEYBOARD: [string, string][] = [
   ["G  /  T", "Throw lethal / tactical grenade"],
   ["V (hold)", "Talk on voice chat"],
   ["Y", "Voice channel: everyone / team"],
+  ["5", "Change optic (iron / dot / holo / scopes)"],
   ["X", "Use stim (speed & HP surge)"],
   ["U", "Call in UAV"],
   ["B  /  middle mouse", "Melee"],
@@ -662,6 +663,23 @@ function LoadoutPanel({ game, hud }: { game: Game; hud: HudState }) {
       ))}
     </div>
   );
+  const opticRow = (slot: "primary" | "secondary") => (
+    <div className="mt-1 flex flex-wrap gap-1">
+      {OPTIC_ORDER.map((o) => (
+        <button
+          key={o}
+          type="button"
+          onClick={() => set({ [`${slot}Optic`]: o } as Partial<Loadout>)}
+          className={cn(
+            "rounded-sm border px-1.5 py-1 text-[10px] font-bold tracking-wide",
+            l[`${slot}Optic`] === o ? "border-pubg bg-pubg text-neutral-900" : "border-white/25 bg-black/45 text-white/75",
+          )}
+        >
+          {OPTICS[o].name}
+        </button>
+      ))}
+    </div>
+  );
   const nadeRow = (slot: "lethal" | "tactical") => (
     <div className="flex gap-1">
       {(["frag", "smoke"] as Nade[]).map((n) => (
@@ -679,12 +697,14 @@ function LoadoutPanel({ game, hud }: { game: Game; hud: HudState }) {
   return (
     <div className="space-y-3">
       <div>
-        <div className="mb-1 text-xs font-bold tracking-widest text-white/60">PRIMARY WEAPON</div>
+        <div className="mb-1 text-xs font-bold tracking-widest text-white/60">PRIMARY WEAPON · SIGHT (5 cycles in-game)</div>
         {weaponRow("primary")}
+        {opticRow("primary")}
       </div>
       <div>
-        <div className="mb-1 text-xs font-bold tracking-widest text-white/60">SECONDARY WEAPON</div>
+        <div className="mb-1 text-xs font-bold tracking-widest text-white/60">SECONDARY WEAPON · SIGHT</div>
         {weaponRow("secondary")}
+        {opticRow("secondary")}
       </div>
       <div className="grid grid-cols-2 gap-2">
         <div>
@@ -692,7 +712,7 @@ function LoadoutPanel({ game, hud }: { game: Game; hud: HudState }) {
           {nadeRow("lethal")}
         </div>
         <div>
-          <div className="mb-1 text-xs font-bold tracking-widest text-white/60">TACTICAL (Q)</div>
+          <div className="mb-1 text-xs font-bold tracking-widest text-white/60">TACTICAL (T)</div>
           {nadeRow("tactical")}
         </div>
       </div>

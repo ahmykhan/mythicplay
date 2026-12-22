@@ -19,8 +19,6 @@ export interface WeaponDef {
   falloff: number;
   range: number;
   headMult: number;
-  adsFov: number;
-  scope: boolean;
   /** metres of wall a bullet can punch through */
   penetration: number;
   /** seconds to raise the weapon after sprinting (sprint-out) */
@@ -36,29 +34,64 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     id: "rifle", name: "M416", mode: "AUTO", damage: 34, pellets: 1, interval: 0.095,
     mag: 30, reserve: 150, maxReserve: 300, ammoPickup: 45, reload: 1.6,
     hipSpread: 0.022, adsSpread: 0.006, recoil: 0.0085, falloff: 45, range: 160,
-    headMult: 2.2, adsFov: 54, scope: false, penetration: 0.55, sprintOut: 0.21, adsTime: 0.16, limbMult: 0.9,
+    headMult: 2.2, penetration: 0.55, sprintOut: 0.21, adsTime: 0.16, limbMult: 0.9,
   },
   smg: {
     id: "smg", name: "UMP45", mode: "AUTO", damage: 28, pellets: 1, interval: 0.075,
     mag: 25, reserve: 100, maxReserve: 250, ammoPickup: 35, reload: 1.2,
     hipSpread: 0.018, adsSpread: 0.009, recoil: 0.006, falloff: 24, range: 90,
-    headMult: 1.8, adsFov: 54, scope: false, penetration: 0.35, sprintOut: 0.18, adsTime: 0.15, limbMult: 0.9,
+    headMult: 1.8, penetration: 0.35, sprintOut: 0.18, adsTime: 0.15, limbMult: 0.9,
   },
   shotgun: {
     id: "shotgun", name: "S12K", mode: "SEMI", damage: 14, pellets: 8, interval: 0.42,
     mag: 7, reserve: 28, maxReserve: 56, ammoPickup: 10, reload: 2.4,
     hipSpread: 0.062, adsSpread: 0.045, recoil: 0.032, falloff: 12, range: 45,
-    headMult: 1.5, adsFov: 54, scope: false, penetration: 0.2, sprintOut: 0.24, adsTime: 0.3, limbMult: 0.85,
+    headMult: 1.5, penetration: 0.2, sprintOut: 0.24, adsTime: 0.3, limbMult: 0.85,
   },
   sniper: {
     id: "sniper", name: "Kar98k", mode: "BOLT", damage: 105, pellets: 1, interval: 1.3,
     mag: 5, reserve: 20, maxReserve: 40, ammoPickup: 7, reload: 2.8,
     hipSpread: 0.035, adsSpread: 0.0005, recoil: 0.045, falloff: 130, range: 260,
-    headMult: 2.5, adsFov: 17, scope: true, penetration: 1.3, sprintOut: 0.25, adsTime: 0.38, limbMult: 1,
+    headMult: 2.5, penetration: 1.3, sprintOut: 0.25, adsTime: 0.38, limbMult: 1,
   },
 };
 
 export const WEAPON_ORDER: WeaponId[] = ["rifle", "smg", "shotgun", "sniper"];
+
+/* --------------------------------------------------------------- optics */
+
+export type OpticId = "iron" | "reddot" | "holo" | "2x" | "3x" | "4x" | "8x";
+
+export interface OpticDef {
+  name: string;
+  /** absolute vertical FOV while ADS */
+  fov: number;
+  overlay: "none" | "dot" | "holo" | "scope";
+  /** scope lens diameter in vmin (scope overlay only) */
+  lens: number;
+  /** hide the view-model gun once fully scoped in */
+  hideGun: boolean;
+}
+
+export const OPTICS: Record<OpticId, OpticDef> = {
+  iron: { name: "IRON SIGHTS", fov: 55, overlay: "none", lens: 0, hideGun: false },
+  reddot: { name: "RED DOT", fov: 55, overlay: "dot", lens: 0, hideGun: false },
+  holo: { name: "HOLO", fov: 49, overlay: "holo", lens: 0, hideGun: false },
+  "2x": { name: "2X SCOPE", fov: 37, overlay: "scope", lens: 88, hideGun: false },
+  "3x": { name: "3X SCOPE", fov: 28, overlay: "scope", lens: 82, hideGun: true },
+  "4x": { name: "4X SCOPE", fov: 21, overlay: "scope", lens: 77, hideGun: true },
+  "8x": { name: "8X SNIPER", fov: 16, overlay: "scope", lens: 70, hideGun: true },
+};
+
+export const OPTIC_ORDER: OpticId[] = ["iron", "reddot", "holo", "2x", "3x", "4x", "8x"];
+
+/** factory optic for each weapon (loadouts can override per slot) */
+export const WEAPON_OPTICS: Record<WeaponId, OpticId> = {
+  rifle: "reddot",
+  smg: "reddot",
+  shotgun: "iron",
+  sniper: "8x",
+};
 
 /** Armor is 3 plates of 50 = 150 max, on top of 100 HP. */
 export const MAX_ARMOR = 150;

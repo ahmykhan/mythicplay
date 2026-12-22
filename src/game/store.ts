@@ -1,5 +1,5 @@
 import type { Profile } from "./accounts";
-import type { WeaponId } from "./config";
+import type { OpticId, WeaponId } from "./config";
 import type { FriendEntry } from "./friends";
 import type { Loadout } from "./loadout";
 import type { FriendPresenceState, LobbyPlayer, MatchMode, Nade } from "./types";
@@ -151,12 +151,18 @@ export interface HudState {
   lethal: Nade;
   tactical: Nade;
   weapon: WeaponId;
-  arsenal: { id: WeaponId; mag: number; reserve: number }[];
+  arsenal: { id: WeaponId; mag: number; reserve: number; optic: OpticId }[];
   /** 0..1 progress, or -1 when idle */
   reload: number;
   heal: number;
   scoped: boolean;
   aiming: boolean;
+  /** fitted optic on the weapon in hand */
+  optic: OpticId;
+  /** 0..1 scope overlay fade */
+  scopeK: number;
+  /** raw ADS blend 0..1 */
+  aimK: number;
   stance: number;
   lean: number;
   air: number;

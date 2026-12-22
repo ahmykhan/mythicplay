@@ -234,7 +234,7 @@ kbd.key {
 }
 
 .scope {
-  background: radial-gradient(circle at 50% 50%, transparent 0, transparent 38vmin, rgba(0, 0, 0, 0.97) 39.5vmin, #000 42vmin);
+  transition: opacity 0.12s linear;
 }
 .scope-lens {
   width: 77vmin;
