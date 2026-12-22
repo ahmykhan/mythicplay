@@ -2218,7 +2218,11 @@ export class World {
 
   /* ----------------------------------------------------------------- map */
 
-  /** North-up overview used by the minimap: 2 px per metre, +Z at the top, +X at the left. */
+  /**
+   * North-up overview used by the minimap/big map: 1 px per metre over the full
+   * island (canvas pixel (0,0) is world (+HALF,+HALF); +Z up, +X left, matching
+   * the sx/sy projection in hudDraw).
+   */
   private buildMap() {
     const S = HALF * 2;
     const canvas = document.createElement("canvas");
@@ -2228,10 +2232,10 @@ export class World {
     const c = new THREE.Color();
     for (let v = 0; v < S; v += 2) {
       for (let u = 0; u < S; u += 2) {
-        const x = HALF - (u + 1) / 2;
-        const z = HALF - (v + 1) / 2;
+        const x = HALF - u - 1;
+        const z = HALF - v - 1;
         const h = this.getHeight(x, z);
-        if (h < WATER_Y) c.setHex(0x2b5f7a);
+        if (h < WATER_Y) c.setHex(0x2b5f7a).multiplyScalar(clamp(1 + (h - WATER_Y) * 0.05, 0.55, 1));
         else this.groundColor(x, z, h, c).multiplyScalar(clamp(1 + (h - this.getHeight(x + 1.5, z + 1.5)) * 0.3, 0.7, 1.35));
         const hex = c.getHex();
         for (const [du, dv] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
@@ -2244,23 +2248,49 @@ export class World {
       }
     }
     g.putImageData(img, 0, 0);
+    const px = (wx: number) => HALF - wx;
+    const pz = (wz: number) => HALF - wz;
+    // canal line, then roads over the top (bridges cross it)
+    g.strokeStyle = "rgba(140,136,128,0.9)";
+    g.lineWidth = 9;
+    g.beginPath();
+    g.moveTo(px(CANAL_X), 0);
+    g.lineTo(px(CANAL_X), S);
+    g.stroke();
+    g.strokeStyle = "rgba(158,132,94,0.85)";
+    g.lineWidth = 4;
+    g.beginPath();
+    for (const [ax, az, bx, bz] of ROADS) {
+      g.moveTo(px(ax), pz(az));
+      g.lineTo(px(bx), pz(bz));
+    }
+    g.stroke();
     g.fillStyle = "rgba(30,62,28,0.75)";
     for (const [x, z] of this.treeDots) {
       g.beginPath();
-      g.arc((HALF - x) * 2, (HALF - z) * 2, 2.6, 0, TAU);
+      g.arc(px(x), pz(z), 1.6, 0, TAU);
       g.fill();
     }
-    g.strokeStyle = "rgba(20,20,20,0.8)";
     g.lineWidth = 1;
     for (const f of this.footprints) {
       g.fillStyle = f.house ? "#ddd3bf" : `#${new THREE.Color(f.color).getHexString()}`;
-      const u = (HALF - (f.x + f.w / 2)) * 2;
-      const v = (HALF - (f.z + f.d / 2)) * 2;
-      g.fillRect(u, v, f.w * 2, f.d * 2);
-      g.strokeRect(u, v, f.w * 2, f.d * 2);
+      const u = px(f.x + f.w / 2);
+      const v = pz(f.z + f.d / 2);
+      g.fillRect(u, v, f.w, f.d);
+      g.strokeStyle = "rgba(20,20,20,0.8)";
+      g.strokeRect(u, v, f.w, f.d);
+    }
+    // POI centre dots (labels are drawn by the HUD in big-map mode)
+    for (const p of this.pois) {
+      g.beginPath();
+      g.arc(px(p.x), pz(p.z), 3, 0, TAU);
+      g.fillStyle = "#fff";
+      g.fill();
+      g.strokeStyle = "#111";
+      g.stroke();
     }
     g.strokeStyle = "rgba(255,255,255,0.13)";
-    for (let k = 0; k <= S; k += 80) {
+    for (let k = 0; k <= S; k += 100) {
       g.beginPath();
       g.moveTo(k, 0);
       g.lineTo(k, S);

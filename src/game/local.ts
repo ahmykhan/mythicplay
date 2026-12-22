@@ -442,7 +442,7 @@ export class LocalPlayer {
 
   private updateDriving(dt: number, f: LocalFrame) {
     const me = this.me;
-    const { input, world, vehicles } = this.d;
+    const { input, world, vehicles, audio } = this.d;
     const v = vehicles[me.veh];
     input.consume("jump");
     if (!v || input.consume("use")) {
@@ -468,10 +468,14 @@ export class LocalPlayer {
     me.pos.y = world.getHeight(me.pos.x, me.pos.z);
     if (me.pos.y < -1) this.driveSpeed *= 0.9;
     me.speed = Math.abs(this.driveSpeed);
+    // engine note follows throttle + road speed
+    const rpm = 0.14 + Math.min(1, Math.abs(this.driveSpeed) / 19) * 0.72 + (move.y > 0.1 ? 0.14 : 0);
+    audio.engine(rpm, 1);
   }
 
   private exitVehicle() {
     const me = this.me;
+    this.d.audio.engine(0, 0);
     this.d.input.sprintLocked = false;
     me.veh = -1;
     me.speed = 0;
@@ -731,6 +735,7 @@ export class LocalPlayer {
         input.aimToggle = false;
         input.sprintLocked = false;
         audio.reload();
+        audio.ignition();
       } else {
         const di = this.doorTarget();
         if (di >= 0) {

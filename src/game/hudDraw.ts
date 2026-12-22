@@ -100,7 +100,7 @@ export function drawMinimap(canvas: HTMLCanvasElement, d: MapData, full: boolean
 
   g.fillStyle = "#2b5f7a";
   g.fillRect(0, 0, w, h);
-  g.drawImage(d.map, sx(HALF), sy(HALF), (d.map.width / 2) * s, (d.map.height / 2) * s);
+  g.drawImage(d.map, sx(HALF), sy(HALF), d.map.width * s, d.map.height * s);
 
   g.beginPath();
   g.rect(0, 0, w, h);
@@ -176,7 +176,17 @@ export function drawMinimap(canvas: HTMLCanvasElement, d: MapData, full: boolean
     g.fillStyle = "#fff";
     g.shadowColor = "#000";
     g.shadowBlur = 4;
-    for (const p of d.pois) g.fillText(p.name, sx(p.x), sy(p.z) - p.r * s * 0.55);
+    for (const p of d.pois) {
+      g.beginPath();
+      g.arc(sx(p.x), sy(p.z), 3.5, 0, Math.PI * 2);
+      g.fillStyle = "#fff";
+      g.fill();
+      g.strokeStyle = "#111";
+      g.lineWidth = 1.5;
+      g.stroke();
+      g.fillStyle = "#fff";
+      g.fillText(p.name, sx(p.x), sy(p.z) - p.r * s * 0.55);
+    }
     g.shadowBlur = 0;
   }
 
