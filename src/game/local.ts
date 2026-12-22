@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { Actor, CHUTE, FALL, GROUND, PLANE, bodyHeight, descend, eyeHeight } from "./actor";
 import type { AudioEngine } from "./audio";
-import { WEAPONS, WEAPON_ORDER, type LevelConfig, type WeaponId } from "./config";
+import { MAX_ARMOR, MOVE, PLATE_ARMOR, WEAPONS, WEAPON_ORDER, type LevelConfig, type WeaponId } from "./config";
 import type { Effects } from "./effects";
 import { gunSkinGeometry, type OutfitDef } from "./cosmetics";
 import { MUZZLE_Z } from "./models";
@@ -14,7 +14,7 @@ import { TAU, clamp, damp, lerp, rand, wrapAngle } from "./utils";
 import type { World } from "./world";
 
 const HEAL_TIME = 2.8;
-const PLATE_TIME = 1.2;
+const PLATE_TIME = 1.5;
 const SLIDE_CD = 2.5;
 const MANTLE_TIME = 0.45;
 const INSPECT_TIME = 1.6;
@@ -32,7 +32,7 @@ export interface LocalDeps {
   vehicles: Vehicle[];
   actors: Actor[];
   req: (r: Req) => void;
-  marker: (kind: "hit" | "head") => void;
+  marker: (kind: "hit" | "head" | "armor") => void;
   dmg: (pos: THREE.Vector3, amount: number, head: boolean) => void;
   door: (i: number) => void;
   say: (title: string, sub: string, tone: "info" | "warn") => void;
@@ -88,6 +88,14 @@ export class LocalPlayer {
   shake = 0;
   slideT = 0;
   tacSprint = false;
+  /** tactical-sprint stamina, 0..1 (drained by tac-sprint, refills after a delay) */
+  stamina = 1;
+  private slideElapsed = 0;
+  private strafeK = 0;
+  private tacK = 0;
+  private slideRollDir = 1;
+  private stamDelay = 0;
+  private tacExhausted = false;
   sprinting = false;
   private cooldown = 0;
   private switchT = 0;
@@ -270,7 +278,7 @@ export class LocalPlayer {
       return "+1 MEDKIT";
     }
     if (loot === "plate") {
-      this.plates = Math.min(6, this.plates + 1);
+      this.plates = Math.min(8, this.plates + 1);
       return "+1 ARMOR PLATE";
     }
     if (loot === "frag") {
@@ -293,7 +301,7 @@ export class LocalPlayer {
       this.mag[id] = WEAPONS[id].mag;
     }
     this.medkits = Math.min(6, this.medkits + 3);
-    this.plates = Math.min(6, this.plates + 3);
+    this.plates = Math.min(8, this.plates + 3);
     this.frags = 5;
     this.smokes = 3;
     this.reloadT = 0;
@@ -309,6 +317,7 @@ export class LocalPlayer {
   /* -------------------------------------------------------------- update */
 
   update(dt: number, f: LocalFrame) {
+    dt = Math.min(dt, 0.05); // never tunnel physics on a lag spike
     const { input } = this.d;
     const me = this.me;
     this.t += dt;
@@ -548,7 +557,9 @@ export class LocalPlayer {
     const { input, world, audio, vehicles } = this.d;
     const move = f.blocked ? { x: 0, y: 0, sprint: false } : input.move();
     const moving = Math.hypot(move.x, move.y);
+    this.strafeK = damp(this.strafeK, clamp(move.x, -1, 1), 8, dt);
     const crouchPressed = input.consume("crouch");
+    const sprintEdge = input.takeSprintEdge();
     if (input.consume("prone")) me.stance = me.stance === 2 ? 0 : 2;
     let jump = input.consume("jump") && !f.blocked;
 
@@ -558,8 +569,26 @@ export class LocalPlayer {
     if (!move.sprint || move.y < 0.4 || (this.sprintOut <= 0 && !input.aiming() && !input.firing())) this.sprintCancel = false;
     this.sprinting = !this.sprintCancel && move.sprint && move.y > 0.4 && this.aimT < 0.5 && this.heal < 0 && !this.firing && me.stance === 0 && this.slideT <= 0;
     this.sprintTime = this.sprinting ? this.sprintTime + dt : 0;
-    this.tacSprint = this.sprintTime > 1.0;
+    // double-tap Shift engages tactical sprint immediately; otherwise it builds up while sprinting
+    if (input.takeDoubleTapSprint() && this.sprinting) this.sprintTime = Math.max(this.sprintTime, MOVE.tacEngageTime);
+    this.tacSprint = this.sprinting && this.sprintTime >= MOVE.tacEngageTime && !this.tacExhausted && this.stamina > 0.01;
+    // stamina: tac-sprint drains it; it refills after a short delay, and an emptied bar
+    // must recover to tacResumeAt before tac-sprint works again
+    this.stamDelay = Math.max(0, this.stamDelay - dt);
+    if (this.tacSprint) {
+      this.stamina = Math.max(0, this.stamina - dt / MOVE.tacDuration);
+      this.stamDelay = MOVE.staminaRegenDelay;
+      // latch exhaustion at the cutoff (not exactly 0) so the bar can't flicker around empty
+      if (this.stamina <= 0.01) {
+        this.stamina = 0;
+        this.tacExhausted = true;
+      }
+    } else if (this.stamDelay <= 0 && this.stamina < 1) {
+      this.stamina = Math.min(1, this.stamina + dt / MOVE.staminaRegenTime);
+      if (this.tacExhausted && this.stamina >= MOVE.tacResumeAt) this.tacExhausted = false;
+    }
     if (this.sprinting) me.stance = 0;
+    if (this.sprinting && this.plateT >= 0) this.plateT = -1; // sprinting cancels plating
     if (this.sprinting || this.tacSprint) this.inspectT = 0;
     // weapon lowers while sprinting and raises afterwards
     this.raiseT = damp(this.raiseT, this.sprinting ? 0 : 1, 10, dt);
@@ -584,26 +613,35 @@ export class LocalPlayer {
     // slide: crouch while moving fast
     if (crouchPressed) {
       if (this.slideT <= 0 && this.slideCd <= 0 && this.grounded && me.speed > 6.2 && me.stance === 0) {
-        this.slideT = 0.75;
+        this.slideT = MOVE.slideDuration;
+        this.slideElapsed = 0;
+        this.slideRollDir = move.x < -0.05 ? -1 : 1;
         this.slideYaw = this.yaw;
         this.inspectT = 0;
         me.stance = 1;
-        audio.step(0.8);
+        audio.slide();
       } else me.stance = me.stance === 1 ? 0 : 1;
     }
     if (this.slideT > 0) {
       this.slideT -= dt;
-      const k = 1 - Math.max(0, this.slideT) / 0.75;
-      const slideSpeed = lerp(9.5, 4.5, k);
+      this.slideElapsed += dt;
+      // exponential friction decay: fast burst that bleeds off smoothly
+      const slideSpeed = Math.max(MOVE.slideEndSpeed, MOVE.slideStartSpeed * Math.exp(-MOVE.slideFriction * this.slideElapsed));
       world.moveCircle(me.pos, Math.sin(this.slideYaw) * slideSpeed * dt, Math.cos(this.slideYaw) * slideSpeed * dt, 0.45, 1.3);
       me.speed = slideSpeed;
       if (jump) {
+        // slide-cancel into a hop
         this.slideT = 0;
         this.slideCd = SLIDE_CD;
         me.stance = 0;
-        this.vy = 6.2;
+        this.vy = MOVE.slideHopVel;
         this.grounded = false;
         jump = false;
+      } else if (sprintEdge) {
+        // slide-cancel straight back into a sprint, keeping momentum
+        this.slideT = 0;
+        this.slideCd = 0.4;
+        me.stance = 0;
       } else if (this.slideT <= 0) {
         this.slideCd = SLIDE_CD;
         me.stance = 0;
@@ -611,42 +649,46 @@ export class LocalPlayer {
     }
 
     this.stagger = Math.max(0, this.stagger - dt * 1.5);
-    let speed = me.stance === 2 ? 1.2 : me.stance === 1 ? 2.6 : this.aimT > 0.5 ? 3.0 : this.tacSprint ? 9.3 : this.sprinting ? 8.0 : 5.3;
+    let speed = me.stance === 2 ? MOVE.proneSpeed : me.stance === 1 ? MOVE.crouchSpeed : this.aimT > 0.5 ? MOVE.adsSpeed : this.tacSprint ? MOVE.tacSprint : this.sprinting ? MOVE.sprint : MOVE.walk;
     if (this.perk === "lightweight") speed *= 1.08;
     if (this.heal >= 0) speed = Math.min(speed, 2);
+    if (this.plateT >= 0) speed *= 0.55; // plating slows you down
     if (this.stagger > 0.01) speed *= 1 - Math.min(0.9, this.stagger);
     const fx = Math.sin(this.yaw);
     const fz = Math.cos(this.yaw);
     const px = me.pos.x;
     const pz = me.pos.z;
     if (this.slideT <= 0 && moving > 0.05) {
-      world.moveCircle(me.pos, (fx * move.y - fz * move.x) * speed * dt, (fz * move.y + fx * move.x) * speed * dt, 0.45, bodyHeight(me.stance));
+      // airborne movement keeps only part of the ground control (light air strafing)
+      const airK = this.grounded ? 1 : MOVE.airControl;
+      world.moveCircle(me.pos, (fx * move.y - fz * move.x) * speed * dt * airK, (fz * move.y + fx * move.x) * speed * dt * airK, 0.45, bodyHeight(me.stance));
     }
     if (this.slideT <= 0) me.speed = dt > 0 ? Math.hypot(me.pos.x - px, me.pos.z - pz) / dt : 0;
     me.mx = moving > 0.05 ? move.x / moving : 0;
     me.mz = moving > 0.05 ? move.y / moving : 1;
     me.yaw = this.yaw;
     me.pitch = this.pitch;
-    const leanRaw = me.stance < 2 && !this.sprinting && !f.blocked ? input.lean() : 0;
+    const leanRaw = me.stance < 2 && !f.blocked ? input.lean() : 0;
     if (leanRaw !== 0) {
-      // leaning toward a nearby wall fades out instead of pushing your head through it
+      // lean toward the wall until your head nearly touches it, then stop —
+      // fading out early would kill peeking around the very cover you're hugging
       const side = leanRaw > 0 ? 1 : -1;
       this.v1.set(-Math.cos(this.yaw) * side, 0, Math.sin(this.yaw) * side);
       const origin = this.v2.set(me.pos.x, me.pos.y + eyeHeight(me.stanceT), me.pos.z);
       const hit = world.raycast(origin, this.v1, 0.9, 0);
-      me.lean = leanRaw * clamp((hit - 0.25) / 0.42, 0, 1);
+      me.lean = leanRaw * clamp((hit - 0.12) / 0.45, 0, 1);
     } else me.lean = 0;
 
     if (jump && this.grounded && this.stagger < 0.3) {
       if (!this.tryMantle()) {
-        this.vy = 6.8;
+        this.vy = MOVE.jumpVel;
         this.grounded = false;
       }
     } else if (jump && !this.grounded && this.vy > -3 && this.mantleT <= 0) {
       // grab a ledge mid-jump instead of sailing past it
       this.tryMantle();
     }
-    this.vy -= 20 * dt;
+    this.vy -= (this.vy > 0 ? MOVE.gravityUp : MOVE.gravityDown) * dt; // heavier fall than rise
     me.pos.y += this.vy * dt;
     const ground = world.supportHeight(me.pos.x, me.pos.z, me.pos.y);
     if (me.pos.y <= ground || (this.grounded && this.vy <= 0 && me.pos.y - ground < 0.45)) {
@@ -663,9 +705,9 @@ export class LocalPlayer {
 
     if (this.grounded && me.speed > 1 && me.stance < 2 && this.slideT <= 0) {
       this.step += me.speed * dt;
-      if (this.step > (this.sprinting ? 2.4 : 1.9)) {
+      if (this.step > (this.tacSprint ? 2.7 : this.sprinting ? 2.4 : 1.9)) {
         this.step = 0;
-        audio.step(me.stance === 1 ? 0.4 : 1);
+        audio.step(me.stance === 1 ? 0.4 : 1, 0, this.tacSprint ? 1.25 : this.sprinting ? 1.08 : 0.92);
       }
     }
 
@@ -975,9 +1017,10 @@ export class LocalPlayer {
     this.d.req({ k: "shot", w, m: [muzzle.x, muzzle.y, muzzle.z], ends });
     if (struck.size) this.d.stats.hits++;
     for (const [target, hit] of struck) {
-      this.d.marker(hit.head ? "head" : "hit");
+      this.d.marker(hit.head ? "head" : target.armor > 0 ? "armor" : "hit");
       this.d.dmg(hit.pos, hit.damage, hit.head);
       if (hit.head) audio.headshot();
+      else if (target.armor > 0) audio.armorHit();
       else audio.hit();
       this.d.req({ k: "hit", t: target.id, dmg: hit.damage, head: hit.head, w });
     }
@@ -1023,8 +1066,9 @@ export class LocalPlayer {
     }
     if (this.d.input.consume("plate")) {
       if (this.plateT >= 0) this.plateT = -1;
-      else if (this.plates > 0 && me.armor < 100) {
+      else if (this.plates > 0 && me.armor < MAX_ARMOR) {
         this.plateT = 0;
+        this.d.audio.plateStart();
         this.heal = -1;
         this.reloadT = 0;
       }
@@ -1034,8 +1078,8 @@ export class LocalPlayer {
       if (this.plateT >= PLATE_TIME) {
         this.plateT = -1;
         this.plates--;
-        me.armor = Math.min(100, me.armor + 25);
-        this.d.audio.heal();
+        me.armor = Math.min(MAX_ARMOR, me.armor + PLATE_ARMOR);
+        this.d.audio.plateDone();
       }
     }
   }
@@ -1074,7 +1118,17 @@ export class LocalPlayer {
     this.aimBasis();
     const lean = me.alive ? me.leanT : 0;
     this.slideK = damp(this.slideK, this.slideT > 0 ? 1 : 0, 12, dt);
+    // third-person pose flags for the landing camera / other viewers
+    me.poseSlide = this.slideT > 0;
+    me.poseTac = this.tacSprint;
+    me.posePlating = this.plateT >= 0;
     const pivot = this.v1.set(me.pos.x, me.pos.y + eyeHeight(me.stanceT) - this.slideK * 0.3, me.pos.z);
+    // subtle procedural head-bob while moving on foot (fades out in ADS)
+    if (onFoot && this.grounded) {
+      const bk = clamp(me.speed / 8, 0, 1) * (1 - this.aimT * 0.75);
+      pivot.y += Math.sin(this.walkCycle * 2) * 0.02 * bk;
+      pivot.addScaledVector(this.right, Math.cos(this.walkCycle) * 0.012 * bk);
+    }
     const cam = camera.position;
     let reach = 10;
 
@@ -1140,7 +1194,7 @@ export class LocalPlayer {
     if (!me.alive) camera.lookAt(pivot.x, me.pos.y + 0.5, pivot.z);
     else {
       camera.lookAt(this.v2.copy(cam).add(this.forward));
-      if (onFoot) camera.rotateZ(-lean * 0.085);
+      if (onFoot) camera.rotateZ(-lean * 0.085 - this.strafeK * 0.026 + this.slideK * 0.055 * this.slideRollDir);
       // scoped breathing sway; hold Shift to hold your breath
       if (scoped) {
         this.breathCd = Math.max(0, this.breathCd - dt);
@@ -1161,7 +1215,11 @@ export class LocalPlayer {
 
     const base = this.baseFov();
     let fov = lerp(base, def.scope ? def.adsFov : base * (def.adsFov / 66), this.aimT);
-    if (me.alive && me.speed > 5.8) fov += 7;
+    // locomotion FOV kicks: sprint +5, tac-sprint +11, slide +15 (ADS takes over via aimT)
+    if (me.alive && me.air === GROUND) {
+      const kick = this.slideT > 0 ? 15 : this.tacSprint ? 11 : this.sprinting ? 5 : 0;
+      fov += kick * (1 - this.aimT);
+    }
     const next = damp(camera.fov, fov, 16, dt);
     if (Math.abs(next - camera.fov) > 0.01) {
       camera.fov = next;
@@ -1196,6 +1254,7 @@ export class LocalPlayer {
     this.swayY = damp(this.swayY, clamp(dpitch * 1.4, -0.2, 0.2), 9, dt);
     this.viewKick = damp(this.viewKick, 0, 12, dt);
     this.meleeK = damp(this.meleeK, this.meleeT > 0 ? 1 : 0, 14, dt);
+    this.tacK = damp(this.tacK, this.tacSprint ? 1 : 0, 10, dt);
     this.landDip = damp(this.landDip, 0, 7, dt);
     if (!this.view.visible) return;
     this.wallK = damp(this.wallK, this.gunBlocked() ? 1 : 0, 10, dt);
@@ -1219,6 +1278,11 @@ export class LocalPlayer {
     py -= lower * 0.16;
     rx += lower * 0.55;
     ry += lower * 0.3;
+    // tactical sprint: high-ready — centered, muzzle raised
+    px = lerp(px, px * 0.35, this.tacK);
+    py += this.tacK * 0.05;
+    rx -= this.tacK * 0.5;
+    ry -= this.tacK * 0.18;
     // reload dip and tilt
     py -= reloadK * 0.1;
     rx += reloadK * 0.6;

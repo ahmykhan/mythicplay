@@ -147,6 +147,13 @@ kbd.key {
 .hitmarker.head {
   --c: #ffd21f;
 }
+.hitmarker.armor {
+  --c: #5db4ff;
+}
+.hitmarker.kill i {
+  width: 4px;
+  height: 15px;
+}
 .hitmarker.kill {
   --c: #ff3528;
   animation-duration: 0.7s;
@@ -171,6 +178,31 @@ kbd.key {
 }
 .hitmarker i:nth-child(4) {
   transform: rotate(315deg) translateY(-14px);
+}
+.armor-break {
+  position: absolute;
+  left: 50%;
+  top: calc(50% - 72px);
+  transform: translateX(-50%);
+  animation: armorbreak 1.2s ease-out both;
+  filter: drop-shadow(0 0 6px rgba(90, 180, 255, 0.9));
+}
+@keyframes armorbreak {
+  0% { opacity: 1; transform: translateX(-50%) scale(1.35); }
+  25% { opacity: 1; transform: translateX(-50%) scale(1); }
+  70% { opacity: 0.9; }
+  100% { opacity: 0; transform: translateX(-50%) translateY(-8px) scale(0.95); }
+}
+.gas-vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(ellipse at center, transparent 52%, rgba(150, 185, 25, 0.38) 82%, rgba(110, 150, 15, 0.55) 100%);
+  animation: gaspulse 2.2s ease-in-out infinite;
+}
+@keyframes gaspulse {
+  0%, 100% { opacity: 0.85; }
+  50% { opacity: 1; }
 }
 @keyframes hit {
   0% {

@@ -9,7 +9,7 @@ const KEY_ACTIONS: Record<string, Action> = {
   KeyH: "heal",
   KeyZ: "prone",
   KeyG: "lethal",
-  KeyQ: "tactical",
+  KeyT: "tactical",
   KeyF: "use",
   Digit4: "plate",
   KeyB: "melee",
@@ -25,7 +25,7 @@ const KEY_ACTIONS: Record<string, Action> = {
 
 const HELD_KEYS = new Set([
   "KeyW", "KeyA", "KeyS", "KeyD", "ShiftLeft", "ShiftRight", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
-  "KeyJ", "KeyK", "Enter", "NumpadEnter", "KeyE", "KeyX",
+  "KeyJ", "KeyK", "Enter", "NumpadEnter", "KeyE", "KeyX", "KeyQ",
 ]);
 
 /**
@@ -47,6 +47,9 @@ export class Input {
   aimToggle = false;
   /** Sprint latched on by tapping Shift (shift-lock sprint); tap Shift again to release. */
   sprintLocked = false;
+  private lastShiftAt = -1e9;
+  private doubleTapSprint = false;
+  private sprintEdge = false;
   /** Whether tapping Shift toggles the sprint lock (setting; holding Shift always sprints). */
   sprintLockEnabled = true;
   locked = false;
@@ -141,7 +144,14 @@ export class Input {
       !this.keys.has("ShiftLeft") &&
       !this.keys.has("ShiftRight")
     ) {
-      this.sprintLocked = !this.sprintLocked;
+      const now = performance.now();
+      if (now - this.lastShiftAt <= 280) {
+        // double-tap Shift: engage tactical sprint right away and keep the lock on
+        this.doubleTapSprint = true;
+        this.sprintLocked = true;
+      } else this.sprintLocked = !this.sprintLocked;
+      this.lastShiftAt = now;
+      this.sprintEdge = true;
     }
     const action = KEY_ACTIONS[e.code];
     if (action) {
@@ -202,6 +212,20 @@ export class Input {
     this.lookSource = "touch";
   }
 
+  /** True once when Shift was double-tapped within 280ms (tactical sprint engage). */
+  takeDoubleTapSprint() {
+    const v = this.doubleTapSprint;
+    this.doubleTapSprint = false;
+    return v;
+  }
+
+  /** True once per fresh Shift press (used to slide-cancel into a sprint). */
+  takeSprintEdge() {
+    const v = this.sprintEdge;
+    this.sprintEdge = false;
+    return v;
+  }
+
   press(action: Action) {
     if (this.active) this.queue.add(action);
   }
@@ -244,7 +268,7 @@ export class Input {
 
   /** -1 peek left (X), +1 peek right (E) */
   lean() {
-    return (this.has("KeyE") ? 1 : 0) - (this.has("KeyX") ? 1 : 0) || this.touch.lean;
+    return (this.has("KeyE") ? 1 : 0) - (this.has("KeyX", "KeyQ") ? 1 : 0) || this.touch.lean;
   }
 
   /** Shift physically held right now (ignores the sprint lock) — for hold-breath while scoped. */

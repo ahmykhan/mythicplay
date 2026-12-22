@@ -3,7 +3,7 @@ import { Accounts, type Profile } from "./accounts";
 import { Actor, FALL, GROUND, PLANE } from "./actor";
 import { AudioEngine } from "./audio";
 import { BOT_WEAPON } from "./bot";
-import { getLevel, getOnlineConfig, WEAPON_ORDER, type EnemyKind, type LevelConfig, type WeaponId } from "./config";
+import { MAX_ARMOR, getLevel, getOnlineConfig, WEAPON_ORDER, type EnemyKind, type LevelConfig, type WeaponId } from "./config";
 import { gunSkinById, isGunSkinOwned, isOutfitOwned, outfitById } from "./cosmetics";
 import { Effects } from "./effects";
 import { flightYaw, jumpWindow, makeFlight, planeAt } from "./flight";
@@ -118,6 +118,7 @@ export class Game {
   private level = 1;
   private feed: (FeedEntry & { at: number })[] = [];
   private damageFrom: { x: number; z: number; t: number }[] = [];
+  private shotBlips: { x: number; z: number; t: number }[] = [];
   private resultsIn = -1;
   private resultsDone = false;
   private placement = 1;
@@ -158,7 +159,7 @@ export class Game {
       phase: profile ? "menu" : "auth", touch, settings, profile, persistent: this.accounts.persistent,
       online: "off", busy: false, roomCode: "", lobby: [], myId: 0, lobbyMode: "ffa", botCount: 10, ping: 0,
       friends: [], friendsBusy: false, friendInvite: null, joinCode: roomCodeFromUrl(),
-      mode: "campaign", level: 1, themeName: "", score: 0, kills: 0, alive: 0, health: 100, armor: 0, helmet: false,
+      mode: "campaign", level: 1, themeName: "", score: 0, kills: 0, alive: 0, health: 100, armor: 0, armorAbs: 0, stamina: 1, armorBreakAt: 0, inGas: false, helmet: false,
       medkits: 0, frags: 0, smokes: 0, lethal: "frag", tactical: "smoke", weapon: "rifle", arsenal: [], reload: -1, heal: -1, scoped: false,
       aiming: false, stance: 0, lean: 0, air: GROUND, altitude: 0, canJump: false, vehicle: null, speed: 0,
       sliding: false, sprintLock: false, doorPrompt: null, loadout: this.loadout, stateName: "idle",
@@ -536,6 +537,7 @@ export class Game {
     this.snaps = [];
     this.feed = [];
     this.damageFrom = [];
+    this.shotBlips = [];
     this.mapOpen = false;
     this.outside = false;
     this.resultsIn = -1;
@@ -914,6 +916,9 @@ export class Game {
         const a = this.actors[e.id];
         if (!a || a === me) return;
         a.lastShot = this.mt;
+        if (me && Math.hypot(a.pos.x - me.pos.x, a.pos.z - me.pos.z) < 110) {
+          this.shotBlips = [...this.shotBlips, { x: a.pos.x, z: a.pos.z, t: this.mt }].slice(-24);
+        }
         const m = new THREE.Vector3(...e.m);
         const weapon = WEAPON_ORDER[e.w];
         const d = m.distanceTo(this.camera.position);
@@ -937,6 +942,22 @@ export class Game {
         this.local!.hurt();
         this.hudTimer = 0;
         break;
+      case "armorBreak": {
+        const victim = this.actors[e.id];
+        if (victim) {
+          const p = victim.pos.clone();
+          p.y += 1.3;
+          this.effects.burst(p, 0x66baff, 18, 4.5, 0.09); // blue shield sparks
+        }
+        if (me && e.id === me.id) {
+          this.store.set({ armorBreakAt: this.mt });
+          this.audio.armorBreak();
+        } else if (victim && me) {
+          const d = victim.pos.distanceTo(me.pos);
+          if (d < 35) this.audio.armorBreak(Math.max(0.15, 1 - d / 35) * 0.8, this.panTo(victim.pos.x, victim.pos.z));
+        }
+        break;
+      }
       case "kill":
         this.onKill(e);
         break;
@@ -1347,7 +1368,13 @@ export class Game {
     const bearing = (x: number, z: number) => ((-Math.atan2(x - me.pos.x, z - me.pos.z) * 180) / Math.PI + 360) % 360;
     if (o.compass) {
       const heading = ((((-local.yaw * 180) / Math.PI) % 360) + 360) % 360;
-      drawCompass(o.compass, heading, mates.map((a) => bearing(a.pos.x, a.pos.z)));
+      this.shotBlips = this.shotBlips.filter((b) => this.mt - b.t < 1.6);
+      drawCompass(
+        o.compass,
+        heading,
+        mates.map((a) => bearing(a.pos.x, a.pos.z)),
+        this.shotBlips.map((b) => ({ brg: bearing(b.x, b.z), a: Math.max(0, 1.6 - (this.mt - b.t)) })),
+      );
     }
 
     const drop = this.pickups.airdrop;
@@ -1364,6 +1391,7 @@ export class Game {
       vehicles: this.vehicles.filter((v) => v.driver < 0).map((v) => v.pos),
       path: airborne ? this.setup!.path : null,
       pois: this.world.pois,
+      shots: this.shotBlips.map((b) => ({ x: b.x, z: b.z, a: Math.max(0, 1.2 - (this.mt - b.t)) })),
     };
     if (o.minimap) drawMinimap(o.minimap, data, false);
     if (this.mapOpen && o.bigmap) drawMinimap(o.bigmap, data, true);
@@ -1452,7 +1480,7 @@ export class Game {
     this.store.set({ toast: { id: this.uid++, title, sub, tone } });
   }
 
-  private mark(kind: "hit" | "head" | "kill") {
+  private mark(kind: "hit" | "head" | "armor" | "kill") {
     this.store.set({ marker: { id: this.uid++, kind } });
   }
 
@@ -1471,7 +1499,10 @@ export class Game {
       kills: this.stats.kills,
       alive: this.actors.reduce((n, a) => n + (a.alive ? 1 : 0), 0),
       health: Math.ceil(Math.max(0, me.hp)),
-      armor: Math.ceil(me.armor),
+      armor: Math.round((Math.min(MAX_ARMOR, Math.max(0, me.armor)) / MAX_ARMOR) * 100),
+      armorAbs: Math.ceil(me.armor),
+      stamina: local.stamina,
+      inGas: me.air !== 1 && !this.zone.finished && !this.zone.contains(me.pos.x, me.pos.z),
       helmet: me.helmet,
       medkits: local.medkits,
       frags: local.frags,

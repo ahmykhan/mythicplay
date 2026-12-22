@@ -61,6 +61,10 @@ export class Actor {
   mz = 1;
   weapon: WeaponId;
   aiming = false;
+  /** animation-only state flags written by the owning brain (bot/local) each frame */
+  poseSlide = false;
+  poseTac = false;
+  posePlating = false;
   reload = -1;
   veh = -1;
   hp = 100;
@@ -173,6 +177,9 @@ export class Actor {
       aiming: this.aiming,
       reload: this.reload,
       sprint: this.speed > 6 && !this.aiming && this.air === GROUND && !driving,
+      slide: this.poseSlide,
+      tac: this.poseTac,
+      plating: this.posePlating,
     });
     root.rotation.y = this.yaw;
   }

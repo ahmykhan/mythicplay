@@ -154,8 +154,42 @@ export class AudioEngine {
     this.burst({ dur: 0.16, gain: 0.16, freq: 3800, sweep: 900, type: "bandpass", q: 5, pan });
   }
 
-  step(vol = 1, pan = 0) {
-    this.burst({ dur: 0.08, gain: 0.09 * vol, freq: 650, pan });
+  /** bright metallic tick when a shot lands on armor plating */
+  armorHit() {
+    this.tone({ freq: 2300, to: 1700, dur: 0.045, gain: 0.16, type: "square" });
+    this.burst({ dur: 0.04, gain: 0.14, freq: 5200, type: "highpass" });
+  }
+
+  /** ceramic/metallic crack of a plate shattering */
+  armorBreak(vol = 1, pan = 0) {
+    if (vol < 0.03) return;
+    this.burst({ dur: 0.16, gain: 0.5 * vol, freq: 3400, sweep: 500, type: "bandpass", q: 1.2, pan });
+    this.tone({ freq: 2800, to: 1400, dur: 0.12, gain: 0.2 * vol, type: "triangle", pan });
+    this.tone({ freq: 3600, to: 1900, dur: 0.1, gain: 0.15 * vol, type: "triangle", delay: 0.03, pan });
+    this.tone({ freq: 1500, to: 700, dur: 0.18, gain: 0.14 * vol, delay: 0.06, pan });
+    this.burst({ dur: 0.3, gain: 0.12 * vol, freq: 900, sweep: 300, delay: 0.05, pan });
+  }
+
+  /** velcro rip pulling a plate from the pouch */
+  plateStart() {
+    this.burst({ dur: 0.22, gain: 0.3, freq: 900, sweep: 2600, type: "bandpass", q: 2 });
+    this.burst({ dur: 0.05, gain: 0.25, freq: 2400, type: "highpass", delay: 0.05 });
+  }
+
+  /** plate seats with a clunk and latch clicks */
+  plateDone() {
+    this.tone({ freq: 300, to: 120, dur: 0.1, gain: 0.3, type: "triangle" });
+    this.burst({ dur: 0.05, gain: 0.3, freq: 2800, type: "highpass", delay: 0.02 });
+    this.tone({ freq: 880, dur: 0.07, gain: 0.14, type: "square", delay: 0.08 });
+  }
+
+  /** fabric whoosh as a slide launches */
+  slide() {
+    this.burst({ dur: 0.3, gain: 0.32, freq: 500, sweep: 1500, type: "bandpass", q: 1.5 });
+  }
+
+  step(vol = 1, pan = 0, rate = 1) {
+    this.burst({ dur: 0.08, gain: 0.09 * vol, freq: 650 * rate, pan });
   }
 
   boom(vol = 1, pan = 0) {

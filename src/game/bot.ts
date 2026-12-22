@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import type { EnemyKind, LevelConfig, WeaponId } from "./config";
+import { MAX_ARMOR, PLATE_ARMOR, type EnemyKind, type LevelConfig, type WeaponId } from "./config";
 import { Actor, CHUTE, FALL, GROUND, PLANE, bodyHeight, descend, eyeHeight } from "./actor";
 import { clamp, pick, rand, randInt, wrapAngle } from "./utils";
 import type { World } from "./world";
@@ -42,11 +42,19 @@ export class Bot {
   private strafe = 1;
   private strafeTime = 0;
   private duck = 0;
+  /** spare plates the bot can insert mid-fight (start with 2, +1 per kill) */
+  plates = 2;
+  private plateT = 0;
+  private slidePoseT = 0;
   private avoidTime = 0;
   private avoidDir = 1;
   private stuck = 0;
   private readonly eye = new THREE.Vector3();
   private readonly aim = new THREE.Vector3();
+
+  addPlate() {
+    this.plates = Math.min(6, this.plates + 1);
+  }
 
   constructor(actor: Actor, cfg: LevelConfig, drop: THREE.Vector3, jumpAt: number) {
     this.actor = actor;
@@ -165,8 +173,31 @@ export class Bot {
     let stance = 0;
     a.pitch = 0;
     a.aiming = false;
+    a.poseTac = false;
+    a.posePlating = false;
+    if (this.slidePoseT > 0) {
+      this.slidePoseT -= dt;
+      a.poseSlide = true;
+    } else a.poseSlide = false;
+    // plating: when armor is broken after a fight, duck down and insert a plate
+    if (this.plateT > 0) {
+      this.plateT -= dt;
+      a.posePlating = true;
+      stance = 1;
+      if (this.plateT <= 0) {
+        this.plates = Math.max(0, this.plates - 1);
+        a.armor = Math.min(MAX_ARMOR, a.armor + PLATE_ARMOR);
+        a.posePlating = false;
+      }
+    } else if (
+      a.air === GROUND && this.plates > 0 && a.armor <= PLATE_ARMOR &&
+      ctx.time - a.lastHurt < 6 && Math.random() < dt * (this.kind === "rusher" ? 0.25 : 0.7)
+    ) {
+      this.plateT = 1.5;
+    }
+    const platingNow = this.plateT > 0;
 
-    if (this.state === "combat" && t) {
+    if (!platingNow && this.state === "combat" && t) {
       const dx = t.pos.x - a.pos.x;
       const dz = t.pos.z - a.pos.z;
       const dist = Math.hypot(dx, dz) || 1;
@@ -201,7 +232,7 @@ export class Bot {
         if (this.burst > 0 || ctx.canAttack(this, t)) this.fire(ctx, t, dist);
         else this.cooldown = 0.3;
       }
-    } else if (this.state === "search") {
+    } else if (!platingNow && this.state === "search") {
       this.burst = 0;
       this.searchTime += dt;
       const dx = this.lastSeen.x - a.pos.x;
@@ -218,7 +249,7 @@ export class Bot {
         this.state = "patrol";
         this.waypoint = null;
       }
-    } else if (!this.waypoint) {
+    } else if (!platingNow && !this.waypoint) {
       this.waitTime -= dt;
       if (this.waitTime <= 0) {
         // roam, drifting toward the middle of the playzone
@@ -226,9 +257,9 @@ export class Bot {
         this.waypoint = world.randomOpenPoint(a.pos.x + (zone.x - a.pos.x) * k, a.pos.z + (zone.z - a.pos.z) * k, 3, 18);
         this.waitTime = rand(0.5, 2.5);
       }
-    } else {
-      const dx = this.waypoint.x - a.pos.x;
-      const dz = this.waypoint.z - a.pos.z;
+    } else if (!platingNow) {
+      const dx = this.waypoint!.x - a.pos.x;
+      const dz = this.waypoint!.z - a.pos.z;
       const dist = Math.hypot(dx, dz);
       if (dist < 1.3) this.waypoint = null;
       else {
@@ -242,7 +273,7 @@ export class Bot {
     const zx = zone.x - a.pos.x;
     const zz = zone.z - a.pos.z;
     const zd = Math.hypot(zx, zz);
-    if (zd > Math.max(1, zone.r - 2.5)) {
+    if (!platingNow && zd > Math.max(1, zone.r - 2.5)) {
       mx = zx / zd;
       mz = zz / zd;
       speed = this.cfg.speed * SPEED[this.kind];
@@ -281,6 +312,8 @@ export class Bot {
     }
     a.pos.y = world.getHeight(a.pos.x, a.pos.z);
     a.speed = dt > 0 ? moved / dt : 0;
+    a.poseTac = a.speed > 5.2 && !a.aiming && a.air === GROUND;
+    if (a.speed > 5 && this.slidePoseT <= 0 && Math.random() < dt * 0.12) this.slidePoseT = 0.4; // occasional combat slide
     a.stance = stance;
     if (face !== null) a.yaw += wrapAngle(face - a.yaw) * Math.min(1, dt * 7);
     // movement direction relative to where the bot is looking, for the walk cycle

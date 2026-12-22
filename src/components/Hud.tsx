@@ -88,7 +88,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
       >
         <Icon name="grenade" className="h-4 w-4 text-[#c9ced3]" />
         {hud.tactical === "frag" ? `FRAG ${hud.frags}` : `SMOKE ${hud.smokes}`}
-        {!touch && <kbd className="rounded bg-white/15 px-1 text-[10px]">Q</kbd>}
+        {!touch && <kbd className="rounded bg-white/15 px-1 text-[10px]">T</kbd>}
       </button>
     </div>
   );
@@ -179,6 +179,12 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
           <i /><i /><i /><i />
         </div>
       )}
+      {hud.armorBreakAt > 0 && (
+        <div key={hud.armorBreakAt} className="armor-break">
+          <Icon name="vest" className="h-9 w-9 text-[#6fc3ff]" />
+        </div>
+      )}
+      {hud.inGas && <div className="gas-vignette" />}
       {hud.pop && (
         <div key={hud.pop.id} className="pop text-shadow absolute left-1/2 top-[56%] whitespace-nowrap font-display text-2xl tracking-wide text-pubg short:text-xl">
           {hud.pop.text}
@@ -326,10 +332,15 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
             {!touch && <kbd className="ml-0.5 rounded bg-white/15 px-1 text-[10px]">4</kbd>}
           </div>
           <div className="flex-1">
-            <div className="mb-0.5 flex h-1.5 items-center gap-1">
-              <div className="h-full flex-1 bg-black/45">
-                <div className="h-full bg-[#4ea8ff] transition-[width] duration-150" style={{ width: `${hud.armor}%` }} />
-              </div>
+            <div className="mb-0.5 flex h-1.5 items-center gap-1" title="Armor plates">
+              {[0, 1, 2].map((i) => (
+                <div key={i} className="h-full flex-1 bg-black/45">
+                  <div
+                    className="h-full bg-[#4ea8ff] transition-[width] duration-150"
+                    style={{ width: `${Math.max(0, Math.min(1, (hud.armorAbs - i * 50) / 50)) * 100}%` }}
+                  />
+                </div>
+              ))}
             </div>
             <div className="relative h-4 border border-white/40 bg-black/55">
               <div
@@ -339,6 +350,14 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
               <span className="absolute inset-0 flex items-center justify-center text-[11px] font-bold text-white mix-blend-difference">
                 {Math.max(0, hud.health)}
               </span>
+            </div>
+            <div className="mt-0.5 flex h-1 items-center gap-1" title="Tactical sprint stamina">
+              <div className="h-full flex-1 bg-black/40">
+                <div
+                  className={cn("h-full transition-[width] duration-100", hud.stamina > 0.25 ? "bg-[#ffd21f]/80" : "bg-[#ff6a3d]/90")}
+                  style={{ width: `${Math.max(0, Math.min(1, hud.stamina)) * 100}%` }}
+                />
+              </div>
             </div>
           </div>
           <div className="w-16 text-right text-[10px] font-bold leading-tight tracking-wider text-white/70">
@@ -352,8 +371,8 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
 
       {!touch && (
         <div className="text-shadow absolute bottom-4 left-4 hidden text-xs font-semibold leading-5 text-white/65 lg:block">
-          <div><kbd className="key">WASD</kbd> move <kbd className="key">Shift</kbd> sprint (tap to lock) <kbd className="key">C</kbd> crouch <kbd className="key">Z</kbd> prone</div>
-          <div><kbd className="key">LMB</kbd> fire <kbd className="key">RMB</kbd> scope <kbd className="key">X</kbd><kbd className="key">E</kbd> peek <kbd className="key">R</kbd> reload</div>
+          <div><kbd className="key">WASD</kbd> move <kbd className="key">Shift</kbd> sprint (tap lock, double-tap tac-sprint) <kbd className="key">C</kbd> crouch · slide at speed <kbd className="key">Z</kbd> prone</div>
+          <div><kbd className="key">LMB</kbd> fire <kbd className="key">RMB</kbd> scope <kbd className="key">Q</kbd><kbd className="key">E</kbd> peek <kbd className="key">R</kbd> reload <kbd className="key">4</kbd> armor plate</div>
           <div><kbd className="key">G</kbd> throw <kbd className="key">F</kbd> drive <kbd className="key">M</kbd> map <kbd className="key">P</kbd> pause</div>
         </div>
       )}
