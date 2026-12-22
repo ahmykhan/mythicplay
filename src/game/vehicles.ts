@@ -125,6 +125,11 @@ export class Vehicle {
   readonly mesh: THREE.Group;
   private readonly spinWheels: THREE.Group[];
   private readonly steerWheels: THREE.Group[];
+  private readonly bars: THREE.Group[];
+  /** sync-trail state for mirror-mode wheel estimation (guests) */
+  private prevYawS = 0;
+  private syncPX = 0;
+  private syncPZ = 0;
   private readonly world: World;
   readonly pos = new THREE.Vector3();
   yaw: number;
@@ -162,6 +167,7 @@ export class Vehicle {
     this.mesh = built;
     this.spinWheels = built.userData.spin as THREE.Group[];
     this.steerWheels = built.userData.steer as THREE.Group[];
+    this.bars = (built.userData.bars as THREE.Group[] | undefined) ?? [];
     this.seats = this.spec.seats.map(() => -1);
     this.hp = this.spec.hp;
     this.fuel = this.spec.fuelCap;
@@ -169,6 +175,9 @@ export class Vehicle {
     this.pos.set(x, world.getHeight(x, z), z);
     this.prevX = x;
     this.prevZ = z;
+    this.prevYawS = yaw;
+    this.syncPX = x;
+    this.syncPZ = z;
     scene.add(this.mesh);
     this.sync(0.016);
   }
@@ -212,6 +221,9 @@ export class Vehicle {
     this.lastDriver = -1;
     this.pitchS = 0;
     this.rollS = 0;
+    this.prevYawS = yaw;
+    this.syncPX = x;
+    this.syncPZ = z;
     this.charMesh(false);
     this.sync(0.016);
   }
@@ -432,10 +444,24 @@ export class Vehicle {
     this.mesh.position.copy(this.pos);
     this.mesh.rotation.set(this.pitchS, this.yaw, this.rollS);
     if (dt > 0 && !this.exploded) {
-      const vf = this.velX * fx + this.velZ * fz;
+      let vf = this.velX * fx + this.velZ * fz;
+      const mirrored = Math.abs(this.velX) + Math.abs(this.velZ) < 0.05 && this.speed > 0.5;
+      if (mirrored) {
+        // guest mirror: recover ground speed + steering from the synced
+        // transform trail so wheels roll and turn for distant viewers too
+        vf = ((this.pos.x - this.syncPX) * fx + (this.pos.z - this.syncPZ) * fz) / dt;
+        const yawRate = wrapAngle(this.yaw - this.prevYawS) / dt;
+        const grip = clamp(Math.abs(vf) / 5, 0.2, 1);
+        const target = clamp((-yawRate * Math.sign(vf || 1)) / (spec.turnRate * grip), -1, 1);
+        this.steerVis = damp(this.steerVis, target, 8, dt);
+      }
+      this.prevYawS = this.yaw;
+      this.syncPX = this.pos.x;
+      this.syncPZ = this.pos.z;
       const spin = (vf / spec.wheelR) * dt;
       for (const w of this.spinWheels) w.rotation.x += spin;
-      for (const w of this.steerWheels) w.rotation.y = this.steerVis * 0.42;
+      for (const w of this.steerWheels) w.rotation.y = -this.steerVis * 0.42;
+      for (const b of this.bars) b.rotation.y = -this.steerVis * 0.5;
     }
   }
 }

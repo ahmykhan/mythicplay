@@ -482,10 +482,11 @@ function vehicleWheel(r: number, w: number) {
   return spin;
 }
 
-function vehicleFinish(group: THREE.Group, spin: THREE.Group[], steer: THREE.Group[]) {
+function vehicleFinish(group: THREE.Group, spin: THREE.Group[], steer: THREE.Group[], bars: THREE.Group[] = []) {
   group.rotation.order = "YXZ";
   group.userData.spin = spin;
   group.userData.steer = steer;
+  group.userData.bars = bars;
   group.traverse((o) => {
     if (o instanceof THREE.Mesh) {
       o.castShadow = true;
@@ -513,10 +514,6 @@ export function createATV() {
       box(0.26, 0.07, 0.8, paintJob, [0.52, 0.66, 0.72]),
       box(0.26, 0.07, 0.8, paintJob, [-0.52, 0.66, -0.72]),
       box(0.26, 0.07, 0.8, paintJob, [0.52, 0.66, -0.72]),
-      cyl(0.035, 0.035, 0.42, dark, [0, 1.0, 0.5], [0.3, 0, 0], 8), // steering stem
-      box(0.66, 0.05, 0.05, dark, [0, 1.16, 0.44]), // handlebar
-      box(0.14, 0.06, 0.06, 0x171717, [-0.33, 1.16, 0.44]),
-      box(0.14, 0.06, 0.06, 0x171717, [0.33, 1.16, 0.44]),
       box(0.3, 0.14, 0.05, 0xfff2b0, [0, 0.82, 1.0], [-0.15, 0, 0]), // headlight
       box(0.7, 0.08, 0.08, dark, [0, 0.52, 1.14]), // bullbar
       box(0.08, 0.3, 0.08, dark, [-0.3, 0.62, 1.1]),
@@ -528,15 +525,40 @@ export function createATV() {
   const group = new THREE.Group();
   group.add(body);
   const spin: THREE.Group[] = [];
-  for (const [x, z] of [[0.52, 0.72], [-0.52, 0.72], [0.52, -0.72], [-0.52, -0.72]] as const) {
+  const steer: THREE.Group[] = [];
+  for (const [x, z, front] of [[0.52, 0.72, true], [-0.52, 0.72, true], [0.52, -0.72, false], [-0.52, -0.72, false]] as const) {
     const w = vehicleWheel(0.34, 0.24);
     // wheels share the charrable material
     (w.children[0] as THREE.Mesh).material = mat;
     w.position.set(x, 0.34, z);
-    group.add(w);
+    if (front) {
+      const pivot = new THREE.Group();
+      pivot.position.copy(w.position);
+      w.position.set(0, 0, 0);
+      pivot.add(w);
+      group.add(pivot);
+      steer.push(pivot);
+    } else {
+      group.add(w);
+    }
     spin.push(w);
   }
-  return vehicleFinish(group, spin, []);
+  // handlebar yaws with the steering, like the front wheels
+  const bars = new THREE.Group();
+  bars.position.set(0, 0.98, 0.5);
+  const stem = new THREE.Mesh(paint(new THREE.CylinderGeometry(0.035, 0.035, 0.42, 8), dark), mat);
+  stem.position.set(0, 0.05, 0.02);
+  stem.rotation.x = 0.3;
+  const bar = new THREE.Mesh(paint(new THREE.BoxGeometry(0.66, 0.05, 0.05), dark), mat);
+  bar.position.set(0, 0.2, -0.05);
+  bars.add(stem, bar);
+  for (const sx of [-0.33, 0.33] as const) {
+    const grip = new THREE.Mesh(paint(new THREE.BoxGeometry(0.14, 0.06, 0.06), 0x171717), mat);
+    grip.position.set(sx, 0.2, -0.05);
+    bars.add(grip);
+  }
+  group.add(bars);
+  return vehicleFinish(group, spin, steer, [bars]);
 }
 
 /** 4-seat soft-top SUV: open window apertures between pillars for lean-outs. */

@@ -267,7 +267,7 @@ export class World {
       for (const bz of BRIDGE_Z) bd = Math.min(bd, Math.abs(z - bz));
       const fade = smoothstep(9, 18, bd);
       if (fade > 0) {
-        const bed = -3.8 * (1 - smoothstep(4.5, 7.5, cdx));
+        const bed = -5.4 * (1 - smoothstep(4.5, 7.5, cdx));
         const levee = 1.9 * Math.exp(-((cdx - 8) * (cdx - 8)) / 8) * smoothstep(3.5, 6, cdx);
         h += (bed + levee) * fade;
       }
@@ -290,9 +290,9 @@ export class World {
     const r0 = Math.hypot(x, z);
     const shoreT = smoothstep(PLAY_RADIUS + 14, HALF - 6, r0);
     // keep the playable island dry: soft-clamp terrain above the water plane
-    // (the canal bed sits a little lower so it still reads as a sunken channel)
+    // (the canal bed sits BELOW it, so the channel carries real river water)
     const cut = canalCut(x, z);
-    const floorY = lerp(lerp(-0.72, -1.05, clamp(cut / 4.2, 0, 1)), -6, shoreT);
+    const floorY = lerp(lerp(-0.72, -2.15, clamp(cut / 4.2, 0, 1)), -6, shoreT);
     h = floorY + 0.4 * Math.log1p(Math.exp((h - floorY) / 0.4));
     // beach ring stays dry to just past the play radius, then drops to the seabed
     return lerp(h, -4.5, smoothstep(PLAY_RADIUS + 16, HALF - 6, r0));
@@ -340,9 +340,10 @@ export class World {
     // exposed rock on steep faces (ridge spurs, canal walls) and high scree
     const rockAmt = clamp(smoothstep(0.4, 0.95, slope) + smoothstep(23, 38, h) * 0.5, 0, 1);
     if (rockAmt > 0) out.lerp(tmpColor.setHex(0x7e7668), rockAmt * 0.85);
-    // dry concrete canal bed and walls
+    // concrete canal bed and walls, darkening to wet mud below the waterline
     const cut = canalCut(x, z);
     if (cut > 0.3) out.lerp(tmpColor.setHex(0x8f8b82), clamp(cut / 3, 0, 1) * 0.8);
+    if (h < WATER_Y + 0.3) out.lerp(tmpColor.setHex(0x4e5a44), clamp((WATER_Y + 0.3 - h) / 0.9, 0, 0.85));
     return out;
   }
 
@@ -2071,7 +2072,7 @@ export class World {
   private buildBackdrop() {
     const water = new THREE.Mesh(
       new THREE.PlaneGeometry(1800, 1800),
-      new THREE.MeshLambertMaterial({ color: 0x2c6680, transparent: true, opacity: 0.9 }),
+      new THREE.MeshLambertMaterial({ color: 0x2f6d8a, transparent: true, opacity: 0.93 }),
     );
     water.rotation.x = -Math.PI / 2;
     water.position.y = WATER_Y;
