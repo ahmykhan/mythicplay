@@ -149,7 +149,6 @@ export class LocalPlayer {
   private meleeT = 0;
   private inspectT = 0;
   private lastPingTap = -1e9;
-  private doorBurstCd = 0;
   private selfReviveT = 0;
   private recoil = 0;
   private recoilSide = 1;
@@ -957,6 +956,11 @@ export class LocalPlayer {
     return aimed >= 0 ? aimed : this.d.world.nearDoor(me.pos.x, me.pos.z, 3.0);
   }
 
+  /** sprint/tac-sprint held right now (F on a shut door becomes a burst) */
+  get sprintHeld() {
+    return this.sprinting || this.tacSprint;
+  }
+
   /** Jump toward a low wall and pull yourself up onto it. */
   private tryMantle() {
     const me = this.me;
@@ -1108,26 +1112,8 @@ export class LocalPlayer {
     }
     if (this.sprinting) me.stance = 0;
     if (this.sprinting || this.tacSprint) { this.inspectT = 0; this.reloadT = 0; } // sprinting cancels a reload
-    this.doorBurstCd = Math.max(0, this.doorBurstCd - dt);
-    // sprinting straight into a closed door bursts it open (and alerts nearby bots on the host)
-    if ((this.sprinting || this.tacSprint) && move.y > 0.4 && this.doorBurstCd <= 0 && this.grounded) {
-      const di = this.doorTarget();
-      if (di >= 0) {
-        const door = world.doors[di];
-        const dx = door.x - me.pos.x;
-        const dz = door.z - me.pos.z;
-        const dist = Math.hypot(dx, dz);
-        const facing = dist > 0.01 ? (dx * Math.sin(this.yaw) + dz * Math.cos(this.yaw)) / dist : 0;
-        if (!door.open && dist < 1.9 && facing > 0.35) {
-          this.d.door(di, true);
-          audio.doorBurst();
-          const cp = this.v1.set(door.x, me.pos.y + 1.2, door.z);
-          this.d.effects.burst(cp, door.steel ? 0x8a959e : 0x8a6a48, 8, 2.2, 0.06);
-          this.d.effects.splinters(cp, this.v2.set(Math.sin(this.yaw), 0.25, Math.cos(this.yaw)).normalize(), door.steel);
-          this.doorBurstCd = 0.8;
-        }
-      }
-    }
+    // (sprinting into a shut door no longer bursts it by touch — press F at
+    // a sprint to breach deliberately; see the use-key door handling below)
     // weapon lowers while sprinting and raises afterwards
     this.raiseT = damp(this.raiseT, this.sprinting ? 0 : 1, 10, dt);
     this.sprintOut = Math.max(0, this.sprintOut - dt);
@@ -1315,6 +1301,13 @@ export class LocalPlayer {
             // crouch-peek: ease the leaf ajar instead of swinging it wide
             this.d.door(di, false, true);
             audio.doorCreak(0.7, 0, door.steel);
+          } else if (door.state === "closed" && (this.sprinting || this.tacSprint)) {
+            // deliberate breach: F at a sprint bursts the shut door loud
+            this.d.door(di, true);
+            audio.doorBurst();
+            const cp = this.v1.set(door.x, me.pos.y + 1.2, door.z);
+            this.d.effects.burst(cp, door.steel ? 0x8a959e : 0x8a6a48, 8, 2.2, 0.06);
+            this.d.effects.splinters(cp, this.v2.set(Math.sin(this.yaw), 0.25, Math.cos(this.yaw)).normalize(), door.steel);
           } else {
             this.d.door(di);
             audio.doorCreak(door.open ? 0.5 : 0.85, 0, door.steel);

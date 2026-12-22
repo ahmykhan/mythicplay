@@ -274,19 +274,19 @@ export class Match {
     } else if (r.k === "heal") {
       a.hp = Math.min(100, a.hp + 75);
     } else if (r.k === "door") {
-      if (r.loud) {
-        // sprint-burst door: fling it open and alert bots within 22m to the noise
-        if (!this.d.world.bashDoor(r.i)) this.d.world.setDoor(r.i, true);
-        const d = this.d.world.doors[r.i];
-        if (d) {
+      const d = this.d.world.doors[r.i];
+      if (d && d.state !== "broken" && Math.hypot(d.x - a.pos.x, d.z - a.pos.z) < 5) {
+        if (r.loud) {
+          // deliberate breach: fling it open and alert bots within 22m to the noise
+          if (d.state === "closed" && !this.d.world.bashDoor(r.i)) this.d.world.setDoor(r.i, true);
           const at = new THREE.Vector3(d.x, a.pos.y, d.z);
           for (const b of this.bots.values()) {
             if (b.actor.pos.distanceTo(at) < 22) b.hear(at, 3);
           }
-        }
-      } else if (r.ajar) {
-        this.d.world.setDoorAjar(r.i, true);
-      } else this.d.world.toggleDoor(r.i);
+        } else if (r.ajar) {
+          this.d.world.setDoorAjar(r.i, true);
+        } else this.d.world.toggleDoor(r.i);
+      }
     } else if (r.k === "glass") {
       // host-authoritative stage transition (bullet crack/break, grenade, body crash);
       // the shooter's client predicted the same result locally

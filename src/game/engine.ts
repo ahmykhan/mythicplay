@@ -122,6 +122,8 @@ export class Game {
   private match: Match | null = null;
   private local: LocalPlayer | null = null;
   private mt = 0;
+  /** mt when we last predicted a door change locally (stale-snapshot guard) */
+  private readonly doorPredictAt = new Map<number, number>();
   private stats = freshStats();
   private score = 0;
   private runScore = 0;
@@ -944,7 +946,16 @@ export class Game {
     });
     const z = s.z;
     this.zone.setRemote(z[0], z[1], z[2], z[3], z[4], z[5], z[6] === 1, z[7] === 1, z[8]);
-    s.d.forEach((flag, i) => this.world.setDoorState(i, flag));
+    s.d.forEach((flag, i) => {
+      const door = this.world.doors[i];
+      if (!door) return;
+      // a snapshot minted before the host saw our door request carries the
+      // pre-press flag; applying it would snap the predicted swing back and
+      // flicker — give the host a beat to confirm its own verdict instead
+      const pt = this.doorPredictAt.get(i);
+      if (pt !== undefined && this.mt - pt < 0.35 && flag !== this.world.doorFlag(door)) return;
+      this.world.setDoorState(i, flag);
+    });
     const me = this.local?.me;
     s.v.forEach(([x, z2, yaw, driver, speed, y, hp, fuel], i) => {
       const v = this.vehicles[i];
@@ -1560,6 +1571,7 @@ export class Game {
       if (loud) { if (!this.world.bashDoor(i)) this.world.setDoor(i, true); }
       else if (ajar) this.world.setDoorAjar(i, true);
       else this.world.toggleDoor(i);
+      this.doorPredictAt.set(i, this.mt);
       this.client.send({ t: "req", r: { k: "door", i, loud: loud || undefined, ajar: ajar || undefined } });
     } else if (loud) {
       if (!this.world.bashDoor(i)) this.world.setDoor(i, true);
@@ -2150,7 +2162,7 @@ export class Game {
         if (di < 0) return null;
         const door = this.world.doors[di];
         if (door.state === "ajar" || door.open) return "F — Close door";
-        return local.me.stanceT > 0.5 ? "F — Peek door" : "F — Open door";
+        return local.me.stanceT > 0.5 ? "F — Peek door" : local.sprintHeld ? "F — Burst door" : "F — Open door";
       })(),
       team: this.setup.mode === "team" ? this.mates().filter((a) => !a.bot).map((a) => ({ name: a.name, hp: Math.ceil(a.hp), alive: a.alive, kills: a.kills })) : [],
       zoneLabel: this.mt > jumpWindow(this.setup.path)[1] ? this.zone.label : "",

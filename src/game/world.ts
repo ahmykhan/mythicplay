@@ -2753,6 +2753,9 @@ export class World {
   }
 
   private applyDoorState(d: Door, state: DoorState) {
+    // a state change cancels any bash spring still in flight — otherwise the
+    // spring keeps dragging the leaf toward its old open target while shut
+    if (d.state !== state) { d.bashT = 0; d.angVel = 0; }
     d.state = state;
     d.open = state === "open";
     // closed/ajar leaves block movement and bullets; open/broken ones do not
@@ -2799,9 +2802,9 @@ export class World {
     for (const leaf of leaves) {
       if (!leaf) continue;
       if (leaf.partner >= 0) leaf.angle = -leaf.inAngle;
+      this.applyDoorState(leaf, "open");
       leaf.angVel = leaf.angle * 9;
       leaf.bashT = 0.55;
-      this.applyDoorState(leaf, "open");
     }
     return true;
   }
