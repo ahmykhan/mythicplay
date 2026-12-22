@@ -224,6 +224,19 @@ export default function TouchControls({ game, hud }: { game: Game; hud: HudState
         <Pad label="Stim" active={hud.stimActive} className="bottom-[84px] right-[232px] h-12 w-12" onPress={() => input.press("stim")}>
           <span className="text-sm font-black text-[#4df3ff]">STIM</span>
         </Pad>
+        <Pad
+          label="Talk"
+          active={hud.voiceTalking}
+          className="bottom-[146px] right-[232px] h-12 w-12"
+          onPress={() => {
+            input.touch.ptt = true;
+          }}
+          onRelease={() => {
+            input.touch.ptt = false;
+          }}
+        >
+          <Icon name="mic" className="h-6 w-6 text-[#7dffb0]" />
+        </Pad>
         {(hud.vehicle || hud.doorPrompt) && (
           <Pad label="Interact" active={hud.vehicle === "driving"} className="bottom-[224px] right-[18px] h-14 w-14" onPress={() => input.press("use")}>
             <Icon name={hud.vehicle ? "car" : "door"} className="h-7 w-7 text-pubg" />

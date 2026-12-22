@@ -71,10 +71,23 @@ export interface Settings {
   sprintLock: boolean;
   /** sprinting forward engages tactical sprint automatically (Warzone-style) */
   autoTac: boolean;
+  /** voice chat: keep the mic live instead of push-to-talk (hold V) */
+  openMic: boolean;
+  /** voice chat default channel */
+  voiceChannel: "all" | "team";
   quality: "high" | "low";
 }
 
 export type PopKind = "armor" | "elim" | "head" | "long" | "multi" | "info";
+
+export interface VoicePeerView {
+  slot: number;
+  name: string;
+  team: number;
+  speaking: boolean;
+  muted: boolean;
+  connected: boolean;
+}
 
 export interface PopItem {
   id: number;
@@ -99,6 +112,12 @@ export interface HudState {
   lobbyMode: MatchMode;
   botCount: number;
   ping: number;
+  /* voice chat */
+  voiceOn: boolean;
+  voiceError: string | null;
+  voiceChannel: "all" | "team";
+  voiceTalking: boolean;
+  voicePeers: VoicePeerView[];
   /* friends */
   friends: FriendView[];
   friendsBusy: boolean;

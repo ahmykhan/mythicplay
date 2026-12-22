@@ -69,6 +69,8 @@ export interface Snapshot {
 export interface LobbyPlayer {
   id: number;
   name: string;
+  /** PeerJS peer id, shared via the lobby broadcast so voice calls can mesh */
+  pid?: string;
 }
 
 /** Where a friend currently is, as reported by their presence peer. */

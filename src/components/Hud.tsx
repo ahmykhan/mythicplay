@@ -274,15 +274,28 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
           </div>
           {hud.team.length > 0 && (
             <ul className="mt-1 w-44 border border-white/20 bg-black/55 px-2 py-1 text-[11px] font-bold leading-4">
-              {hud.team.map((m) => (
-                <li key={m.name} className="flex items-center gap-1.5">
-                  <span className="w-20 truncate">{m.name}</span>
-                  <span className="h-1.5 flex-1 bg-white/15">
-                    <span className="block h-full bg-[#4db2ff]" style={{ width: `${m.alive ? Math.min(100, m.hp) : 0}%` }} />
-                  </span>
-                  <span className="w-8 text-right text-white/70">{m.alive ? `${m.kills} K` : "DOWN"}</span>
-                </li>
-              ))}
+              {hud.team.map((m) => {
+                const vp = hud.voicePeers.find((v) => v.name === m.name);
+                return (
+                  <li key={m.name} className="flex items-center gap-1.5">
+                    <span className={cn("w-20 truncate", vp?.speaking && "text-[#7dffb0]")}>{m.name}</span>
+                    <span className="h-1.5 flex-1 bg-white/15">
+                      <span className="block h-full bg-[#4db2ff]" style={{ width: `${m.alive ? Math.min(100, m.hp) : 0}%` }} />
+                    </span>
+                    {vp && (
+                      <button
+                        type="button"
+                        className="pointer-events-auto shrink-0"
+                        title={vp.muted ? "Unmute teammate" : "Mute teammate"}
+                        onClick={() => game.setVoiceMuted(vp.slot, !vp.muted)}
+                      >
+                        <Icon name={vp.muted ? "speakerOff" : "speaker"} className={cn("h-3.5 w-3.5", vp.muted ? "text-red-400" : "text-white/60")} />
+                      </button>
+                    )}
+                    <span className="w-8 text-right text-white/70">{m.alive ? `${m.kills} K` : "DOWN"}</span>
+                  </li>
+                );
+              })}
             </ul>
           )}
           {hud.uavActive && <div className="mt-1 rounded-sm bg-[#0d3b22]/80 px-2 py-0.5 text-xs font-bold tracking-widest text-[#7dffb0]">UAV ONLINE</div>}
@@ -363,6 +376,30 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
               {!touch && <kbd className="ml-0.5 rounded bg-white/15 px-1 text-[10px]">U</kbd>}
             </div>
           )}
+          {hud.online !== "off" &&
+            (hud.voiceOn ? (
+              <button
+                type="button"
+                onClick={() => game.toggleVoiceChannel()}
+                title="Voice channel — Y to switch ALL / TEAM"
+                className={cn(
+                  "pointer-events-auto flex items-center gap-1 rounded-sm px-1.5 py-1 text-sm font-bold",
+                  hud.voiceTalking ? "bg-[#1d6b34] text-white" : "bg-black/55 text-white/85",
+                )}
+              >
+                <Icon name="mic" className="h-4 w-4" />
+                {hud.voiceChannel === "all" ? "ALL" : "TEAM"}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => game.enableMic()}
+                title="Enable microphone for voice chat"
+                className="pointer-events-auto flex items-center gap-1 rounded-sm bg-black/55 px-1.5 py-1 text-sm font-bold text-white/70"
+              >
+                <Icon name="mic" className="h-4 w-4 text-white/50" /> MIC OFF
+              </button>
+            ))}
           <div className="flex-1">
             <div className="mb-0.5 flex h-1.5 items-center gap-1" title="Armor plates">
               {[0, 1, 2].map((i) => (

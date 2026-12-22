@@ -1,6 +1,6 @@
 export type Action =
   | "reload" | "jump" | "crouch" | "prone" | "heal" | "lethal" | "tactical" | "use" | "plate" | "melee" | "inventory"
-  | "slot1" | "slot2" | "slot3" | "slot4" | "next" | "prev" | "pause" | "map" | "inspect" | "stim" | "uav";
+  | "slot1" | "slot2" | "slot3" | "slot4" | "next" | "prev" | "pause" | "map" | "inspect" | "stim" | "uav" | "voiceChannel";
 
 const KEY_ACTIONS: Record<string, Action> = {
   KeyR: "reload",
@@ -11,6 +11,7 @@ const KEY_ACTIONS: Record<string, Action> = {
   KeyG: "lethal",
   KeyX: "stim",
   KeyU: "uav",
+  KeyY: "voiceChannel",
   KeyT: "tactical",
   KeyF: "use",
   Digit4: "plate",
@@ -27,7 +28,7 @@ const KEY_ACTIONS: Record<string, Action> = {
 
 const HELD_KEYS = new Set([
   "KeyW", "KeyA", "KeyS", "KeyD", "ShiftLeft", "ShiftRight", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
-  "KeyJ", "KeyK", "Enter", "NumpadEnter", "KeyQ", "KeyE",
+  "KeyJ", "KeyK", "Enter", "NumpadEnter", "KeyQ", "KeyE", "KeyV",
 ]);
 
 /**
@@ -45,7 +46,7 @@ export class Input {
   private el: HTMLElement | null = null;
   private expectUnlock = false;
   private everLocked = false;
-  readonly touch = { mx: 0, my: 0, fire: false, sprint: false, lean: 0 };
+  readonly touch = { mx: 0, my: 0, fire: false, sprint: false, lean: 0, ptt: false };
   aimToggle = false;
   /** Sprint latched on by tapping Shift (shift-lock sprint); tap Shift again to release. */
   sprintLocked = false;
@@ -139,6 +140,11 @@ export class Input {
   /** Is the crouch key (C) currently held? Used for hold-C dolphin dives. */
   crouchHeld() {
     return this.has("KeyC");
+  }
+
+  /** Push-to-talk held? (V key, or the touch Talk pad) */
+  pttHeld() {
+    return this.has("KeyV") || this.touch.ptt;
   }
 
   setSprintLockEnabled(enabled: boolean) {

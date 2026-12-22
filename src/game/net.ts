@@ -93,6 +93,21 @@ export class HostSession {
     }
   }
 
+  /** the underlying PeerJS peer (for voice media calls) */
+  get rawPeer(): Peer {
+    return this.peer;
+  }
+
+  /** this host's own PeerJS id (`lastzone-v2-<code>`) */
+  get ownId(): string {
+    return this.peer.id;
+  }
+
+  /** PeerJS id of the client in a given slot, if connected */
+  peerIdOf(id: number): string | undefined {
+    return this.conns.get(id)?.peer;
+  }
+
   send(id: number, msg: NetMsg) {
     const c = this.conns.get(id);
     if (c?.open) void c.send(msg);
@@ -140,6 +155,16 @@ export class ClientSession {
       conn.on("error", closed);
       conn.on("iceStateChanged", (s) => s === "failed" && closed());
     });
+  }
+
+  /** the underlying PeerJS peer (for voice media calls) */
+  get rawPeer(): Peer {
+    return this.peer;
+  }
+
+  /** this client's own PeerJS id */
+  get ownId(): string {
+    return this.peer.id;
   }
 
   send(msg: NetMsg) {
