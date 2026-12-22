@@ -1,0 +1,164 @@
+import * as THREE from "three";
+import type { Effects } from "./effects";
+import { ball, createBuggy, gunMaterial, merge } from "./models";
+import type { Nade, V3 } from "./types";
+import { rand } from "./utils";
+import type { World } from "./world";
+
+interface Grenade {
+  kind: Nade;
+  owner: number;
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  fuse: number;
+  mesh: THREE.Mesh;
+}
+
+/** Thrown grenades. Every client simulates the same arc; only the host applies damage. */
+export class Grenades {
+  private list: Grenade[] = [];
+  private clouds: { x: number; y: number; z: number; r: number; until: number; next: number }[] = [];
+  private readonly geo = merge([ball(0.11, 0x35442a, [0, 0, 0])]);
+  private readonly scene: THREE.Scene;
+  private readonly world: World;
+  private readonly effects: Effects;
+  private readonly onBoom: (kind: Nade, pos: THREE.Vector3, owner: number) => void;
+
+  constructor(scene: THREE.Scene, world: World, effects: Effects, onBoom: (kind: Nade, pos: THREE.Vector3, owner: number) => void) {
+    this.scene = scene;
+    this.world = world;
+    this.effects = effects;
+    this.onBoom = onBoom;
+  }
+
+  add(owner: number, kind: Nade, p: V3, v: V3) {
+    const mesh = new THREE.Mesh(this.geo, gunMaterial);
+    mesh.position.set(...p);
+    this.scene.add(mesh);
+    this.list.push({ kind, owner, pos: new THREE.Vector3(...p), vel: new THREE.Vector3(...v), fuse: kind === "frag" ? 3 : 2, mesh });
+  }
+
+  clear() {
+    this.list.forEach((g) => this.scene.remove(g.mesh));
+    this.list = [];
+    this.clouds = [];
+    this.world.smokes.length = 0;
+  }
+
+  update(dt: number, time: number) {
+    const dir = new THREE.Vector3();
+    for (let i = this.list.length - 1; i >= 0; i--) {
+      const g = this.list[i];
+      g.fuse -= dt;
+      g.vel.y -= 16 * dt;
+      const step = g.vel.length() * dt;
+      if (step > 0.001) {
+        dir.copy(g.vel).normalize();
+        if (this.world.raycast(g.pos, dir, step) < step - 0.001) {
+          // slide along the wall: keep whichever axis moves are still free
+          const mx = g.vel.x * dt;
+          const my = g.vel.y * dt;
+          const mz = g.vel.z * dt;
+          const free = (dx: number, dy: number, dz: number) => {
+            const len = Math.hypot(dx, dy, dz);
+            if (len < 1e-6) return true;
+            const d = new THREE.Vector3(dx / len, dy / len, dz / len);
+            return this.world.raycast(g.pos, d, len) >= len - 0.001;
+          };
+          if (free(mx, 0, 0)) g.pos.x += mx;
+          else g.vel.x *= -0.4;
+          if (free(0, my, 0)) g.pos.y += my;
+          else g.vel.y *= -0.4;
+          if (free(0, 0, mz)) g.pos.z += mz;
+          else g.vel.z *= -0.4;
+        } else {
+          g.pos.addScaledVector(g.vel, dt);
+        }
+      }
+      const floor = this.world.getHeight(g.pos.x, g.pos.z) + 0.11;
+      if (g.pos.y < floor) {
+        g.pos.y = floor;
+        g.vel.y = Math.abs(g.vel.y) > 2 ? -g.vel.y * 0.35 : 0;
+        g.vel.x *= 0.72;
+        g.vel.z *= 0.72;
+      }
+      g.mesh.position.copy(g.pos);
+      g.mesh.rotation.x += dt * 9;
+      if (g.fuse > 0) continue;
+      this.scene.remove(g.mesh);
+      this.list.splice(i, 1);
+      if (g.kind === "frag") {
+        this.effects.burst(g.pos, 0x3a3128, 40, 9, 0.16);
+        this.effects.burst(g.pos, 0xffa53a, 22, 7, 0.12);
+        this.effects.muzzle(g.pos, 5, true);
+        for (let k = 0; k < 8; k++) {
+          const at = g.pos.clone().add(new THREE.Vector3(rand(-1.5, 1.5), rand(0, 1.5), rand(-1.5, 1.5)));
+          this.effects.puff(at, 0x5a5248, 1.6, rand(0.8, 1.6), 1.2, 0.7, 2);
+        }
+      } else {
+        const cloud = { x: g.pos.x, y: g.pos.y + 1.2, z: g.pos.z, r: 3.6, until: time + 14, next: 0 };
+        this.clouds.push(cloud);
+        this.world.smokes.push(cloud);
+      }
+      this.onBoom(g.kind, g.pos, g.owner);
+    }
+
+    for (let i = this.clouds.length - 1; i >= 0; i--) {
+      const c = this.clouds[i];
+      if (time > c.until) {
+        this.clouds.splice(i, 1);
+        const k = this.world.smokes.indexOf(c);
+        if (k >= 0) this.world.smokes.splice(k, 1);
+        continue;
+      }
+      c.next -= dt;
+      if (c.next <= 0) {
+        c.next = 0.12;
+        const at = new THREE.Vector3(c.x + rand(-2.4, 2.4), c.y + rand(-0.9, 0.8), c.z + rand(-2.4, 2.4));
+        this.effects.puff(at, 0xc9ced3, rand(2.2, 3.2), 2.6, 0.15, 0.85, 0.7);
+      }
+    }
+  }
+}
+
+export class Vehicle {
+  readonly mesh = createBuggy();
+  readonly pos = new THREE.Vector3();
+  yaw: number;
+  speed = 0;
+  driver = -1;
+  private readonly world: World;
+
+  constructor(scene: THREE.Scene, world: World, x: number, z: number, yaw: number) {
+    this.world = world;
+    this.pos.set(x, world.getHeight(x, z), z);
+    this.yaw = yaw;
+    scene.add(this.mesh);
+    this.sync();
+  }
+
+  reset(x: number, z: number, yaw: number) {
+    this.pos.set(x, this.world.getHeight(x, z), z);
+    this.yaw = yaw;
+    this.speed = 0;
+    this.driver = -1;
+    this.sync();
+  }
+
+  /** Place the mesh, tilted to follow the terrain. */
+  sync() {
+    const fx = Math.sin(this.yaw);
+    const fz = Math.cos(this.yaw);
+    const h = (f: number, s: number) => this.world.getHeight(this.pos.x + fx * f - fz * s, this.pos.z + fz * f + fx * s);
+    this.mesh.position.copy(this.pos);
+    this.mesh.rotation.set(-Math.atan2(h(1.2, 0) - h(-1.2, 0), 2.4), this.yaw, Math.atan2(h(0, -1) - h(0, 1), 2));
+  }
+}
+
+export const VEHICLE_SPOTS: [number, number, number][] = [
+  [-20, -15, 1.3],
+  [24, -30, 0.2],
+  [22, 24, 2.2],
+  [-24, 27, -1.9],
+  [6, 14, -0.6],
+];

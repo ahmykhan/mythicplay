@@ -1,0 +1,1265 @@
+import * as THREE from "three";
+import type { Theme } from "./config";
+import { merge, paint } from "./models";
+import * as Tex from "./textures";
+import { TAU, clamp, damp, fbm, hash2, lerp, mulberry32, smoothstep } from "./utils";
+
+export const HALF = 120;
+const CELL = 2;
+const N = (HALF * 2) / CELL;
+export const PLAY_RADIUS = 96;
+const WATER_Y = -1.35;
+const MASK = HALF * 2;
+export const SHOWCASE = { x: -7, z: -15 };
+
+export type Collider =
+  | { t: "box"; minX: number; maxX: number; minY: number; maxY: number; minZ: number; maxZ: number; bullet?: boolean }
+  | { t: "cyl"; x: number; z: number; r: number; minY: number; maxY: number; bullet?: boolean };
+
+export interface Door {
+  x: number;
+  z: number;
+  open: boolean;
+  amount: number;
+  angle: number;
+  group: THREE.Group;
+  collider: Extract<Collider, { t: "box" }>;
+}
+
+export interface Poi {
+  name: string;
+  x: number;
+  z: number;
+  r: number;
+  h: number;
+}
+
+interface Footprint {
+  x: number;
+  z: number;
+  w: number;
+  d: number;
+  color: number;
+  house: boolean;
+}
+
+type Side = "N" | "S" | "E" | "W";
+
+const POI_DEFS = [
+  { name: "POCHIN VILLAGE", x: -38, z: -16, r: 19 },
+  { name: "SUPPLY DEPOT", x: 34, z: -36, r: 16 },
+  { name: "THE SCHOOL", x: 36, z: 30, r: 17 },
+  { name: "OLD FARM", x: -32, z: 40, r: 18 },
+  { name: "CROSSROADS", x: 2, z: 2, r: 13 },
+];
+
+const ROADS: [number, number, number, number][] = [
+  [-38, -16, 2, 2],
+  [2, 2, 36, 27],
+  [34, -36, 2, 2],
+  [2, 2, -30, 39],
+  [-38, -16, -30, 39],
+  [34, -36, 36, 27],
+];
+
+function roadDistance(x: number, z: number) {
+  let best = 1e9;
+  for (const [ax, az, bx, bz] of ROADS) {
+    const dx = bx - ax;
+    const dz = bz - az;
+    const t = clamp(((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz), 0, 1);
+    const px = ax + dx * t - x;
+    const pz = az + dz * t - z;
+    const d = px * px + pz * pz;
+    if (d < best) best = d;
+  }
+  return Math.sqrt(best);
+}
+
+const baseHeight = (x: number, z: number) => (fbm(x * 0.026 + 11.3, z * 0.026 + 4.7, 4) - 0.5) * 9 + 0.9;
+
+const tmpColor = new THREE.Color();
+
+export class World {
+  readonly group = new THREE.Group();
+  readonly colliders: Collider[] = [];
+  readonly doors: Door[] = [];
+  readonly pois: Poi[];
+  readonly lootSpots: THREE.Vector3[] = [];
+  readonly mapCanvas: HTMLCanvasElement;
+  private readonly heights = new Float32Array((N + 1) * (N + 1));
+  private readonly mask = new Uint8Array(MASK * MASK);
+  private readonly buckets = new Map<string, THREE.BufferGeometry[]>();
+  private readonly footprints: Footprint[] = [];
+  private readonly treeDots: [number, number][] = [];
+  private grass!: THREE.InstancedMesh;
+  private grassRadius = 28;
+  private grassKey = "";
+  private sky!: THREE.Mesh;
+  private water!: THREE.Mesh;
+  private readonly clouds: THREE.Sprite[] = [];
+  private readonly sun = new THREE.DirectionalLight(0xffffff, 2.5);
+  private readonly hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 1);
+  private readonly sunDir = new THREE.Vector3(0.4, 0.8, 0.3).normalize();
+  private readonly fog = new THREE.Fog(0xbbccdd, 60, 230);
+  private readonly skyUniforms = {
+    top: { value: new THREE.Color(0x3d7ccc) },
+    horizon: { value: new THREE.Color(0xbdd6ea) },
+    sunColor: { value: new THREE.Color(0xfff0d2) },
+    sunDir: { value: new THREE.Vector3(0, 1, 0) },
+  };
+  private time = 0;
+  private fogNear = 60;
+  private fogFar = 230;
+  /** active smoke clouds: they block line of sight */
+  readonly smokes: { x: number; y: number; z: number; r: number; until: number }[] = [];
+
+  constructor(scene: THREE.Scene) {
+    this.pois = POI_DEFS.map((p) => ({ ...p, h: clamp(baseHeight(p.x, p.z), 0.4, 1.8) }));
+    this.buildHeights();
+    this.buildTerrain();
+    this.buildStructures();
+    this.flushStructures();
+    this.buildVegetation();
+    this.buildMask();
+    this.buildGrass();
+    this.buildBackdrop();
+    this.buildLights();
+    this.mapCanvas = this.buildMap();
+    scene.add(this.group);
+    scene.fog = this.fog;
+  }
+
+  /* ------------------------------------------------------------------ terrain */
+
+  private rawHeight(x: number, z: number) {
+    let h = baseHeight(x, z);
+    for (const p of this.pois) {
+      const w = 1 - smoothstep(p.r * 0.92, p.r + 11, Math.hypot(x - p.x, z - p.z));
+      if (w > 0) h = lerp(h, p.h, w);
+    }
+    const s = 1 - smoothstep(4, 14, Math.hypot(x - SHOWCASE.x, z - SHOWCASE.z));
+    if (s > 0) h = lerp(h, this.pois[4].h, s);
+    return lerp(h, -4.5, smoothstep(97, 114, Math.hypot(x, z)));
+  }
+
+  private buildHeights() {
+    for (let j = 0; j <= N; j++) {
+      for (let i = 0; i <= N; i++) {
+        this.heights[j * (N + 1) + i] = this.rawHeight(-HALF + i * CELL, -HALF + j * CELL);
+      }
+    }
+  }
+
+  /** Exact height of the rendered terrain mesh at (x, z). */
+  getHeight(x: number, z: number) {
+    const gx = clamp((x + HALF) / CELL, 0, N - 0.001);
+    const gz = clamp((z + HALF) / CELL, 0, N - 0.001);
+    const i = gx | 0;
+    const j = gz | 0;
+    const u = gx - i;
+    const v = gz - j;
+    const row = j * (N + 1) + i;
+    const h10 = this.heights[row + 1];
+    const h01 = this.heights[row + N + 1];
+    if (u + v <= 1) {
+      const h00 = this.heights[row];
+      return h00 + u * (h10 - h00) + v * (h01 - h00);
+    }
+    const h11 = this.heights[row + N + 2];
+    return h11 + (1 - u) * (h01 - h11) + (1 - v) * (h10 - h11);
+  }
+
+  private groundColor(x: number, z: number, h: number, out: THREE.Color) {
+    const n1 = fbm(x * 0.07, z * 0.07, 3);
+    const n2 = fbm(x * 0.018 + 31, z * 0.018 - 12, 3);
+    out.setHex(0x546d2e).lerp(tmpColor.setHex(0x7c9142), smoothstep(0.35, 0.65, n1));
+    out.lerp(tmpColor.setHex(0xab9856), smoothstep(0.5, 0.68, n2));
+    for (const p of this.pois) {
+      const d = Math.hypot(x - p.x, z - p.z);
+      if (d < p.r) out.lerp(tmpColor.setHex(0x8f8257), (1 - smoothstep(p.r * 0.35, p.r, d)) * n1);
+    }
+    const rd = roadDistance(x, z) + (n1 - 0.5) * 2.8;
+    out.lerp(tmpColor.setHex(0x9c805c), 1 - smoothstep(1.4, 3.0, rd));
+    out.lerp(tmpColor.setHex(0xc6b17c), 1 - smoothstep(-1.0, -0.35, h));
+    return out;
+  }
+
+  private buildTerrain() {
+    const count = (N + 1) * (N + 1);
+    const pos = new Float32Array(count * 3);
+    const col = new Float32Array(count * 3);
+    const uv = new Float32Array(count * 2);
+    const c = new THREE.Color();
+    for (let j = 0; j <= N; j++) {
+      for (let i = 0; i <= N; i++) {
+        const k = j * (N + 1) + i;
+        const x = -HALF + i * CELL;
+        const z = -HALF + j * CELL;
+        const h = this.heights[k];
+        pos.set([x, h, z], k * 3);
+        uv.set([x / 7, z / 7], k * 2);
+        this.groundColor(x, z, h, c).multiplyScalar(0.92 + hash2(i, j) * 0.18);
+        col.set([c.r, c.g, c.b], k * 3);
+      }
+    }
+    const index: number[] = [];
+    for (let j = 0; j < N; j++) {
+      for (let i = 0; i < N; i++) {
+        const a = j * (N + 1) + i;
+        const d = a + N + 1;
+        index.push(a, d, a + 1, a + 1, d, d + 1);
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute("color", new THREE.BufferAttribute(col, 3));
+    geo.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+    geo.setIndex(index);
+    geo.computeVertexNormals();
+    const mesh = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ vertexColors: true, map: Tex.groundTexture() }));
+    mesh.receiveShadow = true;
+    this.group.add(mesh);
+  }
+
+  /* --------------------------------------------------------------- structures */
+
+  private add(bucket: string, geo: THREE.BufferGeometry) {
+    let list = this.buckets.get(bucket);
+    if (!list) this.buckets.set(bucket, (list = []));
+    list.push(geo);
+  }
+
+  private boxGeo(w: number, h: number, d: number, uvScale: number) {
+    const g = new THREE.BoxGeometry(w, h, d);
+    const uv = g.attributes.uv as THREE.BufferAttribute;
+    const dims = [[d, h], [d, h], [w, d], [w, d], [w, h], [w, h]];
+    for (let f = 0; f < 6; f++) {
+      for (let k = 0; k < 4; k++) {
+        const i = f * 4 + k;
+        uv.setXY(i, (uv.getX(i) * dims[f][0]) / uvScale, (uv.getY(i) * dims[f][1]) / uvScale);
+      }
+    }
+    return g;
+  }
+
+  private block(
+    bucket: string, cx: number, cy: number, cz: number, w: number, h: number, d: number,
+    color: number, collide = true, uvScale = 2.5,
+  ) {
+    const g = this.boxGeo(w, h, d, uvScale);
+    g.translate(cx, cy, cz);
+    this.add(bucket, paint(g, color));
+    if (collide) {
+      this.colliders.push({
+        t: "box", minX: cx - w / 2, maxX: cx + w / 2, minY: cy - h / 2, maxY: cy + h / 2, minZ: cz - d / 2, maxZ: cz + d / 2,
+      });
+    }
+  }
+
+  private polygon(points: [number, number, number][], color: number) {
+    const pos: number[] = [];
+    const uv: number[] = [];
+    const push = (p: [number, number, number]) => {
+      pos.push(...p);
+      uv.push((p[0] + p[2]) / 2.5, p[1] / 2.5);
+    };
+    for (let i = 1; i < points.length - 1; i++) {
+      [points[0], points[i], points[i + 1]].forEach(push);
+      [points[0], points[i + 1], points[i]].forEach(push);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
+    g.computeVertexNormals();
+    return paint(g, color);
+  }
+
+  private house(cx: number, cz: number, w: number, d: number, door: Side, wall: number, roof: number, mat = "plaster") {
+    const base = this.getHeight(cx, cz);
+    const H = 3.2;
+    const T = 0.3;
+    const trim = 0x6b4a2c;
+    this.block("concrete", cx, base - 0.2, cz, w + 0.35, 0.46, d + 0.35, 0x8d8579, false);
+
+    const piece = (s: Side, a: number, b: number, y0: number, y1: number, m: string, color: number, thick: number, solid: boolean) => {
+      const mid = (a + b) / 2;
+      const y = base + (y0 + y1) / 2;
+      if (s === "S" || s === "N") this.block(m, cx + mid, y, cz + (s === "S" ? -d / 2 : d / 2), b - a, y1 - y0, thick, color, solid);
+      else this.block(m, cx + (s === "W" ? -w / 2 : w / 2), y, cz + mid, thick, y1 - y0, b - a, color, solid);
+    };
+
+    for (const s of ["S", "N", "W", "E"] as Side[]) {
+      const half = s === "S" || s === "N" ? w / 2 + T / 2 : d / 2 - T / 2;
+      if (s === door) {
+        piece(s, -half, -1.15, 0, H, mat, wall, T, true);
+        piece(s, 1.15, half, 0, H, mat, wall, T, true);
+        piece(s, -1.15, 1.15, 2.4, H, mat, wall, T, true);
+        piece(s, -1.22, -1.1, 0, 2.4, "wood", trim, T + 0.08, false);
+        piece(s, 1.1, 1.22, 0, 2.4, "wood", trim, T + 0.08, false);
+        piece(s, -1.22, 1.22, 2.36, 2.5, "wood", trim, T + 0.08, false);
+      } else if (half >= 2.2) {
+        piece(s, -half, -0.85, 0, H, mat, wall, T, true);
+        piece(s, 0.85, half, 0, H, mat, wall, T, true);
+        piece(s, -0.85, 0.85, 0, 1.0, mat, wall, T, true);
+        piece(s, -0.85, 0.85, 2.2, H, mat, wall, T, true);
+        piece(s, -0.95, 0.95, 0.98, 1.07, "wood", trim, T + 0.14, false);
+        piece(s, -0.95, 0.95, 2.18, 2.27, "wood", trim, T + 0.08, false);
+        piece(s, -0.9, -0.82, 1.0, 2.2, "wood", trim, T + 0.06, false);
+        piece(s, 0.82, 0.9, 1.0, 2.2, "wood", trim, T + 0.06, false);
+      } else {
+        piece(s, -half, half, 0, H, mat, wall, T, true);
+      }
+    }
+
+    // gable roof
+    const rise = 1.6;
+    const alongX = w >= d;
+    const inner = (alongX ? d : w) / 2;
+    const span = inner + 0.45;
+    const length = (alongX ? w : d) + 0.7;
+    const ang = Math.atan2(rise, span);
+    const slope = Math.hypot(span, rise) + 0.08;
+    for (const dir of [-1, 1]) {
+      const g = this.boxGeo(alongX ? length : slope, 0.14, alongX ? slope : length, 2.2);
+      if (alongX) {
+        g.rotateX(dir * ang);
+        g.translate(cx, base + H + rise / 2, cz + (dir * span) / 2);
+      } else {
+        g.rotateZ(-dir * ang);
+        g.translate(cx + (dir * span) / 2, base + H + rise / 2, cz);
+      }
+      this.add("roof", paint(g, roof));
+    }
+    this.block("roof", cx, base + H + rise + 0.05, cz, alongX ? length : 0.25, 0.16, alongX ? 0.25 : length, roof, false);
+    const eave = base + H + rise * (1 - inner / span);
+    for (const dir of [-1, 1]) {
+      const pt = (o: number, y: number): [number, number, number] =>
+        alongX ? [cx + (dir * w) / 2, y, cz + o] : [cx + o, y, cz + (dir * d) / 2];
+      this.add(mat, this.polygon(
+        [pt(-inner, base + H), pt(inner, base + H), pt(inner, eave), pt(0, base + H + rise), pt(-inner, eave)],
+        wall,
+      ));
+    }
+    // ceiling stops bullets and the camera
+    this.colliders.push({ t: "box", minX: cx - w / 2, maxX: cx + w / 2, minY: base + H, maxY: base + H + 0.3, minZ: cz - d / 2, maxZ: cz + d / 2 });
+    // hinged door panel in the doorway
+    const hinge = new THREE.Group();
+    const panel = (pw: number, ph: number, pd: number, ox: number, oz: number) => {
+      const g = new THREE.BoxGeometry(pw, ph, pd);
+      g.translate(ox, 1.2, oz);
+      const mesh = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ map: Tex.woodTexture(), color: 0xb08a5a }));
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      hinge.add(mesh);
+      // handle knob near the opening edge
+      const wide = pw > pd;
+      const knob = new THREE.Mesh(
+        new THREE.BoxGeometry(wide ? 0.07 : 0.14, 0.16, wide ? 0.14 : 0.07),
+        new THREE.MeshLambertMaterial({ color: 0x2c2c30 }),
+      );
+      knob.position.set(ox + (wide ? pw * 0.32 : 0), 1.05, oz + (wide ? 0 : pd * 0.32));
+      hinge.add(knob);
+    };
+    let angle = -1.9;
+    let collider: Extract<Collider, { t: "box" }>;
+    let px = cx;
+    let pz = cz;
+    if (door === "S") {
+      hinge.position.set(cx - 1.15, base, cz - d / 2);
+      panel(2.3, 2.4, 0.08, 1.15, 0);
+      pz = cz - d / 2;
+      collider = { t: "box", minX: cx - 1.15, maxX: cx + 1.15, minY: base - 0.2, maxY: base + 2.4, minZ: cz - d / 2 - 0.2, maxZ: cz - d / 2 + 0.2 };
+    } else if (door === "N") {
+      hinge.position.set(cx + 1.15, base, cz + d / 2);
+      panel(2.3, 2.4, 0.08, -1.15, 0);
+      pz = cz + d / 2;
+      collider = { t: "box", minX: cx - 1.15, maxX: cx + 1.15, minY: base - 0.2, maxY: base + 2.4, minZ: cz + d / 2 - 0.2, maxZ: cz + d / 2 + 0.2 };
+    } else if (door === "W") {
+      hinge.position.set(cx - w / 2, base, cz - 1.15);
+      panel(0.08, 2.4, 2.3, 0, 1.15);
+      angle = 1.9;
+      px = cx - w / 2;
+      collider = { t: "box", minX: cx - w / 2 - 0.2, maxX: cx - w / 2 + 0.2, minY: base - 0.2, maxY: base + 2.4, minZ: cz - 1.15, maxZ: cz + 1.15 };
+    } else {
+      hinge.position.set(cx + w / 2, base, cz + 1.15);
+      panel(0.08, 2.4, 2.3, 0, -1.15);
+      angle = 1.9;
+      px = cx + w / 2;
+      collider = { t: "box", minX: cx + w / 2 - 0.2, maxX: cx + w / 2 + 0.2, minY: base - 0.2, maxY: base + 2.4, minZ: cz - 1.15, maxZ: cz + 1.15 };
+    }
+    this.group.add(hinge);
+    this.colliders.push(collider);
+    this.doors.push({ x: px, z: pz, open: false, amount: 0, angle, group: hinge, collider });
+
+    this.footprints.push({ x: cx, z: cz, w, d, color: roof, house: true });
+    this.lootSpots.push(new THREE.Vector3(cx - w * 0.2, base, cz - d * 0.18));
+    this.crate(cx + w / 2 - 0.75, cz + d / 2 - 0.75, 0.85);
+  }
+
+  private crate(x: number, z: number, s = 1.15, lift = 0) {
+    const y = this.getHeight(x, z) + lift + s / 2;
+    this.block("wood", x, y, z, s, s, s, 0xe8d8c0, true, s);
+    this.block("wood", x, y + s / 2 - 0.05, z, s + 0.05, 0.1, s + 0.05, 0x8a6a48, false);
+    this.block("wood", x, y - s / 2 + 0.05, z, s + 0.05, 0.1, s + 0.05, 0x8a6a48, false);
+  }
+
+  private container(x: number, z: number, turned: boolean, color: number, level = 0) {
+    const L = 6.1;
+    const H = 2.6;
+    const W = 2.44;
+    const w = turned ? W : L;
+    const d = turned ? L : W;
+    const base = this.getHeight(x, z) - 0.05;
+    const y = base + H / 2 + level * H;
+    this.block("metal", x, y, z, w, H, d, color, true, 2.6);
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        this.block("concrete", x + (sx * w) / 2, y, z + (sz * d) / 2, 0.16, H + 0.04, 0.16, 0x2c2c2c, false);
+      }
+    }
+    this.block("concrete", x, y + H / 2, z, w + 0.06, 0.08, d + 0.06, 0x55524c, false);
+    if (level === 0) this.footprints.push({ x, z, w, d, color, house: false });
+  }
+
+  private sandbags(x: number, z: number, alongX: boolean, len: number) {
+    const base = this.getHeight(x, z);
+    for (let layer = 0; layer < 4; layer++) {
+      const n = Math.floor(len / 0.62) - (layer % 2);
+      for (let i = 0; i < n; i++) {
+        const off = -len / 2 + 0.31 + i * 0.62 + (layer % 2) * 0.31;
+        const g = new THREE.CapsuleGeometry(0.17, 0.3, 2, 8);
+        g.rotateZ(Math.PI / 2);
+        g.scale(1, 0.8, 1.5);
+        if (!alongX) g.rotateY(Math.PI / 2);
+        g.translate(alongX ? x + off : x, base + 0.13 + layer * 0.25, alongX ? z : z + off);
+        this.add("concrete", paint(g, hash2(i + layer * 7, Math.round(x)) > 0.5 ? 0xa8966b : 0x94835c));
+      }
+    }
+    const w = alongX ? len : 0.55;
+    const d = alongX ? 0.55 : len;
+    this.colliders.push({ t: "box", minX: x - w / 2, maxX: x + w / 2, minY: base - 0.5, maxY: base + 1.02, minZ: z - d / 2, maxZ: z + d / 2 });
+    this.footprints.push({ x, z, w, d, color: 0x94835c, house: false });
+  }
+
+  private hayBale(x: number, z: number, turned = false, lift = 0) {
+    const base = this.getHeight(x, z) + lift;
+    const g = new THREE.CylinderGeometry(0.65, 0.65, 1.35, 14);
+    g.rotateZ(Math.PI / 2);
+    if (turned) g.rotateY(Math.PI / 2);
+    g.translate(x, base + 0.62, z);
+    this.add("concrete", paint(g, 0xd2b14e));
+    this.colliders.push({ t: "cyl", x, z, r: 0.66, minY: base, maxY: base + 1.2 });
+  }
+
+  private fence(x0: number, z0: number, x1: number, z1: number) {
+    const len = Math.hypot(x1 - x0, z1 - z0);
+    const alongX = Math.abs(x1 - x0) > Math.abs(z1 - z0);
+    const mx = (x0 + x1) / 2;
+    const mz = (z0 + z1) / 2;
+    const base = this.getHeight(mx, mz);
+    const n = Math.max(1, Math.round(len / 2));
+    for (let i = 0; i <= n; i++) {
+      const x = lerp(x0, x1, i / n);
+      const z = lerp(z0, z1, i / n);
+      this.block("wood", x, this.getHeight(x, z) + 0.55, z, 0.17, 1.15, 0.17, 0xb8a080, false);
+    }
+    for (const y of [0.55, 0.95]) {
+      {
+        const g = this.boxGeo(alongX ? len : 0.08, 0.13, alongX ? 0.08 : len, 2.5);
+        g.translate(mx, base + y, mz);
+        this.add("wood", paint(g, 0xc9b290));
+        this.colliders.push({ t: "box", minX: mx - (alongX ? len : 0.08) / 2, maxX: mx + (alongX ? len : 0.08) / 2, minY: base + y - 0.07, maxY: base + y + 0.07, minZ: mz - (alongX ? 0.08 : len) / 2, maxZ: mz + (alongX ? 0.08 : len) / 2, bullet: false });
+      }
+    }
+    const w = alongX ? len : 0.18;
+    const d = alongX ? 0.18 : len;
+    this.colliders.push({ t: "box", minX: mx - w / 2, maxX: mx + w / 2, minY: base - 0.5, maxY: base + 1.02, minZ: mz - d / 2, maxZ: mz + d / 2 });
+  }
+
+  private watchtower(x: number, z: number) {
+    const base = this.getHeight(x, z);
+    const wood = 0xb59a72;
+    for (const sx of [-1.4, 1.4]) {
+      for (const sz of [-1.4, 1.4]) {
+        this.block("wood", x + sx, base + 3.6, z + sz, 0.24, 7.2, 0.24, wood);
+      }
+    }
+    this.block("wood", x, base + 4.4, z, 3.4, 0.2, 3.4, wood);
+    for (const s of [-1.6, 1.6]) {
+      this.block("wood", x, base + 5.35, z + s, 3.3, 0.14, 0.12, wood, false);
+      this.block("wood", x + s, base + 5.35, z, 0.12, 0.14, 3.3, wood, false);
+      this.block("wood", x, base + 4.75, z + s, 3.3, 0.5, 0.06, wood, false);
+      this.block("wood", x + s, base + 4.75, z, 0.06, 0.5, 3.3, wood, false);
+    }
+    const cone = new THREE.ConeGeometry(2.8, 1.4, 4);
+    cone.rotateY(Math.PI / 4);
+    cone.translate(x, base + 7.8, z);
+    this.add("roof", paint(cone, 0x5b6470));
+    this.footprints.push({ x, z, w: 3.4, d: 3.4, color: 0x7b6848, house: false });
+    this.lootSpots.push(new THREE.Vector3(x, base, z));
+  }
+
+  private buildStructures() {
+    // Pochin Village
+    this.house(-47, -23, 7, 6, "E", 0xdccfb3, 0x9c4532);
+    this.house(-31, -25, 6, 7, "N", 0xc98f66, 0x565c66, "brick");
+    this.house(-46, -7, 6, 6, "S", 0xb6c6ab, 0x7c4330);
+    this.house(-29, -7, 8, 6, "W", 0xe3c382, 0x8c3526);
+    this.sandbags(-38.5, -22, true, 3.2);
+    this.crate(-38, -6.5);
+    this.crate(-36.8, -6.4, 0.9);
+    this.fence(-55, -30, -55, -18);
+    this.fence(-55, -30, -45, -30);
+
+    // Supply Depot
+    this.container(27, -42, false, 0xa83c2e);
+    this.container(27, -33, false, 0x2f6696);
+    this.container(42, -37, true, 0x3e7d4b);
+    this.container(42, -37, true, 0xc7822e, 1);
+    this.container(35, -26, false, 0x8b939c);
+    this.sandbags(33, -31, true, 3.2);
+    this.sandbags(21.5, -37, false, 3.8);
+    this.crate(36, -44);
+    this.crate(37.25, -43.9);
+    this.crate(36.6, -44, 1.0, 1.15);
+    this.crate(31, -38);
+    this.lootSpots.push(new THREE.Vector3(34, this.getHeight(34, -40), -40), new THREE.Vector3(39, this.getHeight(39, -30), -30));
+
+    // The School
+    this.house(39, 34, 14, 9, "S", 0xd8a989, 0x55606e, "brick");
+    const sb = this.getHeight(39, 34);
+    this.block("plaster", 40, sb + 1.6, 36.2, 0.25, 3.2, 4.4, 0xd8d0c0);
+    this.lootSpots.push(new THREE.Vector3(43.5, sb, 33));
+    this.house(25, 25, 5.5, 5.5, "E", 0xd6d2c4, 0x3f6a7a);
+    this.sandbags(35, 23, true, 4.2);
+    this.crate(46, 23);
+    this.crate(31, 42);
+    this.crate(32.2, 42.1, 0.9);
+
+    // Old Farm
+    this.house(-39, 45, 9, 7, "E", 0xb9553d, 0x494540, "wood");
+    this.house(-23, 47, 6, 6, "S", 0xe2dac8, 0x74482f);
+    this.hayBale(-30, 34);
+    this.hayBale(-28.6, 34.2);
+    this.hayBale(-29.3, 34.1, false, 1.15);
+    this.hayBale(-22, 36, true);
+    this.hayBale(-36, 33, true);
+    this.fence(-47, 31, -37, 31);
+    this.fence(-26, 29, -17, 29);
+    this.fence(-17, 29, -17, 41);
+
+    // Crossroads
+    this.watchtower(9, -6);
+    this.sandbags(-3, 8, true, 3.6);
+    this.sandbags(9, 6, false, 3.2);
+    this.container(-13, -2, true, 0x2f6a8a);
+    this.crate(5, 11);
+    this.crate(6.3, 11.2);
+    this.lootSpots.push(new THREE.Vector3(1, this.getHeight(1, 6), 6));
+
+    // scattered cover in the wild
+    this.container(-12, 24, false, 0x9a5b2a);
+    this.container(15, -18, true, 0x3c6b45);
+    this.container(-17, -44, false, 0x7a2f2a);
+    this.container(58, -4, true, 0x506578);
+    this.container(-60, 16, false, 0x77733f);
+    this.container(9, 52, true, 0x8a3a30);
+    this.container(5, -62, false, 0x46566a);
+    this.sandbags(20, 9, false, 3.6);
+    this.sandbags(-20, 8, true, 3.6);
+    this.sandbags(12, -48, true, 3);
+    this.crate(20, -8);
+    this.crate(-22, -30);
+    this.crate(-6, 40);
+    this.crate(48, 10);
+    this.crate(-50, 22);
+  }
+
+  private flushStructures() {
+    const maps: Record<string, THREE.Texture> = {
+      plaster: Tex.plasterTexture(),
+      brick: Tex.brickTexture(),
+      roof: Tex.roofTexture(),
+      wood: Tex.woodTexture(),
+      metal: Tex.metalTexture(),
+    };
+    maps.concrete = maps.plaster;
+    for (const [name, list] of this.buckets) {
+      const mesh = new THREE.Mesh(merge(list), new THREE.MeshLambertMaterial({ vertexColors: true, map: maps[name] }));
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      this.group.add(mesh);
+    }
+    this.buckets.clear();
+  }
+
+  /* --------------------------------------------------------------- vegetation */
+
+  private buildVegetation() {
+    const rng = mulberry32(90210);
+    const occupied: [number, number][] = [];
+    const clearOfShowcase = (x: number, z: number) => Math.hypot(x - SHOWCASE.x, z - SHOWCASE.z) > 11;
+    const inPoi = (x: number, z: number, pad: number) => this.pois.some((p) => Math.hypot(x - p.x, z - p.z) < p.r + pad);
+
+    const scatter = (count: number, accept: (x: number, z: number) => boolean) => {
+      const out: { x: number; y: number; z: number; s: number; r: number; k: number }[] = [];
+      for (let t = 0; t < count * 40 && out.length < count; t++) {
+        const x = (rng() * 2 - 1) * 104;
+        const z = (rng() * 2 - 1) * 104;
+        if (Math.hypot(x, z) > 104) continue;
+        const y = this.getHeight(x, z);
+        if (y < -0.75 || !accept(x, z)) continue;
+        out.push({ x, y, z, s: rng(), r: rng() * TAU, k: rng() });
+      }
+      return out;
+    };
+
+    const treeSpot = (x: number, z: number) => {
+      if (inPoi(x, z, -2) || roadDistance(x, z) < 4 || !clearOfShowcase(x, z) || this.isBlocked(x, z, 1.6)) return false;
+      // clump trees into woods using low-frequency noise
+      if (fbm(x * 0.04 + 7, z * 0.04 + 3, 2) < 0.47 && rng() > 0.18) return false;
+      if (occupied.some(([px, pz]) => (px - x) ** 2 + (pz - z) ** 2 < 10)) return false;
+      occupied.push([x, z]);
+      return true;
+    };
+
+    const cone = (r: number, h: number, y: number, color: number) => {
+      // open-ended: no flat underside to fill the screen when standing beneath
+      const g = new THREE.ConeGeometry(r, h, 9, 1, true);
+      g.translate(0, y, 0);
+      return paint(g, color);
+    };
+    const trunk = (top: number, bottom: number, h: number) => {
+      const g = new THREE.CylinderGeometry(top, bottom, h, 7);
+      g.translate(0, h / 2, 0);
+      return paint(g, 0x5b4331);
+    };
+    const blob = (r: number, x: number, y: number, z: number, color: number) => {
+      const g = new THREE.IcosahedronGeometry(r, 0);
+      g.translate(x, y, z);
+      return paint(g, color);
+    };
+
+    const pine = merge([
+      trunk(0.16, 0.28, 3.0),
+      cone(1.85, 2.7, 3.45, 0x2e5a2c),
+      cone(1.45, 2.4, 4.85, 0x37662f),
+      cone(0.98, 2.1, 6.2, 0x427433),
+    ]);
+    const oak = merge([
+      trunk(0.2, 0.34, 3.0),
+      blob(1.6, 0, 3.8, 0, 0x4f7a2d),
+      blob(1.1, 1.05, 3.25, 0.35, 0x45702a),
+      blob(1.15, -0.95, 3.4, -0.45, 0x5a8531),
+      blob(1.1, 0.1, 4.95, -0.1, 0x648f35),
+    ]);
+    const leafMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
+    leafMat.shadowSide = THREE.DoubleSide;
+    // dissolve foliage close to the camera so it never blocks the player's view
+    leafMat.onBeforeCompile = (shader) => {
+      shader.vertexShader = `varying float vLocalY;\n${shader.vertexShader.replace(
+        "#include <begin_vertex>",
+        "#include <begin_vertex>\nvLocalY = position.y;",
+      )}`;
+      shader.fragmentShader = `varying float vLocalY;\n${shader.fragmentShader.replace(
+        "#include <clipping_planes_fragment>",
+        `#include <clipping_planes_fragment>
+        float camDist = length(vViewPosition);
+        // canopies clear out around the player, trunks only between camera and player
+        float nearFade = vLocalY > 1.9 ? smoothstep(3.2, 5.2, camDist) : smoothstep(1.8, 2.9, camDist);
+        if (nearFade <= fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))))) discard;`,
+      )}`;
+    };
+    const dummy = new THREE.Object3D();
+    const tint = new THREE.Color();
+
+    const instance = (
+      geo: THREE.BufferGeometry,
+      mat: THREE.Material,
+      list: ReturnType<typeof scatter>,
+      setup: (p: ReturnType<typeof scatter>[number]) => void,
+      shadows = true,
+    ) => {
+      const mesh = new THREE.InstancedMesh(geo, mat, list.length);
+      list.forEach((p, i) => {
+        dummy.position.set(p.x, p.y, p.z);
+        dummy.rotation.set(0, p.r, 0);
+        dummy.scale.setScalar(1);
+        setup(p);
+        dummy.updateMatrix();
+        mesh.setMatrixAt(i, dummy.matrix);
+        tint.setScalar(0.82 + p.k * 0.36);
+        mesh.setColorAt(i, tint);
+      });
+      mesh.castShadow = shadows;
+      mesh.receiveShadow = true;
+      this.group.add(mesh);
+    };
+
+    const addTrees = (geo: THREE.BufferGeometry, list: ReturnType<typeof scatter>) => {
+      instance(geo, leafMat, list, (p) => {
+        const s = 0.8 + p.s * 0.55;
+        dummy.scale.setScalar(s);
+        dummy.position.y -= 0.15;
+        this.colliders.push({ t: "cyl", x: p.x, z: p.z, r: 0.3 * s, minY: p.y - 1, maxY: p.y + 6.5 * s });
+        this.treeDots.push([p.x, p.z]);
+      });
+    };
+    addTrees(pine, scatter(230, treeSpot));
+    addTrees(oak, scatter(80, treeSpot));
+
+    // rocks
+    const rockGeo = new THREE.IcosahedronGeometry(1, 1);
+    const rp = rockGeo.attributes.position;
+    for (let i = 0; i < rp.count; i++) {
+      const f = 0.74 + hash2(Math.round(rp.getX(i) * 97), Math.round(rp.getY(i) * 89) + Math.round(rp.getZ(i) * 71) * 131) * 0.5;
+      rp.setXYZ(i, rp.getX(i) * f, rp.getY(i) * f, rp.getZ(i) * f);
+    }
+    rockGeo.computeVertexNormals();
+    const rocks = scatter(95, (x, z) => roadDistance(x, z) > 3 && clearOfShowcase(x, z) && !this.isBlocked(x, z, 2));
+    instance(paint(rockGeo, 0x8b877d), new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true }), rocks, (p) => {
+      const s = 0.45 + p.s * p.s * 1.5;
+      dummy.scale.set(s, s * 0.8, s * 1.05);
+      dummy.position.y += s * 0.18;
+      if (s > 0.75) this.colliders.push({ t: "cyl", x: p.x, z: p.z, r: s * 0.86, minY: p.y - 1, maxY: p.y + s * 0.88 });
+    });
+
+    // bushes (concealment only)
+    const bush = merge([
+      blob(0.6, 0, 0.35, 0, 0x466b27),
+      blob(0.45, 0.5, 0.25, 0.15, 0x54792c),
+      blob(0.48, -0.45, 0.28, -0.1, 0x3d5f24),
+      blob(0.35, 0.05, 0.7, 0.1, 0x5f8633),
+    ]);
+    const bushes = scatter(300, (x, z) => roadDistance(x, z) > 2.6 && Math.hypot(x - SHOWCASE.x, z - SHOWCASE.z) > 6 && !this.isBlocked(x, z, 1));
+    instance(bush, leafMat, bushes, (p) => dummy.scale.setScalar(0.65 + p.s * 0.7), false);
+  }
+
+  private fillMask(x0: number, x1: number, z0: number, z1: number) {
+    for (let j = Math.floor(z0 + HALF); j <= Math.floor(z1 + HALF); j++) {
+      for (let i = Math.floor(x0 + HALF); i <= Math.floor(x1 + HALF); i++) {
+        if (i >= 0 && j >= 0 && i < MASK && j < MASK) this.mask[j * MASK + i] = 1;
+      }
+    }
+  }
+
+  private buildMask() {
+    for (const c of this.colliders) {
+      if (c.t === "box") {
+        if (c.minY > this.getHeight((c.minX + c.maxX) / 2, (c.minZ + c.maxZ) / 2) + 1) continue;
+        this.fillMask(c.minX, c.maxX, c.minZ, c.maxZ);
+      } else {
+        this.fillMask(c.x - c.r * 0.5, c.x + c.r * 0.5, c.z - c.r * 0.5, c.z + c.r * 0.5);
+      }
+    }
+    for (const f of this.footprints) {
+      if (f.house) this.fillMask(f.x - f.w / 2, f.x + f.w / 2, f.z - f.d / 2, f.z + f.d / 2);
+    }
+  }
+
+  private buildGrass() {
+    const front = new THREE.PlaneGeometry(1.05, 0.62);
+    front.translate(0, 0.31, 0);
+    // two crossed cards, each with a front and a back face
+    const geo = merge([
+      front.clone(),
+      front.clone().rotateY(Math.PI),
+      front.clone().rotateY(Math.PI / 2),
+      front.clone().rotateY(-Math.PI / 2),
+    ]);
+    front.dispose();
+    const normals = geo.attributes.normal;
+    for (let i = 0; i < normals.count; i++) normals.setXYZ(i, 0, 1, 0);
+    const mat = new THREE.MeshLambertMaterial({ map: Tex.grassTexture(), alphaTest: 0.45 });
+    this.grass = new THREE.InstancedMesh(geo, mat, 4600);
+    this.grass.frustumCulled = false;
+    this.grass.receiveShadow = true;
+    this.grass.count = 0;
+    this.grass.setColorAt(0, new THREE.Color(1, 1, 1));
+    this.group.add(this.grass);
+  }
+
+  private updateGrass(x: number, z: number) {
+    const cx = Math.round(x / 4) * 4;
+    const cz = Math.round(z / 4) * 4;
+    const key = `${cx},${cz}`;
+    if (key === this.grassKey) return;
+    this.grassKey = key;
+    const spacing = 0.76;
+    const R = this.grassRadius;
+    const dummy = new THREE.Object3D();
+    const color = new THREE.Color();
+    const max = this.grass.instanceMatrix.count;
+    let n = 0;
+    for (let gz = Math.floor((cz - R) / spacing); gz <= (cz + R) / spacing && n < max; gz++) {
+      for (let gx = Math.floor((cx - R) / spacing); gx <= (cx + R) / spacing && n < max; gx++) {
+        const h = hash2(gx, gz);
+        if (h < 0.4) continue;
+        const wx = (gx + hash2(gx + 91, gz - 7)) * spacing;
+        const wz = (gz + hash2(gx - 13, gz + 57)) * spacing;
+        const dist = Math.hypot(wx - cx, wz - cz);
+        if (dist > R) continue;
+        const i = Math.floor(wx + HALF);
+        const j = Math.floor(wz + HALF);
+        if (i < 0 || j < 0 || i >= MASK || j >= MASK || this.mask[j * MASK + i]) continue;
+        const y = this.getHeight(wx, wz);
+        if (y < -0.45 || roadDistance(wx, wz) < 2.5) continue;
+        const fade = 1 - smoothstep(R * 0.6, R, dist);
+        dummy.position.set(wx, y - 0.04, wz);
+        dummy.rotation.set(0, h * 17, 0);
+        dummy.scale.setScalar((0.5 + hash2(gx + 5, gz + 5) * 0.75) * (0.3 + 0.7 * fade));
+        dummy.updateMatrix();
+        this.grass.setMatrixAt(n, dummy.matrix);
+        this.grass.setColorAt(n, this.groundColor(wx, wz, y, color).multiplyScalar(1.22));
+        n++;
+      }
+    }
+    this.grass.count = n;
+    this.grass.instanceMatrix.needsUpdate = true;
+    if (this.grass.instanceColor) this.grass.instanceColor.needsUpdate = true;
+  }
+
+  /* ------------------------------------------------------------ sky & lights */
+
+  private buildBackdrop() {
+    const water = new THREE.Mesh(
+      new THREE.PlaneGeometry(1000, 1000),
+      new THREE.MeshLambertMaterial({ color: 0x2c6680, transparent: true, opacity: 0.9 }),
+    );
+    water.rotation.x = -Math.PI / 2;
+    water.position.y = WATER_Y;
+    this.water = water;
+    this.group.add(water);
+
+    const rng = mulberry32(77);
+    const peaks: THREE.BufferGeometry[] = [];
+    for (let i = 0; i < 30; i++) {
+      const a = (i / 30) * TAU + rng() * 0.2;
+      const r = 180 + rng() * 40;
+      const h = 22 + rng() * 38;
+      const g = new THREE.ConeGeometry(28 + rng() * 30, h, 6 + Math.floor(rng() * 3));
+      g.rotateY(rng() * TAU);
+      g.translate(Math.cos(a) * r, h / 2 - 5, Math.sin(a) * r);
+      peaks.push(paint(g, rng() > 0.5 ? 0x5b6d55 : 0x6a7564));
+    }
+    this.group.add(new THREE.Mesh(merge(peaks), new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true })));
+
+    const skyMat = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      fog: false,
+      uniforms: this.skyUniforms,
+      vertexShader: /* glsl */ `
+        varying vec3 vDir;
+        void main() {
+          vDir = position;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }`,
+      fragmentShader: /* glsl */ `
+        uniform vec3 top;
+        uniform vec3 horizon;
+        uniform vec3 sunColor;
+        uniform vec3 sunDir;
+        varying vec3 vDir;
+        void main() {
+          vec3 d = normalize(vDir);
+          vec3 col = mix(horizon, top, pow(clamp(d.y, 0.0, 1.0), 0.6));
+          float s = max(dot(d, sunDir), 0.0);
+          col += sunColor * (pow(s, 900.0) * 3.0 + pow(s, 12.0) * 0.22);
+          gl_FragColor = vec4(col, 1.0);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }`,
+    });
+    this.sky = new THREE.Mesh(new THREE.SphereGeometry(600, 32, 16), skyMat);
+    this.sky.renderOrder = -10;
+    this.sky.frustumCulled = false;
+    this.group.add(this.sky);
+
+    const cloudMap = Tex.cloudTexture();
+    for (let i = 0; i < 22; i++) {
+      const mat = new THREE.SpriteMaterial({ map: cloudMap, transparent: true, opacity: 0.55 + rng() * 0.35, depthWrite: false, fog: false });
+      const s = new THREE.Sprite(mat);
+      const a = rng() * TAU;
+      const r = 120 + rng() * 200;
+      s.position.set(Math.cos(a) * r, 65 + rng() * 60, Math.sin(a) * r);
+      const size = 60 + rng() * 90;
+      s.scale.set(size, size * 0.5, 1);
+      this.clouds.push(s);
+      this.group.add(s);
+    }
+  }
+
+  private buildLights() {
+    this.sun.castShadow = true;
+    this.sun.shadow.mapSize.set(2048, 2048);
+    const cam = this.sun.shadow.camera;
+    cam.left = cam.bottom = -36;
+    cam.right = cam.top = 36;
+    cam.near = 1;
+    cam.far = 170;
+    this.sun.shadow.bias = -0.0004;
+    this.sun.shadow.normalBias = 0.05;
+    this.group.add(this.sun, this.sun.target, this.hemi);
+  }
+
+  setTheme(t: Theme) {
+    this.skyUniforms.top.value.setHex(t.skyTop);
+    this.skyUniforms.horizon.value.setHex(t.skyHorizon);
+    this.skyUniforms.sunColor.value.setHex(t.sunColor);
+    this.sunDir.set(...t.sunDir).normalize();
+    this.skyUniforms.sunDir.value.copy(this.sunDir);
+    this.fog.color.setHex(t.fog);
+    this.fogNear = t.fogNear;
+    this.fogFar = t.fogFar;
+    this.sun.color.setHex(t.sunColor);
+    this.sun.intensity = t.sunIntensity;
+    this.hemi.color.setHex(t.hemiSky);
+    this.hemi.groundColor.setHex(t.hemiGround);
+    this.hemi.intensity = t.hemiIntensity;
+    const cloudTint = new THREE.Color(t.skyHorizon).lerp(new THREE.Color(0xffffff), t.sunIntensity > 2 ? 0.45 : 0.1);
+    this.clouds.forEach((c) => c.material.color.copy(cloudTint));
+  }
+
+  setQuality(q: "high" | "low") {
+    this.grassRadius = q === "high" ? 29 : 17;
+    this.grassKey = "";
+    const size = q === "high" ? 2048 : 1024;
+    if (this.sun.shadow.mapSize.x !== size) {
+      this.sun.shadow.mapSize.set(size, size);
+      this.sun.shadow.map?.dispose();
+      this.sun.shadow.map = null;
+    }
+  }
+
+  update(dt: number, focus: THREE.Vector3, camera: THREE.Vector3) {
+    this.time += dt;
+    const sx = Math.round(focus.x);
+    const sz = Math.round(focus.z);
+    this.sun.target.position.set(sx, 0, sz);
+    this.sun.position.set(sx + this.sunDir.x * 70, this.sunDir.y * 70, sz + this.sunDir.z * 70);
+    this.sky.position.copy(camera);
+    // thinner haze from the air so the island is visible from the plane
+    const lift = Math.max(0, camera.y - 12);
+    this.fog.near = this.fogNear + lift;
+    this.fog.far = this.fogFar + lift * 2.4;
+    for (const c of this.clouds) {
+      c.position.x += dt * 1.1;
+      if (c.position.x > 320) c.position.x = -320;
+    }
+    this.water.position.y = WATER_Y + Math.sin(this.time * 0.9) * 0.05;
+    for (const d of this.doors) {
+      d.amount = damp(d.amount, d.open ? 1 : 0, 7, dt);
+      d.group.rotation.y = d.amount * d.angle;
+    }
+    this.updateGrass(focus.x, focus.z);
+  }
+
+  /* --------------------------------------------------------------- queries */
+
+  locationName(x: number, z: number) {
+    const p = this.pois.find((q) => Math.hypot(x - q.x, z - q.z) < q.r);
+    return p ? p.name : "WILDERNESS";
+  }
+
+  /** Pushes a standing cylinder out of every solid it overlaps. */
+  moveCircle(pos: THREE.Vector3, dx: number, dz: number, radius: number, height: number) {
+    pos.x += dx;
+    pos.z += dz;
+    for (const c of this.colliders) {
+      if (pos.y + 0.35 >= c.maxY || pos.y + height <= c.minY) continue;
+      if (c.t === "box") {
+        if (pos.x < c.minX - radius || pos.x > c.maxX + radius || pos.z < c.minZ - radius || pos.z > c.maxZ + radius) continue;
+        const nx = clamp(pos.x, c.minX, c.maxX);
+        const nz = clamp(pos.z, c.minZ, c.maxZ);
+        const ox = pos.x - nx;
+        const oz = pos.z - nz;
+        const d2 = ox * ox + oz * oz;
+        if (d2 > 1e-8) {
+          if (d2 < radius * radius) {
+            const d = Math.sqrt(d2);
+            pos.x = nx + (ox / d) * radius;
+            pos.z = nz + (oz / d) * radius;
+          }
+        } else {
+          const l = pos.x - c.minX + radius;
+          const r = c.maxX - pos.x + radius;
+          const b = pos.z - c.minZ + radius;
+          const f = c.maxZ - pos.z + radius;
+          const m = Math.min(l, r, b, f);
+          if (m === l) pos.x -= l;
+          else if (m === r) pos.x += r;
+          else if (m === b) pos.z -= b;
+          else pos.z += f;
+        }
+      } else {
+        const ox = pos.x - c.x;
+        const oz = pos.z - c.z;
+        const min = radius + c.r;
+        const d2 = ox * ox + oz * oz;
+        if (d2 < min * min && d2 > 1e-8) {
+          const d = Math.sqrt(d2);
+          pos.x = c.x + (ox / d) * min;
+          pos.z = c.z + (oz / d) * min;
+        }
+      }
+    }
+    const d = Math.hypot(pos.x, pos.z);
+    if (d > PLAY_RADIUS) {
+      pos.x *= PLAY_RADIUS / d;
+      pos.z *= PLAY_RADIUS / d;
+    }
+  }
+
+  toggleDoor(i: number) {
+    const d = this.doors[i];
+    if (d) this.setDoor(i, !d.open);
+  }
+
+  setDoor(i: number, open: boolean) {
+    const d = this.doors[i];
+    if (!d || d.open === open) return;
+    d.open = open;
+    // an open door stops blocking movement and bullets
+    d.collider.maxY = open ? d.collider.minY - 1 : d.collider.minY + 2.6;
+  }
+
+  /** Door panel the eye is looking at within maxDist, or -1. */
+  aimDoor(origin: THREE.Vector3, dir: THREE.Vector3, maxDist: number) {
+    let best = -1;
+    let bd = maxDist;
+    for (let i = 0; i < this.doors.length; i++) {
+      const d = this.doors[i];
+      const dx = d.x - origin.x;
+      const dy = 1.2 - origin.y;
+      const dz = d.z - origin.z;
+      const t = dx * dir.x + dy * dir.y + dz * dir.z;
+      if (t < 0.2 || t > maxDist) continue;
+      const px = origin.x + dir.x * t - d.x;
+      const py = origin.y + dir.y * t - 1.2;
+      const pz = origin.z + dir.z * t - d.z;
+      if (px * px + py * py + pz * pz < 1.69 && t < bd) {
+        bd = t;
+        best = i;
+      }
+    }
+    return best;
+  }
+
+  nearDoor(x: number, z: number, r: number) {
+    let best = -1;
+    let bd = r * r;
+    this.doors.forEach((d, i) => {
+      const dd = (d.x - x) ** 2 + (d.z - z) ** 2;
+      if (dd < bd) {
+        bd = dd;
+        best = i;
+      }
+    });
+    return best;
+  }
+
+  /** Highest standable surface under (x, z) near height y: terrain, or a crate / container top. */
+  supportHeight(x: number, z: number, y: number) {
+    let best = this.getHeight(x, z);
+    for (const c of this.colliders) {
+      if (c.t !== "box" || c.maxY > y + 0.6 || c.maxY < y - 1.2) continue;
+      if (x > c.minX - 0.3 && x < c.maxX + 0.3 && z > c.minZ - 0.3 && z < c.maxZ + 0.3 && c.maxY > best) best = c.maxY;
+    }
+    return best;
+  }
+
+  /** Is there room to stand at (x, z) with the feet at height y? */
+  hasHeadroom(x: number, z: number, y: number) {
+    for (const c of this.colliders) {
+      if (c.maxY <= y || c.minY >= y + 1.8) continue;
+      if (c.t === "box") {
+        if (x > c.minX - 0.35 && x < c.maxX + 0.35 && z > c.minZ - 0.35 && z < c.maxZ + 0.35) return false;
+      } else if ((x - c.x) ** 2 + (z - c.z) ** 2 < (c.r + 0.35) ** 2) return false;
+    }
+    return true;
+  }
+
+  private rayBoxSpan(o: THREE.Vector3, d: THREE.Vector3, c: Extract<Collider, { t: "box" }>): [number, number] | null {
+    let t0 = -Infinity;
+    let t1 = Infinity;
+    const axes = [
+      [d.x, o.x, c.minX, c.maxX],
+      [d.y, o.y, c.minY, c.maxY],
+      [d.z, o.z, c.minZ, c.maxZ],
+    ] as const;
+    for (const [dd, oo, lo, hi] of axes) {
+      if (Math.abs(dd) < 1e-9) {
+        if (oo < lo || oo > hi) return null;
+        continue;
+      }
+      let a = (lo - oo) / dd;
+      let b = (hi - oo) / dd;
+      if (a > b) [a, b] = [b, a];
+      t0 = Math.max(t0, a);
+      t1 = Math.min(t1, b);
+      if (t0 > t1) return null;
+    }
+    return [Math.max(t0, 0), t1];
+  }
+
+  private rayCylSpan(o: THREE.Vector3, d: THREE.Vector3, c: Extract<Collider, { t: "cyl" }>): [number, number] | null {
+    const ox = o.x - c.x;
+    const oz = o.z - c.z;
+    const a = d.x * d.x + d.z * d.z;
+    if (a < 1e-9) return null;
+    const b = 2 * (ox * d.x + oz * d.z);
+    const cc = ox * ox + oz * oz - c.r * c.r;
+    const disc = b * b - 4 * a * cc;
+    if (disc < 0) return null;
+    const sq = Math.sqrt(disc);
+    const t1 = (-b + sq) / (2 * a);
+    if (t1 < 0) return null;
+    const t0 = Math.max(0, (-b - sq) / (2 * a));
+    const y = o.y + d.y * t0;
+    if (y < c.minY || y > c.maxY) return null;
+    return [t0, t1];
+  }
+
+  /**
+   * First hit along a ray, with how thick it is (Infinity for terrain) and the
+   * height of its top — enough for wallbangs and mantling.
+   */
+  raycastHit(origin: THREE.Vector3, dir: THREE.Vector3, max: number, thinnest = 0, forBullet = false) {
+    let best: { t: number; thickness: number; top: number } | null = null;
+    for (const c of this.colliders) {
+      if (forBullet && c.bullet === false) continue;
+      if (c.t === "cyl" && c.r < thinnest) continue;
+      const span = c.t === "box" ? this.rayBoxSpan(origin, dir, c) : this.rayCylSpan(origin, dir, c);
+      if (!span) continue;
+      const [t0, t1] = span;
+      if (t1 < 0 || t0 > max) continue;
+      if (!best || t0 < best.t) best = { t: t0, thickness: Math.max(0, t1 - t0), top: c.maxY };
+    }
+    const limit = best ? Math.min(max, best.t) : max;
+    const step = 0.9;
+    for (let t = step; t < limit + step; t += step) {
+      const tt = Math.min(t, limit);
+      if (origin.y + dir.y * tt < this.getHeight(origin.x + dir.x * tt, origin.z + dir.z * tt)) {
+        let lo = Math.max(0, t - step);
+        let hi = tt;
+        for (let k = 0; k < 6; k++) {
+          const mid = (lo + hi) / 2;
+          if (origin.y + dir.y * mid < this.getHeight(origin.x + dir.x * mid, origin.z + dir.z * mid)) hi = mid;
+          else lo = mid;
+        }
+        const terrain = { t: lo, thickness: Infinity, top: this.getHeight(origin.x + dir.x * lo, origin.z + dir.z * lo) };
+        return !best || terrain.t < best.t ? terrain : best;
+      }
+      if (tt >= limit) break;
+    }
+    return best;
+  }
+
+  /** Distance to the first solid or terrain hit along a normalised ray, or `max`. */
+  raycast(origin: THREE.Vector3, dir: THREE.Vector3, max: number, thinnest = 0, forBullet = false) {
+    const hit = this.raycastHit(origin, dir, max, thinnest, forBullet);
+    return hit ? hit.t : max;
+  }
+
+  private readonly losDir = new THREE.Vector3();
+  lineOfSight(a: THREE.Vector3, b: THREE.Vector3) {
+    this.losDir.copy(b).sub(a);
+    const len = this.losDir.length();
+    if (len < 0.01) return true;
+    this.losDir.divideScalar(len);
+    // fence rails don't block sight either
+    const clear = this.raycast(a, this.losDir, len, 0, true) >= len - 0.05;
+    if (!clear) return false;
+    for (const s of this.smokes) {
+      const t = clamp((s.x - a.x) * this.losDir.x + (s.y - a.y) * this.losDir.y + (s.z - a.z) * this.losDir.z, 0, len);
+      const dx = a.x + this.losDir.x * t - s.x;
+      const dy = a.y + this.losDir.y * t - s.y;
+      const dz = a.z + this.losDir.z * t - s.z;
+      if (dx * dx + dy * dy + dz * dz < s.r * s.r) return false;
+    }
+    return this.raycast(a, this.losDir, len, 0, true) >= len - 0.05;
+  }
+
+  isBlocked(x: number, z: number, r: number, outdoorsOnly = false) {
+    const h = this.getHeight(x, z);
+    if (outdoorsOnly && this.footprints.some((f) => f.house && Math.abs(x - f.x) < f.w / 2 + r && Math.abs(z - f.z) < f.d / 2 + r)) return true;
+    for (const c of this.colliders) {
+      if (c.minY > h + 1.6) continue;
+      if (c.t === "box") {
+        if (x > c.minX - r && x < c.maxX + r && z > c.minZ - r && z < c.maxZ + r) return true;
+      } else if ((x - c.x) ** 2 + (z - c.z) ** 2 < (c.r + r) ** 2) return true;
+    }
+    return false;
+  }
+
+  randomOpenPoint(cx: number, cz: number, rMin: number, rMax: number, rng: () => number = Math.random) {
+    for (let i = 0; i < 50; i++) {
+      const a = rng() * TAU;
+      const d = lerp(rMin, rMax, Math.sqrt(rng()));
+      const x = cx + Math.cos(a) * d;
+      const z = cz + Math.sin(a) * d;
+      if (Math.hypot(x, z) > PLAY_RADIUS - 3) continue;
+      const y = this.getHeight(x, z);
+      if (y < -0.5 || this.isBlocked(x, z, 0.9, true)) continue;
+      return new THREE.Vector3(x, y, z);
+    }
+    return null;
+  }
+
+  /* ----------------------------------------------------------------- map */
+
+  /** North-up overview used by the minimap: 2 px per metre, +Z at the top, +X at the left. */
+  private buildMap() {
+    const S = HALF * 4;
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = S;
+    const g = canvas.getContext("2d")!;
+    const img = g.createImageData(S, S);
+    const c = new THREE.Color();
+    for (let v = 0; v < S; v += 2) {
+      for (let u = 0; u < S; u += 2) {
+        const x = HALF - (u + 1) / 2;
+        const z = HALF - (v + 1) / 2;
+        const h = this.getHeight(x, z);
+        if (h < WATER_Y) c.setHex(0x2b5f7a);
+        else this.groundColor(x, z, h, c).multiplyScalar(clamp(1 + (h - this.getHeight(x + 1.5, z + 1.5)) * 0.3, 0.7, 1.35));
+        const hex = c.getHex();
+        for (const [du, dv] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
+          const k = ((v + dv) * S + u + du) * 4;
+          img.data[k] = (hex >> 16) & 255;
+          img.data[k + 1] = (hex >> 8) & 255;
+          img.data[k + 2] = hex & 255;
+          img.data[k + 3] = 255;
+        }
+      }
+    }
+    g.putImageData(img, 0, 0);
+    g.fillStyle = "rgba(30,62,28,0.75)";
+    for (const [x, z] of this.treeDots) {
+      g.beginPath();
+      g.arc((HALF - x) * 2, (HALF - z) * 2, 2.6, 0, TAU);
+      g.fill();
+    }
+    g.strokeStyle = "rgba(20,20,20,0.8)";
+    g.lineWidth = 1;
+    for (const f of this.footprints) {
+      g.fillStyle = f.house ? "#ddd3bf" : `#${new THREE.Color(f.color).getHexString()}`;
+      const u = (HALF - (f.x + f.w / 2)) * 2;
+      const v = (HALF - (f.z + f.d / 2)) * 2;
+      g.fillRect(u, v, f.w * 2, f.d * 2);
+      g.strokeRect(u, v, f.w * 2, f.d * 2);
+    }
+    g.strokeStyle = "rgba(255,255,255,0.13)";
+    for (let k = 0; k <= S; k += 80) {
+      g.beginPath();
+      g.moveTo(k, 0);
+      g.lineTo(k, S);
+      g.moveTo(0, k);
+      g.lineTo(S, k);
+      g.stroke();
+    }
+    return canvas;
+  }
+}

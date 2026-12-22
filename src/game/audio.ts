@@ -1,0 +1,219 @@
+import type { WeaponId } from "./config";
+
+interface Burst {
+  dur: number;
+  gain: number;
+  freq: number;
+  sweep?: number;
+  type?: BiquadFilterType;
+  q?: number;
+  pan?: number;
+  delay?: number;
+}
+
+interface Tone {
+  freq: number;
+  to?: number;
+  dur: number;
+  gain: number;
+  type?: OscillatorType;
+  delay?: number;
+  pan?: number;
+}
+
+/** Every sound is synthesised with WebAudio — no audio files needed. */
+export class AudioEngine {
+  private ctx: AudioContext | null = null;
+  private master: GainNode | null = null;
+  private noise: AudioBuffer | null = null;
+  private enabled = true;
+
+  /** Must be called from a user gesture. */
+  unlock() {
+    if (!this.ctx) {
+      const AC = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AC) return;
+      try {
+        this.ctx = new AC();
+      } catch {
+        return;
+      }
+      this.master = this.ctx.createGain();
+      this.master.gain.value = this.enabled ? 0.6 : 0;
+      const comp = this.ctx.createDynamicsCompressor();
+      this.master.connect(comp);
+      comp.connect(this.ctx.destination);
+      const len = this.ctx.sampleRate * 2;
+      this.noise = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+      const data = this.noise.getChannelData(0);
+      for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+    }
+    if (this.ctx.state === "suspended") void this.ctx.resume();
+  }
+
+  setEnabled(v: boolean) {
+    this.enabled = v;
+    if (this.master) this.master.gain.value = v ? 0.6 : 0;
+  }
+
+  dispose() {
+    void this.ctx?.close();
+    this.ctx = null;
+  }
+
+  private route(node: AudioNode, pan = 0) {
+    if (!this.ctx || !this.master) return;
+    if (pan && this.ctx.createStereoPanner) {
+      const p = this.ctx.createStereoPanner();
+      p.pan.value = Math.max(-1, Math.min(1, pan));
+      node.connect(p);
+      p.connect(this.master);
+    } else node.connect(this.master);
+  }
+
+  private burst(o: Burst) {
+    if (!this.ctx || !this.noise || !this.enabled) return;
+    const t = this.ctx.currentTime + (o.delay ?? 0);
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noise;
+    const f = this.ctx.createBiquadFilter();
+    f.type = o.type ?? "lowpass";
+    f.frequency.setValueAtTime(o.freq, t);
+    if (o.sweep) f.frequency.exponentialRampToValueAtTime(o.sweep, t + o.dur);
+    f.Q.value = o.q ?? 0.8;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(Math.max(0.0002, o.gain), t + 0.004);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + o.dur);
+    src.connect(f);
+    f.connect(g);
+    this.route(g, o.pan);
+    src.start(t, Math.random());
+    src.stop(t + o.dur + 0.05);
+  }
+
+  private tone(o: Tone) {
+    if (!this.ctx || !this.enabled) return;
+    const t = this.ctx.currentTime + (o.delay ?? 0);
+    const osc = this.ctx.createOscillator();
+    osc.type = o.type ?? "sine";
+    osc.frequency.setValueAtTime(o.freq, t);
+    if (o.to) osc.frequency.exponentialRampToValueAtTime(o.to, t + o.dur);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(Math.max(0.0002, o.gain), t + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + o.dur);
+    osc.connect(g);
+    this.route(g, o.pan);
+    osc.start(t);
+    osc.stop(t + o.dur + 0.05);
+  }
+
+  shot(kind: WeaponId, vol = 1, pan = 0) {
+    if (vol < 0.02) return;
+    if (kind === "smg") {
+      this.burst({ dur: 0.09, gain: 0.45 * vol, freq: 2400, sweep: 600, pan });
+      this.tone({ freq: 210, to: 80, dur: 0.07, gain: 0.28 * vol, type: "triangle", pan });
+    } else if (kind === "rifle") {
+      this.burst({ dur: 0.13, gain: 0.55 * vol, freq: 3200, sweep: 500, pan });
+      this.tone({ freq: 170, to: 52, dur: 0.1, gain: 0.42 * vol, type: "triangle", pan });
+      this.burst({ dur: 0.42, gain: 0.07 * vol, freq: 900, delay: 0.04, pan });
+    } else if (kind === "shotgun") {
+      this.burst({ dur: 0.28, gain: 0.75 * vol, freq: 2200, sweep: 220, pan });
+      this.tone({ freq: 120, to: 36, dur: 0.22, gain: 0.6 * vol, type: "triangle", pan });
+      this.burst({ dur: 0.6, gain: 0.1 * vol, freq: 600, delay: 0.06, pan });
+    } else {
+      this.burst({ dur: 0.1, gain: 0.8 * vol, freq: 1800, type: "highpass", pan });
+      this.burst({ dur: 0.35, gain: 0.6 * vol, freq: 2400, sweep: 260, pan });
+      this.tone({ freq: 140, to: 34, dur: 0.3, gain: 0.55 * vol, type: "triangle", pan });
+      this.burst({ dur: 1.1, gain: 0.12 * vol, freq: 700, sweep: 200, delay: 0.1, pan });
+    }
+  }
+
+  hit() {
+    this.tone({ freq: 1900, to: 1300, dur: 0.05, gain: 0.14, type: "square" });
+  }
+
+  headshot() {
+    this.tone({ freq: 2500, dur: 0.22, gain: 0.18 });
+    this.tone({ freq: 3740, dur: 0.16, gain: 0.1 });
+    this.burst({ dur: 0.05, gain: 0.25, freq: 4000, type: "highpass" });
+  }
+
+  kill() {
+    this.tone({ freq: 660, dur: 0.09, gain: 0.2, type: "triangle", delay: 0.05 });
+    this.tone({ freq: 990, dur: 0.14, gain: 0.2, type: "triangle", delay: 0.13 });
+  }
+
+  hurt() {
+    this.tone({ freq: 140, to: 55, dur: 0.18, gain: 0.5 });
+    this.burst({ dur: 0.12, gain: 0.3, freq: 600 });
+  }
+
+  whiz(pan: number) {
+    this.burst({ dur: 0.16, gain: 0.16, freq: 3800, sweep: 900, type: "bandpass", q: 5, pan });
+  }
+
+  step(vol = 1, pan = 0) {
+    this.burst({ dur: 0.08, gain: 0.09 * vol, freq: 650, pan });
+  }
+
+  boom(vol = 1, pan = 0) {
+    this.burst({ dur: 0.7, gain: 0.9 * vol, freq: 1400, sweep: 90, pan });
+    this.tone({ freq: 90, to: 28, dur: 0.6, gain: 0.7 * vol, type: "triangle", pan });
+    this.burst({ dur: 1.4, gain: 0.14 * vol, freq: 500, delay: 0.1, pan });
+  }
+
+  land() {
+    this.burst({ dur: 0.2, gain: 0.35, freq: 420 });
+  }
+
+  reload() {
+    this.burst({ dur: 0.05, gain: 0.28, freq: 2600, type: "highpass" });
+    this.burst({ dur: 0.07, gain: 0.24, freq: 1400, type: "bandpass", delay: 0.28 });
+  }
+
+  reloadDone() {
+    this.burst({ dur: 0.04, gain: 0.3, freq: 3200, type: "highpass" });
+    this.tone({ freq: 420, to: 180, dur: 0.06, gain: 0.16, type: "square", delay: 0.05 });
+  }
+
+  empty() {
+    this.burst({ dur: 0.03, gain: 0.25, freq: 3500, type: "highpass" });
+  }
+
+  swap() {
+    this.burst({ dur: 0.09, gain: 0.18, freq: 1800, type: "bandpass" });
+  }
+
+  pickup() {
+    this.tone({ freq: 520, to: 1040, dur: 0.14, gain: 0.18, type: "triangle" });
+  }
+
+  heal() {
+    this.tone({ freq: 440, dur: 0.18, gain: 0.14 });
+    this.tone({ freq: 660, dur: 0.25, gain: 0.14, delay: 0.1 });
+  }
+
+  warning() {
+    this.tone({ freq: 520, dur: 0.18, gain: 0.16, type: "square" });
+    this.tone({ freq: 520, dur: 0.18, gain: 0.16, type: "square", delay: 0.28 });
+  }
+
+  victory() {
+    [523, 659, 784, 1047, 784, 1047].forEach((f, i) =>
+      this.tone({ freq: f, dur: i === 5 ? 0.8 : 0.22, gain: 0.2, type: "triangle", delay: i * 0.15 }),
+    );
+  }
+
+  defeat() {
+    [392, 330, 262, 196].forEach((f, i) => this.tone({ freq: f, dur: 0.4, gain: 0.18, type: "triangle", delay: i * 0.25 }));
+  }
+
+  plane() {
+    for (const freq of [58, 61.5, 118]) {
+      this.tone({ freq, to: freq * 0.82, dur: 6, gain: freq > 100 ? 0.035 : 0.09, type: "sawtooth" });
+    }
+    this.burst({ dur: 6, gain: 0.06, freq: 320 });
+  }
+}

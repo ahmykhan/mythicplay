@@ -1,0 +1,332 @@
+import * as THREE from "three";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import type { EnemyKind, WeaponId } from "./config";
+
+export type V3 = [number, number, number];
+type Geo = THREE.BufferGeometry;
+
+/** Converts to non-indexed geometry with a flat vertex colour so parts can be merged. */
+export function paint(geo: Geo, color: number): Geo {
+  const g = geo.index ? geo.toNonIndexed() : geo;
+  if (g !== geo) geo.dispose();
+  const c = new THREE.Color(color);
+  const n = g.attributes.position.count;
+  const arr = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    arr[i * 3] = c.r;
+    arr[i * 3 + 1] = c.g;
+    arr[i * 3 + 2] = c.b;
+  }
+  g.setAttribute("color", new THREE.BufferAttribute(arr, 3));
+  return g;
+}
+
+export function merge(parts: Geo[]): Geo {
+  const merged = mergeGeometries(parts, false)!;
+  parts.forEach((p) => p.dispose());
+  return merged;
+}
+
+function place(g: Geo, pos: V3, rot?: V3) {
+  if (rot) g.applyQuaternion(new THREE.Quaternion().setFromEuler(new THREE.Euler(...rot)));
+  g.translate(...pos);
+  return g;
+}
+
+export const box = (w: number, h: number, d: number, color: number, pos: V3, rot?: V3) =>
+  paint(place(new THREE.BoxGeometry(w, h, d), pos, rot), color);
+
+export const cyl = (rt: number, rb: number, h: number, color: number, pos: V3, rot?: V3, seg = 8) =>
+  paint(place(new THREE.CylinderGeometry(rt, rb, h, seg), pos, rot), color);
+
+export const ball = (r: number, color: number, pos: V3) =>
+  paint(place(new THREE.SphereGeometry(r, 12, 9), pos), color);
+
+const dome = (r: number, color: number, pos: V3, theta = Math.PI * 0.55) =>
+  paint(place(new THREE.SphereGeometry(r, 14, 8, 0, Math.PI * 2, 0, theta), pos), color);
+
+export type SoldierKind = "player" | EnemyKind;
+
+interface Palette {
+  jacket: number; pants: number; vest: number; pack: number; helmet: number;
+  skin: number; boots: number; glove: number; accent: number;
+}
+
+export const PALETTES: Record<SoldierKind, Palette> = {
+  player: { jacket: 0x7d8f55, pants: 0x5d6a48, vest: 0x464d3a, pack: 0xa08252, helmet: 0x747c68, skin: 0xc8956f, boots: 0x2a211a, glove: 0x222222, accent: 0xf2a900 },
+  grunt: { jacket: 0xbd8f5c, pants: 0x55699a, vest: 0x3a3128, pack: 0x54473a, helmet: 0x6a5640, skin: 0xb98560, boots: 0x241c16, glove: 0x30261e, accent: 0xb33a2b },
+  rusher: { jacket: 0xb8382a, pants: 0x2a2a2e, vest: 0x1d1d1d, pack: 0x333333, helmet: 0x1c1c1c, skin: 0xc99a7a, boots: 0x101010, glove: 0x151515, accent: 0xff5030 },
+  sniper: { jacket: 0x8d9a52, pants: 0x6e7846, vest: 0x4b5532, pack: 0x657340, helmet: 0x626f3e, skin: 0xa8795a, boots: 0x2b2a1e, glove: 0x3a4028, accent: 0x8fae4e },
+  heavy: { jacket: 0x646b77, pants: 0x464c55, vest: 0x1f2226, pack: 0x383c42, helmet: 0x59606a, skin: 0xb98560, boots: 0x151515, glove: 0x111111, accent: 0xd08a1c },
+};
+
+export function headgear(kind: SoldierKind, p: Palette): Geo[] {
+  switch (kind) {
+    case "player":
+      // The iconic "level 3" helmet with a face visor
+      return [
+        dome(0.19, p.helmet, [0, 0.82, -0.005], Math.PI * 0.56),
+        box(0.06, 0.17, 0.2, p.helmet, [0.165, 0.79, 0]),
+        box(0.06, 0.17, 0.2, p.helmet, [-0.165, 0.79, 0]),
+        box(0.34, 0.16, 0.06, p.helmet, [0, 0.79, -0.15]),
+        box(0.28, 0.1, 0.05, 0x141a20, [0, 0.8, 0.165]),
+        box(0.3, 0.025, 0.07, 0x23261f, [0, 0.862, 0.165]),
+      ];
+    case "grunt":
+      return [
+        dome(0.175, p.helmet, [0, 0.83, 0], Math.PI * 0.5),
+        box(0.2, 0.03, 0.09, p.helmet, [0, 0.855, 0.17]),
+        box(0.19, 0.09, 0.03, p.accent, [0, 0.74, 0.13]),
+      ];
+    case "rusher":
+      return [
+        dome(0.165, p.helmet, [0, 0.82, -0.01], Math.PI * 0.55),
+        box(0.24, 0.1, 0.06, p.accent, [0, 0.745, 0.11]),
+        box(0.31, 0.04, 0.31, p.accent, [0, 0.87, -0.01]),
+      ];
+    case "sniper":
+      return [
+        cyl(0.27, 0.27, 0.03, p.helmet, [0, 0.89, 0], undefined, 12),
+        cyl(0.13, 0.16, 0.12, p.helmet, [0, 0.95, 0], undefined, 10),
+        box(0.14, 0.2, 0.08, p.accent, [0.24, 0.66, -0.08], [0.3, 0, 0.5]),
+        box(0.14, 0.2, 0.08, p.accent, [-0.26, 0.64, -0.06], [0.2, 0, -0.6]),
+        box(0.2, 0.14, 0.1, p.jacket, [0.05, 0.62, -0.2], [0.5, 0.2, 0.2]),
+        box(0.12, 0.22, 0.09, p.pack, [-0.14, 0.2, -0.2], [-0.2, 0, 0.3]),
+      ];
+    case "heavy":
+      return [
+        dome(0.205, p.helmet, [0, 0.82, 0], Math.PI * 0.62),
+        box(0.3, 0.22, 0.07, p.helmet, [0, 0.76, 0.16]),
+        box(0.22, 0.04, 0.02, 0xff9d20, [0, 0.82, 0.2]),
+        box(0.2, 0.12, 0.3, p.helmet, [0.36, 0.6, 0]),
+        box(0.2, 0.12, 0.3, p.helmet, [-0.36, 0.6, 0]),
+      ];
+  }
+}
+
+const GUN_DARK = 0x222426;
+const GUN_METAL = 0x3a3d40;
+const GUN_WOOD = 0x74461f;
+export const MUZZLE_Z: Record<WeaponId, number> = { rifle: 0.67, smg: 0.47, shotgun: 0.6, sniper: 0.94 };
+
+const gunCache = new Map<WeaponId, Geo>();
+export function gunGeometry(id: WeaponId): Geo {
+  let g = gunCache.get(id);
+  if (g) return g;
+  const x90: V3 = [Math.PI / 2, 0, 0];
+  if (id === "rifle") {
+    g = merge([
+      box(0.075, 0.11, 0.42, GUN_DARK, [0, 0, 0]),
+      box(0.085, 0.085, 0.25, 0x6e6248, [0, 0.005, 0.32]),
+      cyl(0.019, 0.019, 0.2, GUN_METAL, [0, 0.015, 0.52], x90),
+      cyl(0.03, 0.03, 0.07, GUN_DARK, [0, 0.015, 0.635], x90),
+      box(0.055, 0.2, 0.09, GUN_METAL, [0, -0.135, 0.085], [-0.28, 0, 0]),
+      box(0.05, 0.13, 0.06, GUN_DARK, [0, -0.105, -0.11], [0.3, 0, 0]),
+      box(0.06, 0.085, 0.2, 0x6e6248, [0, -0.01, -0.3]),
+      box(0.066, 0.15, 0.045, GUN_DARK, [0, -0.035, -0.41]),
+      box(0.04, 0.055, 0.1, GUN_METAL, [0, 0.085, 0]),
+      box(0.012, 0.05, 0.02, GUN_METAL, [0, 0.07, 0.42]),
+    ]);
+  } else if (id === "smg") {
+    g = merge([
+      box(0.08, 0.13, 0.34, GUN_DARK, [0, 0, 0]),
+      box(0.07, 0.08, 0.14, 0x4a5058, [0, 0.005, 0.24]),
+      cyl(0.022, 0.022, 0.14, GUN_METAL, [0, 0.015, 0.39], x90),
+      box(0.055, 0.22, 0.07, GUN_METAL, [0, -0.15, 0.08]),
+      box(0.05, 0.13, 0.06, GUN_DARK, [0, -0.11, -0.1], [0.3, 0, 0]),
+      box(0.045, 0.05, 0.2, GUN_METAL, [0, 0.01, -0.26]),
+      box(0.05, 0.13, 0.04, GUN_DARK, [0, -0.02, -0.37]),
+      box(0.035, 0.05, 0.08, GUN_METAL, [0, 0.09, 0]),
+    ]);
+  } else if (id === "shotgun") {
+    g = merge([
+      box(0.09, 0.12, 0.36, GUN_DARK, [0, 0, 0]),
+      cyl(0.034, 0.034, 0.4, GUN_METAL, [0, 0.025, 0.38], x90),
+      box(0.08, 0.07, 0.22, GUN_DARK, [0, -0.03, 0.29]),
+      cyl(0.11, 0.11, 0.09, GUN_METAL, [0, -0.14, 0.07], [0, 0, Math.PI / 2], 12),
+      box(0.05, 0.13, 0.065, GUN_DARK, [0, -0.11, -0.12], [0.3, 0, 0]),
+      box(0.065, 0.11, 0.24, GUN_DARK, [0, -0.02, -0.3]),
+      box(0.035, 0.05, 0.08, GUN_METAL, [0, 0.085, 0.02]),
+    ]);
+  } else {
+    g = merge([
+      box(0.07, 0.085, 0.62, GUN_WOOD, [0, -0.02, 0.08]),
+      box(0.065, 0.13, 0.27, GUN_WOOD, [0, -0.055, -0.32], [-0.12, 0, 0]),
+      box(0.06, 0.06, 0.3, GUN_METAL, [0, 0.04, 0.02]),
+      cyl(0.017, 0.017, 0.58, GUN_METAL, [0, 0.03, 0.66], x90),
+      cyl(0.037, 0.037, 0.28, GUN_DARK, [0, 0.125, 0.02], x90, 10),
+      cyl(0.05, 0.045, 0.07, GUN_DARK, [0, 0.125, 0.18], x90, 10),
+      cyl(0.046, 0.042, 0.06, GUN_DARK, [0, 0.125, -0.13], x90, 10),
+      box(0.025, 0.05, 0.03, GUN_DARK, [0, 0.08, -0.06]),
+      box(0.025, 0.05, 0.03, GUN_DARK, [0, 0.08, 0.1]),
+      cyl(0.012, 0.012, 0.1, GUN_METAL, [-0.07, 0.02, -0.04], [0, 0, Math.PI / 2]),
+      ball(0.025, GUN_METAL, [-0.125, 0.02, -0.04]),
+    ]);
+  }
+  gunCache.set(id, g);
+  return g;
+}
+
+export const characterMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82, metalness: 0.05 });
+export const gunMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.35 });
+
+export function createParachute(color = 0xf2a900, alt = 0x3c4a32) {
+  const group = new THREE.Group();
+  const canopyGeo = new THREE.SphereGeometry(2.6, 24, 6, 0, Math.PI * 2, 0, Math.PI * 0.38).toNonIndexed();
+  const pos = canopyGeo.attributes.position;
+  const a = new THREE.Color(color);
+  const b = new THREE.Color(alt);
+  const colors = new Float32Array(pos.count * 3);
+  for (let i = 0; i < pos.count; i += 3) {
+    const x = (pos.getX(i) + pos.getX(i + 1) + pos.getX(i + 2)) / 3;
+    const z = (pos.getZ(i) + pos.getZ(i + 1) + pos.getZ(i + 2)) / 3;
+    const seg = Math.floor(((Math.atan2(z, x) + Math.PI) / (Math.PI * 2)) * 8);
+    const c = seg % 2 ? a : b;
+    for (let k = 0; k < 3; k++) c.toArray(colors as unknown as number[], (i + k) * 3);
+  }
+  canopyGeo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+  canopyGeo.scale(1, 0.65, 1);
+  const canopy = new THREE.Mesh(canopyGeo, new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }));
+  canopy.position.y = 3.6;
+  canopy.castShadow = true;
+  const pts: THREE.Vector3[] = [];
+  for (let i = 0; i < 8; i++) {
+    const ang = (i / 8) * Math.PI * 2;
+    pts.push(new THREE.Vector3(Math.cos(ang) * 2.4, 4.22, Math.sin(ang) * 2.4), new THREE.Vector3(Math.cos(ang) * 0.14, 1.6, Math.sin(ang) * 0.1));
+  }
+  const lines = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: 0x222222 }));
+  group.add(canopy, lines);
+  return group;
+}
+
+export function createPlane() {
+  const x90: V3 = [Math.PI / 2, 0, 0];
+  const body = 0x5c6358;
+  const geo = merge([
+    cyl(1.8, 1.8, 15, body, [0, 0, 0], x90, 12),
+    cyl(0.5, 1.8, 3, body, [0, 0, 9], x90, 12),
+    cyl(1.8, 0.6, 5, body, [0, 0.2, -10], x90, 12),
+    box(1.6, 0.6, 0.4, 0x1b2733, [0, 0.9, 9]),
+    box(24, 0.35, 3.2, body, [0, 1.6, 0.5]),
+    box(9, 0.25, 1.8, body, [0, 0.8, -11.5]),
+    box(0.3, 4, 2.6, body, [0, 2.6, -11.5], [-0.35, 0, 0]),
+    ...[-8, -4.5, 4.5, 8].flatMap((x) => [
+      cyl(0.6, 0.6, 2.4, 0x3f443c, [x, 1.1, 1.6], x90, 10),
+      box(2.6, 0.12, 0.1, 0x222222, [x, 1.1, 2.9]),
+    ]),
+  ]);
+  return new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ vertexColors: true }));
+}
+
+export function createAirdropCrate() {
+  const geo = merge([
+    box(1.7, 1.15, 1.7, 0xb3261c, [0, 0.575, 0]),
+    box(1.84, 0.34, 1.84, 0x2158ad, [0, 1.28, 0]),
+    box(0.14, 1.2, 1.76, 0x2a2420, [0.55, 0.6, 0]),
+    box(0.14, 1.2, 1.76, 0x2a2420, [-0.55, 0.6, 0]),
+    box(1.76, 0.14, 1.76, 0x2a2420, [0, 0.07, 0]),
+    box(0.4, 0.3, 0.02, 0xf2a900, [0, 0.65, 0.86]),
+  ]);
+  const mesh = new THREE.Mesh(geo, characterMaterial);
+  mesh.castShadow = true;
+  return mesh;
+}
+
+export type LootType = "ammo" | "medkit" | "armor" | "helmet" | "frag" | "smoke" | "plate";
+export const LOOT_COLORS: Record<LootType, number> = { ammo: 0xf2b41e, medkit: 0xff4a4a, armor: 0x48a8ff, helmet: 0x8fe06a, frag: 0xff8a1f, smoke: 0xd8d8d8, plate: 0x6fb7ff };
+
+const lootCache = new Map<LootType, Geo>();
+const ringGeometry = new THREE.RingGeometry(0.46, 0.6, 28);
+const ringMaterials = new Map<LootType, THREE.MeshBasicMaterial>();
+export function createLoot(type: LootType) {
+  let geo = lootCache.get(type);
+  if (!geo) {
+    if (type === "ammo") {
+      geo = merge([
+        box(0.55, 0.3, 0.34, 0x5e7030, [0, 0.15, 0]),
+        box(0.57, 0.07, 0.36, 0xf2c230, [0, 0.21, 0]),
+        box(0.22, 0.05, 0.08, 0x222222, [0, 0.33, 0]),
+      ]);
+    } else if (type === "medkit") {
+      geo = merge([
+        box(0.52, 0.3, 0.38, 0xeeeeea, [0, 0.15, 0]),
+        box(0.26, 0.02, 0.08, 0xd12b2b, [0, 0.31, 0]),
+        box(0.08, 0.02, 0.26, 0xd12b2b, [0, 0.311, 0]),
+        box(0.54, 0.05, 0.4, 0xc62626, [0, 0.08, 0]),
+      ]);
+    } else if (type === "helmet") {
+      geo = merge([
+        paint(new THREE.SphereGeometry(0.26, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.55).translate(0, 0.22, 0), 0x56604a),
+        box(0.4, 0.09, 0.06, 0x141a20, [0, 0.24, 0.24]),
+      ]);
+    } else if (type === "plate") {
+      geo = merge([
+        box(0.34, 0.4, 0.08, 0x3f5a78, [0, 0.22, 0]),
+        box(0.2, 0.1, 0.09, 0x2a3a4e, [0, 0.3, 0]),
+      ]);
+    } else if (type === "frag" || type === "smoke") {
+      const body = type === "frag" ? 0x3d4a2a : 0x8d949c;
+      geo = merge([
+        ball(0.14, body, [-0.12, 0.16, 0]),
+        ball(0.14, body, [0.15, 0.16, 0.05]),
+        box(0.06, 0.08, 0.06, 0x222222, [-0.12, 0.33, 0]),
+        box(0.06, 0.08, 0.06, 0x222222, [0.15, 0.33, 0.05]),
+      ]);
+    } else {
+      geo = merge([
+        box(0.48, 0.44, 0.2, 0x3f5a78, [0, 0.36, 0]),
+        box(0.12, 0.18, 0.2, 0x3f5a78, [-0.17, 0.66, 0]),
+        box(0.12, 0.18, 0.2, 0x3f5a78, [0.17, 0.66, 0]),
+        box(0.14, 0.14, 0.08, 0x2a3a4e, [-0.1, 0.26, 0.13]),
+        box(0.14, 0.14, 0.08, 0x2a3a4e, [0.1, 0.26, 0.13]),
+      ]);
+    }
+    lootCache.set(type, geo);
+  }
+  const group = new THREE.Group();
+  const item = new THREE.Mesh(geo, characterMaterial);
+  item.castShadow = true;
+  let ringMaterial = ringMaterials.get(type);
+  if (!ringMaterial) {
+    ringMaterial = new THREE.MeshBasicMaterial({ color: LOOT_COLORS[type], transparent: true, opacity: 0.75, depthWrite: false });
+    ringMaterials.set(type, ringMaterial);
+  }
+  const ring = new THREE.Mesh(ringGeometry, ringMaterial);
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.y = 0.06;
+  group.add(item, ring);
+  return group;
+}
+
+export function createBuggy() {
+  const paintJob = 0xb5872c;
+  const x90: V3 = [0, 0, Math.PI / 2];
+  const geo = merge([
+    box(1.7, 0.35, 3.0, paintJob, [0, 0.65, 0]),
+    box(1.5, 0.35, 0.8, paintJob, [0, 0.92, 1.05]),
+    box(1.6, 0.5, 0.5, 0x3b3f36, [0, 1.0, -1.2]),
+    box(0.55, 0.12, 0.55, 0x222222, [0, 0.9, -0.35]),
+    box(0.55, 0.6, 0.12, 0x222222, [0, 1.2, -0.65]),
+    ...[-0.8, 0.8].flatMap((x) => [
+      box(0.09, 1.15, 0.09, 0x2a2a2a, [x, 1.4, -0.85]),
+      box(0.09, 0.9, 0.09, 0x2a2a2a, [x, 1.3, 0.55], [-0.35, 0, 0]),
+      box(0.09, 0.09, 1.35, 0x2a2a2a, [x, 1.95, -0.2]),
+    ]),
+    box(1.7, 0.09, 0.09, 0x2a2a2a, [0, 1.95, -0.85]),
+    box(1.7, 0.09, 0.09, 0x2a2a2a, [0, 1.95, 0.45]),
+    cyl(0.22, 0.22, 0.05, 0x222222, [0, 1.22, 0.45], [1.2, 0, 0], 12),
+    ...[-1, 1].flatMap((sx) =>
+      [-1.05, 1.1].flatMap((z) => [
+        cyl(0.48, 0.48, 0.34, 0x151515, [sx * 0.98, 0.48, z], x90, 14),
+        cyl(0.2, 0.2, 0.36, 0x9a9a9a, [sx * 0.99, 0.48, z], x90, 8),
+      ]),
+    ),
+    box(0.3, 0.16, 0.05, 0xfff2b0, [-0.5, 0.95, 1.47]),
+    box(0.3, 0.16, 0.05, 0xfff2b0, [0.5, 0.95, 1.47]),
+  ]);
+  const mesh = new THREE.Mesh(geo, characterMaterial);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  mesh.rotation.order = "YXZ";
+  return mesh;
+}

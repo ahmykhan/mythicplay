@@ -1,0 +1,227 @@
+import * as THREE from "three";
+import type { WeaponId } from "./config";
+import { WEAPON_ORDER } from "./config";
+import { createParachute, type SoldierKind } from "./models";
+import { Soldier } from "./soldier";
+import type { ActorSeed } from "./types";
+import { damp, lerp } from "./utils";
+import { PLAY_RADIUS, type World } from "./world";
+
+export const GROUND = 0;
+export const PLANE = 1;
+export const FALL = 2;
+export const CHUTE = 3;
+export const CHUTE_HEIGHT = 40;
+
+export const eyeHeight = (stance: number) => (stance <= 1 ? lerp(1.66, 1.2, stance) : lerp(1.2, 0.5, stance - 1));
+export const bodyHeight = (stance: number) => (stance >= 1.5 ? 0.7 : stance >= 0.5 ? 1.3 : 1.85);
+
+/** [height, forward offset, radius, lean factor] — the first sphere is the head */
+const SHAPES: [number, number, number, number][][] = [
+  [[1.73, 0, 0.18, 1], [1.38, 0, 0.32, 0.7], [1.04, 0, 0.28, 0.3], [0.66, 0, 0.25, 0], [0.27, 0, 0.23, 0]],
+  [[1.28, 0.12, 0.18, 1], [0.98, 0.04, 0.32, 0.7], [0.68, -0.02, 0.29, 0.3], [0.42, 0.12, 0.26, 0], [0.18, 0, 0.23, 0]],
+  [[0.45, 0.78, 0.18, 0], [0.3, 0.4, 0.29, 0], [0.24, 0, 0.26, 0], [0.18, -0.45, 0.22, 0], [0.15, -0.9, 0.2, 0]],
+];
+
+function raySphere(o: THREE.Vector3, d: THREE.Vector3, c: THREE.Vector3, r: number) {
+  const ox = o.x - c.x;
+  const oy = o.y - c.y;
+  const oz = o.z - c.z;
+  const b = ox * d.x + oy * d.y + oz * d.z;
+  const q = ox * ox + oy * oy + oz * oz - r * r;
+  const disc = b * b - q;
+  if (disc < 0) return -1;
+  const t = -b - Math.sqrt(disc);
+  return t >= 0 ? t : q < 0 ? 0 : -1;
+}
+
+const tmp = new THREE.Vector3();
+
+/** Any combatant on the island: you, another human, or a bot. */
+export class Actor {
+  readonly id: number;
+  readonly name: string;
+  readonly team: number;
+  readonly kind: SoldierKind;
+  readonly bot: boolean;
+  readonly soldier: Soldier;
+  readonly chute: THREE.Group;
+  readonly pos = new THREE.Vector3();
+  yaw = 0;
+  pitch = 0;
+  /** target stance 0/1/2 and its smoothed value */
+  stance = 0;
+  stanceT = 0;
+  lean = 0;
+  leanT = 0;
+  air = PLANE;
+  speed = 0;
+  mx = 0;
+  mz = 1;
+  weapon: WeaponId;
+  aiming = false;
+  reload = -1;
+  veh = -1;
+  hp = 100;
+  armor = 0;
+  helmet = false;
+  alive = true;
+  /** team modes: knocked down but still in the fight */
+  downed = false;
+  downedOnce = false;
+  wantDrop = 0;
+  bleed = 0;
+  revive = 0;
+  kills = 0;
+  lastShot = -99;
+  lastHurt = -99;
+  landedAt = 1e9;
+  deadFor = 0;
+  private shownWeapon: WeaponId;
+
+  constructor(seed: ActorSeed, weapon: WeaponId) {
+    this.id = seed.id;
+    this.name = seed.name;
+    this.team = seed.team;
+    this.kind = seed.kind;
+    this.bot = seed.bot;
+    this.weapon = this.shownWeapon = weapon;
+    this.soldier = new Soldier(seed.kind, weapon);
+    this.chute = seed.bot ? createParachute(0x8a3a2a, 0x3a3f46) : createParachute();
+    this.chute.visible = false;
+  }
+
+  /** Position of hit sphere `i` (0 = head), following stance and lean. */
+  point(i: number, out: THREE.Vector3) {
+    const s = Math.min(2, Math.max(0, this.stanceT));
+    const a = SHAPES[s < 1 ? 0 : 1][i];
+    const b = SHAPES[s < 1 ? 1 : 2][i];
+    const k = s < 1 ? s : s - 1;
+    const scale = this.kind === "heavy" ? 1.1 : 1;
+    const f = lerp(a[1], b[1], k) * scale;
+    const side = this.leanT * 0.42 * lerp(a[3], b[3], k);
+    const sin = Math.sin(this.yaw);
+    const cos = Math.cos(this.yaw);
+    return out.set(this.pos.x + sin * f - cos * side, this.pos.y + lerp(a[0], b[0], k) * scale, this.pos.z + cos * f + sin * side);
+  }
+
+  intersect(origin: THREE.Vector3, dir: THREE.Vector3, maxT: number, grow: number) {
+    if (!this.alive || this.air === PLANE) return null;
+    let headT = Infinity;
+    let bodyT = Infinity;
+    let bodyLimb = false;
+    for (let i = 0; i < 5; i++) {
+      const r = SHAPES[Math.round(Math.min(2, this.stanceT))][i][2] * (this.kind === "heavy" ? 1.1 : 1);
+      const t = raySphere(origin, dir, this.point(i, tmp), r + grow * (i === 0 ? 0.4 : 1));
+      if (t < 0 || t >= maxT) continue;
+      if (i === 0) headT = t;
+      else if (t < bodyT) {
+        bodyT = t;
+        bodyLimb = i >= 3;
+      }
+    }
+    if (headT !== Infinity && headT < bodyT + 0.3) return { t: headT, head: true, limb: false };
+    return bodyT !== Infinity ? { t: bodyT, head: false, limb: bodyLimb } : null;
+  }
+
+  animate(dt: number, time: number, camera: THREE.Vector3) {
+    this.stanceT = damp(this.stanceT, this.stance, 9, dt);
+    this.leanT = damp(this.leanT, this.lean, 12, dt);
+    const s = this.soldier;
+    const root = s.root;
+    if (this.shownWeapon !== this.weapon) {
+      this.shownWeapon = this.weapon;
+      s.setWeapon(this.weapon);
+    }
+    this.chute.visible = this.alive && this.air === CHUTE;
+    if (this.chute.visible) {
+      this.chute.position.copy(this.pos);
+      this.chute.rotation.set(0, this.yaw, Math.sin(time * 1.7 + this.id) * 0.06);
+    }
+    if (!this.alive) {
+      this.deadFor += dt;
+      const t = Math.min(1, this.deadFor / 0.55);
+      const sink = Math.max(0, this.deadFor - 14) * 0.25;
+      s.die(t, this.stanceT);
+      root.position.set(this.pos.x, this.pos.y + t * 0.22 - sink, this.pos.z);
+      root.visible = sink < 1;
+      return;
+    }
+    root.visible = this.air !== PLANE;
+    root.position.copy(this.pos);
+    const driving = this.veh >= 0;
+    if (driving) root.position.y -= 0.02;
+    const near = root.position.distanceToSquared(camera);
+    s.setShadows(near < 38 * 38);
+    s.animate(dt, {
+      speed: driving ? 0 : this.speed,
+      mx: this.mx,
+      mz: this.mz,
+      stance: this.stanceT,
+      lean: this.leanT,
+      pitch: this.pitch,
+      air: driving ? "drive" : this.air === FALL ? "fall" : this.air === CHUTE ? "chute" : "ground",
+      aiming: this.aiming,
+      reload: this.reload,
+      sprint: this.speed > 6 && !this.aiming && this.air === GROUND && !driving,
+    });
+    root.rotation.y = this.yaw;
+  }
+
+  /** Flat array for network snapshots. */
+  pack(time: number): number[] {
+    const r = (v: number) => Math.round(v * 100) / 100;
+    return [
+      r(this.pos.x), r(this.pos.y), r(this.pos.z), r(this.yaw), r(this.pitch), this.stance, this.lean, this.air, r(this.speed),
+      r(this.mx), r(this.mz), WEAPON_ORDER.indexOf(this.weapon), this.aiming ? 1 : 0, r(this.reload), this.veh,
+      Math.ceil(this.hp), Math.ceil(this.armor), this.helmet ? 1 : 0, this.alive ? 1 : 0, this.kills, r(Math.min(9, time - this.lastShot)),
+      this.downed ? 1 : 0,
+    ];
+  }
+
+  /** Apply the movement part of a snapshot (health is handled separately). */
+  unpackMotion(d: number[]) {
+    this.pos.set(d[0], d[1], d[2]);
+    this.yaw = d[3];
+    this.pitch = d[4];
+    this.stance = d[5];
+    this.lean = d[6];
+    this.air = d[7];
+    this.speed = d[8];
+    this.mx = d[9];
+    this.mz = d[10];
+    this.weapon = WEAPON_ORDER[d[11]] ?? "rifle";
+    this.aiming = d[12] === 1;
+    this.reload = d[13];
+    this.veh = d[14];
+    this.downed = d[21] === 1;
+  }
+}
+
+/**
+ * Shared skydive physics for humans and bots. `dx/dz` is the steering direction,
+ * `dive` 0..1 trades glide for speed. Returns true on touchdown.
+ */
+export function descend(a: Actor, world: World, dt: number, dx: number, dz: number, dive: number) {
+  const falling = a.air === FALL;
+  const glide = falling ? 19 - dive * 8 : 11;
+  a.pos.x += dx * glide * dt;
+  a.pos.z += dz * glide * dt;
+  const r = Math.hypot(a.pos.x, a.pos.z);
+  const limit = PLAY_RADIUS - 6;
+  if (r > limit) {
+    // drift back toward the island rather than snapping
+    const k = Math.max(limit, r - 30 * dt) / r;
+    a.pos.x *= k;
+    a.pos.z *= k;
+  }
+  a.pos.y -= (falling ? 24 + dive * 20 : 8.5) * dt;
+  const ground = world.supportHeight(a.pos.x, a.pos.z, a.pos.y);
+  if (falling && a.pos.y - ground < CHUTE_HEIGHT) a.air = CHUTE;
+  if (a.pos.y > ground) return false;
+  a.pos.y = ground;
+  world.moveCircle(a.pos, 0, 0, 0.55, 1.8);
+  a.pos.y = world.supportHeight(a.pos.x, a.pos.z, a.pos.y);
+  a.air = GROUND;
+  return true;
+}

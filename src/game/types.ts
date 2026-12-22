@@ -1,0 +1,85 @@
+import type { LootType, SoldierKind } from "./models";
+
+export type V3 = [number, number, number];
+/** campaign = offline levels, ffa = online every player for themselves, team = online humans vs bots */
+export type MatchMode = "campaign" | "ffa" | "team";
+export type Nade = "frag" | "smoke";
+export type Perk = "fastHands" | "lightweight" | "tracker";
+
+export interface ActorSeed {
+  id: number;
+  name: string;
+  team: number;
+  kind: SoldierKind;
+  bot: boolean;
+  /** lobby player id, -1 for bots */
+  peer: number;
+}
+
+export interface Flight {
+  ax: number;
+  az: number;
+  bx: number;
+  bz: number;
+}
+
+export interface MatchSetup {
+  mode: MatchMode;
+  level: number;
+  seed: number;
+  actors: ActorSeed[];
+  path: Flight;
+}
+
+/** Events decided by the host and applied by every client (including the host). */
+export type Ev =
+  | { k: "shot"; id: number; w: number; m: V3; ends: V3[] }
+  | { k: "hurt"; id: number; x: number; z: number; dmg: number }
+  | { k: "kill"; killer: number; victim: number; weapon: string; head: boolean; dist: number; left: number }
+  | { k: "grant"; id: number; loot: LootType }
+  | { k: "lootAdd"; items: [number, LootType, number, number][] }
+  | { k: "lootDel"; id: number }
+  | { k: "airdrop"; x: number; z: number; a: number }
+  | { k: "airdropTaken"; id: number }
+  | { k: "nade"; id: number; kind: Nade; p: V3; v: V3 }
+  | { k: "say"; title: string; sub: string; tone: "info" | "warn" | "good" | "gold" }
+  | { k: "end"; team: number; winner: string }
+  | { k: "downed"; id: number }
+  | { k: "revived"; id: number };
+
+/** Requests a player sends to the host. */
+export type Req =
+  | { k: "hit"; t: number; dmg: number; head: boolean; w: number }
+  | { k: "shot"; w: number; m: V3; ends: V3[] }
+  | { k: "nade"; kind: Nade; p: V3; v: V3 }
+  | { k: "heal" }
+  | { k: "door"; i: number }
+  | { k: "airdrop" };
+
+export interface Snapshot {
+  mt: number;
+  a: number[][];
+  z: number[];
+  v: number[][];
+  /** door open flags, in world order */
+  d: number[];
+}
+
+export interface LobbyPlayer {
+  id: number;
+  name: string;
+}
+
+export type NetMsg =
+  | { t: "hello"; name: string }
+  | { t: "welcome"; id: number }
+  | { t: "full"; reason: string }
+  | { t: "lobby"; players: LobbyPlayer[]; mode: MatchMode; bots: number }
+  | { t: "start"; setup: MatchSetup }
+  | { t: "tolobby" }
+  | { t: "pose"; s: number[] }
+  | { t: "req"; r: Req }
+  | { t: "snap"; s: Snapshot }
+  | { t: "ev"; e: Ev }
+  | { t: "ping"; ts: number }
+  | { t: "pong"; ts: number };

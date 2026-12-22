@@ -1,0 +1,251 @@
+export type Action =
+  | "reload" | "jump" | "crouch" | "prone" | "heal" | "lethal" | "tactical" | "use" | "plate" | "melee" | "inventory"
+  | "slot1" | "slot2" | "slot3" | "slot4" | "next" | "prev" | "pause" | "map" | "inspect";
+
+const KEY_ACTIONS: Record<string, Action> = {
+  KeyR: "reload",
+  Space: "jump",
+  KeyC: "crouch",
+  KeyH: "heal",
+  KeyZ: "prone",
+  KeyG: "lethal",
+  KeyQ: "tactical",
+  KeyF: "use",
+  Digit4: "plate",
+  KeyB: "melee",
+  Tab: "inventory",
+  Digit1: "slot1",
+  Digit2: "slot2",
+  Digit3: "slot3",
+  KeyP: "pause",
+  Escape: "pause",
+  KeyM: "map",
+  KeyV: "inspect",
+};
+
+const HELD_KEYS = new Set([
+  "KeyW", "KeyA", "KeyS", "KeyD", "ShiftLeft", "ShiftRight", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
+  "KeyJ", "KeyK", "Enter", "NumpadEnter", "KeyE", "KeyX",
+]);
+
+/**
+ * Collects keyboard, mouse and touch input into one place the game loop can poll.
+ * Mouse look uses pointer lock, with a drag-to-look fallback where it isn't allowed
+ * (for example inside a sandboxed iframe).
+ */
+export class Input {
+  private readonly keys = new Set<string>();
+  private readonly queue = new Set<Action>();
+  private lookX = 0;
+  private lookY = 0;
+  private mouseFire = false;
+  private mouseAim = false;
+  private el: HTMLElement | null = null;
+  private expectUnlock = false;
+  private everLocked = false;
+  readonly touch = { mx: 0, my: 0, fire: false, sprint: false, lean: 0 };
+  aimToggle = false;
+  locked = false;
+  lockBlocked = false;
+  lookSource: "mouse" | "touch" | "keys" = "mouse";
+  /** True while the game is being played (not in a menu) */
+  active = false;
+  onLockLost: (() => void) | null = null;
+
+  attach(el: HTMLElement) {
+    this.el = el;
+    window.addEventListener("keydown", this.onKeyDown);
+    window.addEventListener("keyup", this.onKeyUp);
+    window.addEventListener("mousemove", this.onMouseMove);
+    window.addEventListener("mouseup", this.onMouseUp);
+    window.addEventListener("blur", this.onBlur);
+    window.addEventListener("wheel", this.onWheel, { passive: true });
+    el.addEventListener("mousedown", this.onMouseDown);
+    el.addEventListener("contextmenu", this.onContext);
+    document.addEventListener("pointerlockchange", this.onLockChange);
+    document.addEventListener("pointerlockerror", this.onLockError);
+  }
+
+  detach() {
+    window.removeEventListener("keydown", this.onKeyDown);
+    window.removeEventListener("keyup", this.onKeyUp);
+    window.removeEventListener("mousemove", this.onMouseMove);
+    window.removeEventListener("mouseup", this.onMouseUp);
+    window.removeEventListener("blur", this.onBlur);
+    window.removeEventListener("wheel", this.onWheel);
+    this.el?.removeEventListener("mousedown", this.onMouseDown);
+    this.el?.removeEventListener("contextmenu", this.onContext);
+    document.removeEventListener("pointerlockchange", this.onLockChange);
+    document.removeEventListener("pointerlockerror", this.onLockError);
+    this.exitLock();
+    this.el = null;
+  }
+
+  requestLock() {
+    if (!this.el || this.lockBlocked || this.locked) return;
+    if (!this.el.requestPointerLock) {
+      this.lockBlocked = true;
+      return;
+    }
+    try {
+      const result = this.el.requestPointerLock() as unknown as Promise<void> | undefined;
+      result?.catch?.(() => this.onLockError());
+    } catch {
+      this.onLockError();
+    }
+  }
+
+  exitLock() {
+    if (document.pointerLockElement) {
+      this.expectUnlock = true;
+      document.exitPointerLock();
+    }
+  }
+
+  private onLockChange = () => {
+    const locked = !!this.el && document.pointerLockElement === this.el;
+    const was = this.locked;
+    this.locked = locked;
+    if (locked) {
+      this.everLocked = true;
+      this.expectUnlock = false;
+    } else if (was) {
+      this.mouseFire = this.mouseAim = false;
+      if (!this.expectUnlock && this.active) this.onLockLost?.();
+      this.expectUnlock = false;
+    }
+  };
+
+  private onLockError = () => {
+    // A failure after a successful lock is just the browser's cool-down, so keep trying.
+    if (!this.everLocked) this.lockBlocked = true;
+  };
+
+  private onKeyDown = (e: KeyboardEvent) => {
+    if (!this.active || e.ctrlKey || e.metaKey || e.altKey) return;
+    const action = KEY_ACTIONS[e.code];
+    if (action) {
+      e.preventDefault();
+      if (!e.repeat) this.queue.add(action);
+    }
+    if (HELD_KEYS.has(e.code)) {
+      e.preventDefault();
+      this.keys.add(e.code);
+      if (e.code.startsWith("Arrow") || e.code.endsWith("Enter") || e.code === "KeyJ" || e.code === "KeyK") this.lookSource = "keys";
+    }
+  };
+
+  private onKeyUp = (e: KeyboardEvent) => {
+    this.keys.delete(e.code);
+  };
+
+  private onMouseDown = (e: MouseEvent) => {
+    if (!this.active) return;
+    e.preventDefault();
+    if (!this.locked && !this.lockBlocked && e.button === 0) {
+      this.requestLock();
+      return;
+    }
+    this.lookSource = "mouse";
+    if (e.button === 0) this.mouseFire = true;
+    if (e.button === 2) this.mouseAim = true;
+    if (e.button === 1) this.queue.add("melee");
+  };
+
+  private onMouseUp = (e: MouseEvent) => {
+    if (e.button === 0) this.mouseFire = false;
+    if (e.button === 2) this.mouseAim = false;
+  };
+
+  private onMouseMove = (e: MouseEvent) => {
+    if (!this.active) return;
+    // without pointer lock, look by dragging with a button held
+    if (!this.locked && !(this.lockBlocked && e.buttons)) return;
+    // clamp the occasional huge delta some browsers report on lock
+    this.lookX += Math.max(-250, Math.min(250, e.movementX));
+    this.lookY += Math.max(-250, Math.min(250, e.movementY));
+    if (e.movementX || e.movementY) this.lookSource = "mouse";
+  };
+
+  private onWheel = (e: WheelEvent) => {
+    if (!this.active || !e.deltaY) return;
+    this.queue.add(e.deltaY > 0 ? "next" : "prev");
+  };
+
+  private onContext = (e: Event) => e.preventDefault();
+
+  private onBlur = () => this.reset();
+
+  addTouchLook(dx: number, dy: number) {
+    this.lookX += dx * 1.7;
+    this.lookY += dy * 1.7;
+    this.lookSource = "touch";
+  }
+
+  press(action: Action) {
+    if (this.active) this.queue.add(action);
+  }
+
+  consume(action: Action) {
+    return this.queue.delete(action);
+  }
+
+  endFrame() {
+    this.queue.clear();
+  }
+
+  takeLook() {
+    const out = { x: this.lookX, y: this.lookY };
+    this.lookX = this.lookY = 0;
+    return out;
+  }
+
+  private has(...codes: string[]) {
+    return codes.some((c) => this.keys.has(c));
+  }
+
+  keyLook() {
+    return {
+      x: (this.has("ArrowRight") ? 1 : 0) - (this.has("ArrowLeft") ? 1 : 0),
+      y: (this.has("ArrowUp") ? 1 : 0) - (this.has("ArrowDown") ? 1 : 0),
+    };
+  }
+
+  move() {
+    let x = (this.has("KeyD") ? 1 : 0) - (this.has("KeyA") ? 1 : 0) + this.touch.mx;
+    let y = (this.has("KeyW") ? 1 : 0) - (this.has("KeyS") ? 1 : 0) + this.touch.my;
+    const len = Math.hypot(x, y);
+    if (len > 1) {
+      x /= len;
+      y /= len;
+    }
+    return { x, y, sprint: this.has("ShiftLeft", "ShiftRight") || this.touch.sprint };
+  }
+
+  /** -1 peek left (X), +1 peek right (E) */
+  lean() {
+    return (this.has("KeyE") ? 1 : 0) - (this.has("KeyX") ? 1 : 0) || this.touch.lean;
+  }
+
+  sprintHeld() {
+    return this.has("ShiftLeft", "ShiftRight");
+  }
+
+  firing() {
+    return this.mouseFire || this.touch.fire || this.has("KeyJ", "Enter", "NumpadEnter");
+  }
+
+  aiming() {
+    return this.mouseAim || this.aimToggle || this.has("KeyK");
+  }
+
+  reset() {
+    this.keys.clear();
+    this.queue.clear();
+    this.lookX = this.lookY = 0;
+    this.mouseFire = this.mouseAim = false;
+    this.touch.mx = this.touch.my = 0;
+    this.touch.fire = this.touch.sprint = false;
+    this.touch.lean = 0;
+  }
+}

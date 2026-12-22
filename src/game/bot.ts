@@ -1,0 +1,326 @@
+import * as THREE from "three";
+import type { EnemyKind, LevelConfig, WeaponId } from "./config";
+import { Actor, CHUTE, FALL, GROUND, PLANE, bodyHeight, descend, eyeHeight } from "./actor";
+import { clamp, pick, rand, randInt, wrapAngle } from "./utils";
+import type { World } from "./world";
+
+export interface BotContext {
+  time: number;
+  mt: number;
+  world: World;
+  actors: Actor[];
+  zone: { x: number; z: number; r: number };
+  plane: THREE.Vector3;
+  canAttack: (bot: Bot, target: Actor) => boolean;
+  shoot: (bot: Bot, target: Actor, hit: boolean, damage: number) => void;
+}
+
+export const BOT_WEAPON: Record<EnemyKind, WeaponId> = { grunt: "rifle", rusher: "shotgun", sniper: "sniper", heavy: "rifle" };
+const RANGE: Record<EnemyKind, [number, number]> = { grunt: [12, 26], rusher: [3.5, 7], sniper: [28, 60], heavy: [9, 18] };
+const SPEED: Record<EnemyKind, number> = { grunt: 1, rusher: 1.4, sniper: 0.85, heavy: 0.72 };
+export const BOT_HEALTH: Record<EnemyKind, number> = { grunt: 1, rusher: 0.85, sniper: 0.85, heavy: 2.1 };
+
+/** AI brain: free-for-all, so it fights humans and other bots alike. */
+export class Bot {
+  readonly actor: Actor;
+  readonly kind: EnemyKind;
+  readonly cfg: LevelConfig;
+  readonly drop: THREE.Vector3;
+  readonly jumpAt: number;
+  target: Actor | null = null;
+  private seeing = false;
+  private partial = false;
+  private seenFor = 0;
+  private state: "patrol" | "combat" | "search" = "patrol";
+  private losTimer = rand(0, 0.3);
+  private readonly lastSeen = new THREE.Vector3();
+  private searchTime = 0;
+  private waypoint: THREE.Vector3 | null = null;
+  private waitTime = rand(0, 2);
+  private cooldown = rand(0.3, 1);
+  private burst = 0;
+  private strafe = 1;
+  private strafeTime = 0;
+  private duck = 0;
+  private avoidTime = 0;
+  private avoidDir = 1;
+  private stuck = 0;
+  private readonly eye = new THREE.Vector3();
+  private readonly aim = new THREE.Vector3();
+
+  constructor(actor: Actor, cfg: LevelConfig, drop: THREE.Vector3, jumpAt: number) {
+    this.actor = actor;
+    this.kind = actor.kind as EnemyKind;
+    this.cfg = cfg;
+    this.drop = drop;
+    this.jumpAt = jumpAt;
+    actor.yaw = rand(-Math.PI, Math.PI);
+  }
+
+  /** Investigate a noise. */
+  hear(source: THREE.Vector3, spread = 4) {
+    if (!this.actor.alive || this.seeing || this.actor.air !== GROUND) return;
+    this.state = "search";
+    this.searchTime = 0;
+    this.lastSeen.set(source.x + rand(-spread, spread), source.y, source.z + rand(-spread, spread));
+  }
+
+  hurt(by: Actor) {
+    this.hear(by.pos, 1);
+    this.seenFor = Math.max(this.seenFor, this.cfg.reaction * 0.5);
+    this.strafeTime = 0;
+    if (!this.seeing) this.target = by;
+  }
+
+  update(dt: number, ctx: BotContext) {
+    const a = this.actor;
+    if (!a.alive) return;
+    if (a.air === PLANE) {
+      a.pos.copy(ctx.plane);
+      if (ctx.mt >= this.jumpAt) {
+        a.air = FALL;
+        a.pos.x += rand(-2, 2);
+        a.pos.z += rand(-2, 2);
+      }
+      return;
+    }
+    if (a.air === FALL || a.air === CHUTE) {
+      const dx = this.drop.x - a.pos.x;
+      const dz = this.drop.z - a.pos.z;
+      const d = Math.hypot(dx, dz);
+      const k = d > 3 ? 1 / d : 0;
+      a.yaw = Math.atan2(dx, dz);
+      if (descend(a, ctx.world, dt, dx * k, dz * k, 0)) a.landedAt = ctx.time;
+      return;
+    }
+    this.perceive(dt, ctx);
+    this.think(dt, ctx);
+  }
+
+  private canSee(t: Actor, ctx: BotContext) {
+    const a = this.actor;
+    const dx = t.pos.x - a.pos.x;
+    const dz = t.pos.z - a.pos.z;
+    const dist = Math.hypot(dx, dz);
+    const hidden = t.stance === 2 ? (t.speed < 0.3 ? 0.4 : 0.6) : t.stance === 1 ? 0.74 : 1;
+    let range = this.cfg.viewRange * hidden * (this.kind === "sniper" ? 1.45 : 1);
+    if (this.state === "combat") range *= 1.2;
+    if (dist >= range) return null;
+    const facing = Math.abs(wrapAngle(Math.atan2(dx, dz) - a.yaw));
+    if (this.state === "patrol" && facing >= 1.3 && dist >= 8) return null;
+    this.eye.set(a.pos.x, a.pos.y + eyeHeight(a.stanceT), a.pos.z);
+    if (ctx.world.lineOfSight(this.eye, t.point(1, this.aim))) return { partial: false, dist };
+    if (ctx.world.lineOfSight(this.eye, t.point(0, this.aim))) return { partial: true, dist };
+    return null;
+  }
+
+  private valid(t: Actor | null, ctx: BotContext): t is Actor {
+    // fresh arrivals get a few seconds to find their feet
+    return !!t && t.alive && t.air === GROUND && t.team !== this.actor.team && ctx.time - t.landedAt > (t.bot ? 1 : 4);
+  }
+
+  private perceive(dt: number, ctx: BotContext) {
+    this.losTimer -= dt;
+    if (this.losTimer <= 0) {
+      this.losTimer = rand(0.18, 0.3);
+      const a = this.actor;
+      const near = ctx.actors
+        .filter((t) => t !== a && this.valid(t, ctx))
+        .map((t) => ({ t, d: t.pos.distanceToSquared(a.pos) * (t === this.target ? 0.5 : 1) }))
+        .sort((p, q) => p.d - q.d)
+        .slice(0, 3);
+      this.seeing = false;
+      for (const { t } of near) {
+        const seen = this.canSee(t, ctx);
+        if (!seen) continue;
+        if (t !== this.target) this.seenFor = Math.min(this.seenFor, 0.1);
+        this.target = t;
+        this.seeing = true;
+        this.partial = seen.partial;
+        break;
+      }
+    }
+    if (this.seeing && this.valid(this.target, ctx)) {
+      this.seenFor += dt;
+      this.lastSeen.copy(this.target.pos);
+      this.state = "combat";
+    } else {
+      this.seeing = false;
+      this.seenFor = Math.max(0, this.seenFor - dt * 0.7);
+      if (this.state === "combat") {
+        this.state = "search";
+        this.searchTime = 0;
+      }
+    }
+  }
+
+  private think(dt: number, ctx: BotContext) {
+    const { world, zone } = ctx;
+    const a = this.actor;
+    const t = this.target;
+    let mx = 0;
+    let mz = 0;
+    let speed = 0;
+    let face: number | null = null;
+    let stance = 0;
+    a.pitch = 0;
+    a.aiming = false;
+
+    if (this.state === "combat" && t) {
+      const dx = t.pos.x - a.pos.x;
+      const dz = t.pos.z - a.pos.z;
+      const dist = Math.hypot(dx, dz) || 1;
+      const nx = dx / dist;
+      const nz = dz / dist;
+      face = Math.atan2(dx, dz);
+      a.pitch = Math.atan2(t.pos.y - a.pos.y, dist);
+      a.aiming = true;
+      const [near, far] = RANGE[this.kind];
+      const advance = dist > far ? 1 : dist < near ? -0.7 : 0;
+      this.strafeTime -= dt;
+      if (this.strafeTime <= 0) {
+        this.strafe = pick([-1, 0, 1]);
+        this.strafeTime = rand(0.6, 1.9);
+        const r = Math.random();
+        this.duck = r < 0.06 && dist > 20 ? 2 : r < 0.4 ? 1 : 0;
+      }
+      const side = this.strafe * (this.kind === "sniper" ? 0.2 : 0.75);
+      mx = nx * advance - nz * side;
+      mz = nz * advance + nx * side;
+      speed = this.cfg.speed * SPEED[this.kind] * 0.75;
+      if (this.kind === "sniper" && advance === 0) {
+        mx = mz = 0;
+        stance = dist > 32 ? 2 : 1;
+      } else if (advance === 0 && this.duck && this.kind !== "rusher") {
+        stance = this.duck;
+        speed *= stance === 2 ? 0.15 : 0.4;
+      }
+      this.cooldown -= dt;
+      const aligned = Math.abs(wrapAngle(face - a.yaw)) < 0.35;
+      if (this.seeing && aligned && this.seenFor > this.cfg.reaction && this.cooldown <= 0) {
+        if (this.burst > 0 || ctx.canAttack(this, t)) this.fire(ctx, t, dist);
+        else this.cooldown = 0.3;
+      }
+    } else if (this.state === "search") {
+      this.burst = 0;
+      this.searchTime += dt;
+      const dx = this.lastSeen.x - a.pos.x;
+      const dz = this.lastSeen.z - a.pos.z;
+      const dist = Math.hypot(dx, dz);
+      face = Math.atan2(dx, dz);
+      if (dist > 3) {
+        mx = dx / dist;
+        mz = dz / dist;
+        speed = this.cfg.speed * SPEED[this.kind] * 0.85;
+        if (this.kind === "sniper" && this.searchTime < 3.5) speed = 0;
+      } else face = a.yaw + Math.sin(this.searchTime * 1.6) * 0.8;
+      if (this.searchTime > 12) {
+        this.state = "patrol";
+        this.waypoint = null;
+      }
+    } else if (!this.waypoint) {
+      this.waitTime -= dt;
+      if (this.waitTime <= 0) {
+        // roam, drifting toward the middle of the playzone
+        const k = rand(0.1, 0.5);
+        this.waypoint = world.randomOpenPoint(a.pos.x + (zone.x - a.pos.x) * k, a.pos.z + (zone.z - a.pos.z) * k, 3, 18);
+        this.waitTime = rand(0.5, 2.5);
+      }
+    } else {
+      const dx = this.waypoint.x - a.pos.x;
+      const dz = this.waypoint.z - a.pos.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist < 1.3) this.waypoint = null;
+      else {
+        mx = dx / dist;
+        mz = dz / dist;
+        speed = this.cfg.speed * 0.42;
+      }
+    }
+
+    // never linger outside the playzone
+    const zx = zone.x - a.pos.x;
+    const zz = zone.z - a.pos.z;
+    const zd = Math.hypot(zx, zz);
+    if (zd > Math.max(1, zone.r - 2.5)) {
+      mx = zx / zd;
+      mz = zz / zd;
+      speed = this.cfg.speed * SPEED[this.kind];
+      stance = 0;
+      if (this.state !== "combat") face = null;
+      this.waypoint = null;
+    }
+
+    if (stance === 2) speed = Math.min(speed, 1);
+    let moved = 0;
+    const len = Math.hypot(mx, mz);
+    if (speed > 0 && len > 0.01) {
+      mx /= len;
+      mz /= len;
+      if (this.avoidTime > 0) {
+        this.avoidTime -= dt;
+        const angle = this.avoidDir * 1.35;
+        const c = Math.cos(angle);
+        const s = Math.sin(angle);
+        [mx, mz] = [mx * c - mz * s, mx * s + mz * c];
+      }
+      const px = a.pos.x;
+      const pz = a.pos.z;
+      world.moveCircle(a.pos, mx * speed * dt, mz * speed * dt, 0.42, bodyHeight(a.stance));
+      moved = Math.hypot(a.pos.x - px, a.pos.z - pz);
+      if (moved < speed * dt * 0.45) {
+        this.stuck += dt;
+        if (this.stuck > 0.22) {
+          this.stuck = 0;
+          this.avoidTime = rand(0.45, 1.1);
+          this.avoidDir = Math.random() < 0.5 ? 1 : -1;
+          if (Math.random() < 0.3) this.waypoint = null;
+        }
+      } else this.stuck = Math.max(0, this.stuck - dt * 0.5);
+      if (face === null) face = Math.atan2(mx, mz);
+    }
+    a.pos.y = world.getHeight(a.pos.x, a.pos.z);
+    a.speed = dt > 0 ? moved / dt : 0;
+    a.stance = stance;
+    if (face !== null) a.yaw += wrapAngle(face - a.yaw) * Math.min(1, dt * 7);
+    // movement direction relative to where the bot is looking, for the walk cycle
+    if (a.speed > 0.1) {
+      a.mz = mx * Math.sin(a.yaw) + mz * Math.cos(a.yaw);
+      a.mx = -mx * Math.cos(a.yaw) + mz * Math.sin(a.yaw);
+    }
+  }
+
+  private fire(ctx: BotContext, t: Actor, dist: number) {
+    const { kind, cfg } = this;
+    if (this.burst <= 0) this.burst = kind === "grunt" ? randInt(3, 5) : kind === "heavy" ? randInt(6, 9) : 1;
+    this.burst--;
+    this.cooldown =
+      this.burst > 0 ? (kind === "heavy" ? 0.11 : 0.14)
+      : kind === "rusher" ? rand(1.0, 1.5)
+      : kind === "sniper" ? rand(2.6, 3.6)
+      : kind === "heavy" ? rand(1.4, 2.2)
+      : rand(0.9, 1.7);
+
+    let chance = cfg.accuracy;
+    let damage = cfg.damage;
+    if (kind === "sniper") {
+      chance = (chance * 1.5 + 0.2) * clamp(1.15 - dist / 180, 0.5, 1);
+      damage *= 3.2;
+    } else if (kind === "rusher") {
+      chance = (chance * 1.5 + 0.25) * clamp(1.3 - dist / 16, 0.05, 1);
+      damage *= 3 * clamp(1.35 - dist / 14, 0.25, 1);
+    } else chance *= clamp(1.35 - dist / 48, 0.2, 1.2);
+    if (t.speed > 5.5) chance *= 0.55;
+    else if (t.speed > 1) chance *= 0.75;
+    if (t.stance === 1) chance *= 0.85;
+    else if (t.stance === 2) chance *= 0.6;
+    if (this.partial) chance *= 0.5;
+    chance *= clamp(0.45 + (this.seenFor - cfg.reaction) / 1.6, 0.45, 1);
+    // bot-on-bot fights are slower so the match doesn't decide itself
+    if (t.bot) {
+      chance *= 0.6;
+      damage *= 0.55;
+    }
+    ctx.shoot(this, t, Math.random() < Math.min(chance, 0.9), damage);
+  }
+}

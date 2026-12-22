@@ -1,0 +1,180 @@
+export type WeaponId = "rifle" | "smg" | "shotgun" | "sniper";
+export type EnemyKind = "grunt" | "rusher" | "sniper" | "heavy";
+
+export interface WeaponDef {
+  id: WeaponId;
+  name: string;
+  mode: string;
+  damage: number;
+  pellets: number;
+  interval: number;
+  mag: number;
+  reserve: number;
+  maxReserve: number;
+  ammoPickup: number;
+  reload: number;
+  hipSpread: number;
+  adsSpread: number;
+  recoil: number;
+  falloff: number;
+  range: number;
+  headMult: number;
+  adsFov: number;
+  scope: boolean;
+  /** metres of wall a bullet can punch through */
+  penetration: number;
+  /** seconds to raise the weapon after sprinting (sprint-out) */
+  sprintOut: number;
+  /** seconds to fully aim down the sights */
+  adsTime: number;
+  /** damage multiplier for hits to arms and legs */
+  limbMult: number;
+}
+
+export const WEAPONS: Record<WeaponId, WeaponDef> = {
+  rifle: {
+    id: "rifle", name: "M416", mode: "AUTO", damage: 26, pellets: 1, interval: 0.095,
+    mag: 30, reserve: 150, maxReserve: 300, ammoPickup: 45, reload: 2.0,
+    hipSpread: 0.022, adsSpread: 0.006, recoil: 0.0085, falloff: 45, range: 160,
+    headMult: 2.2, adsFov: 44, scope: false, penetration: 0.55, sprintOut: 0.21, adsTime: 0.25, limbMult: 0.9,
+  },
+  smg: {
+    id: "smg", name: "UMP45", mode: "AUTO", damage: 21, pellets: 1, interval: 0.085,
+    mag: 25, reserve: 100, maxReserve: 250, ammoPickup: 35, reload: 1.7,
+    hipSpread: 0.018, adsSpread: 0.009, recoil: 0.006, falloff: 24, range: 90,
+    headMult: 1.8, adsFov: 50, scope: false, penetration: 0.35, sprintOut: 0.18, adsTime: 0.2, limbMult: 0.9,
+  },
+  shotgun: {
+    id: "shotgun", name: "S12K", mode: "SEMI", damage: 14, pellets: 8, interval: 0.42,
+    mag: 7, reserve: 28, maxReserve: 56, ammoPickup: 10, reload: 2.4,
+    hipSpread: 0.062, adsSpread: 0.045, recoil: 0.032, falloff: 12, range: 45,
+    headMult: 1.5, adsFov: 54, scope: false, penetration: 0.2, sprintOut: 0.24, adsTime: 0.3, limbMult: 0.85,
+  },
+  sniper: {
+    id: "sniper", name: "Kar98k", mode: "BOLT", damage: 105, pellets: 1, interval: 1.3,
+    mag: 5, reserve: 20, maxReserve: 40, ammoPickup: 7, reload: 2.8,
+    hipSpread: 0.035, adsSpread: 0.0005, recoil: 0.045, falloff: 130, range: 260,
+    headMult: 2.5, adsFov: 17, scope: true, penetration: 1.3, sprintOut: 0.25, adsTime: 0.38, limbMult: 1,
+  },
+};
+
+export const WEAPON_ORDER: WeaponId[] = ["rifle", "smg", "shotgun", "sniper"];
+
+export interface Theme {
+  name: string;
+  skyTop: number;
+  skyHorizon: number;
+  fog: number;
+  fogNear: number;
+  fogFar: number;
+  sunColor: number;
+  sunIntensity: number;
+  sunDir: [number, number, number];
+  hemiSky: number;
+  hemiGround: number;
+  hemiIntensity: number;
+  exposure: number;
+}
+
+export const THEMES: Theme[] = [
+  {
+    name: "Clear Noon", skyTop: 0x3d7ccc, skyHorizon: 0xbdd6ea, fog: 0xb5cbdc, fogNear: 65, fogFar: 240,
+    sunColor: 0xfff0d2, sunIntensity: 2.7, sunDir: [0.45, 0.75, 0.35],
+    hemiSky: 0xcfe3ff, hemiGround: 0x8a9066, hemiIntensity: 1.7, exposure: 1.2,
+  },
+  {
+    name: "Golden Hour", skyTop: 0x4a6cae, skyHorizon: 0xf4bd74, fog: 0xdcae80, fogNear: 50, fogFar: 215,
+    sunColor: 0xffc070, sunIntensity: 3.1, sunDir: [-0.68, 0.5, 0.3],
+    hemiSky: 0xffd9ab, hemiGround: 0x8a7652, hemiIntensity: 1.75, exposure: 1.2,
+  },
+  {
+    name: "Foggy Marsh", skyTop: 0x8797a2, skyHorizon: 0xbfc6c3, fog: 0xaeb8b5, fogNear: 14, fogFar: 105,
+    sunColor: 0xe8eef0, sunIntensity: 1.4, sunDir: [0.2, 0.62, -0.6],
+    hemiSky: 0xdde6ea, hemiGround: 0x4c5340, hemiIntensity: 1.8, exposure: 1.12,
+  },
+  {
+    name: "Crimson Dusk", skyTop: 0x2b2f66, skyHorizon: 0xe4744c, fog: 0x9c5c58, fogNear: 40, fogFar: 190,
+    sunColor: 0xff9a66, sunIntensity: 3.0, sunDir: [0.7, 0.45, -0.35],
+    hemiSky: 0xe8b4c4, hemiGround: 0x7d5e50, hemiIntensity: 2.15, exposure: 1.28,
+  },
+  {
+    name: "Night Raid", skyTop: 0x060c20, skyHorizon: 0x23345a, fog: 0x172238, fogNear: 25, fogFar: 150,
+    sunColor: 0xa9c0ff, sunIntensity: 1.35, sunDir: [-0.3, 0.7, -0.45],
+    hemiSky: 0x6a86c4, hemiGround: 0x1b241c, hemiIntensity: 2.1, exposure: 1.45,
+  },
+];
+
+export interface LevelBonus {
+  armor: number;
+  medkits: number;
+  reserve: number;
+  loot: number;
+}
+
+export interface LevelConfig {
+  level: number;
+  theme: Theme;
+  roster: EnemyKind[];
+  bonus: LevelBonus;
+  hp: number;
+  accuracy: number;
+  damage: number;
+  reaction: number;
+  speed: number;
+  viewRange: number;
+  maxAttackers: number;
+  zoneDps: number;
+  zonePace: number;
+  briefing: string;
+}
+
+const BRIEFINGS = [
+  "Land, loot and eliminate every enemy",
+  "RUSHER SQUAD — shotgunners hunt in packs",
+  "New threat: SNIPERS — watch for the red glint",
+  "New threat: armoured HEAVIES",
+  "Night falls. Enemies are sharper",
+];
+
+/** Build a roster of `total` enemies for a level. Level 2 and up swap grunts for rushers. */
+function buildRoster(level: number): EnemyKind[] {
+  const total = Math.min(Math.round(4.4 + level * 1.6), 24);
+  // level 2 is the "shotgun ambush" lobby — rushers flood in early
+  const rushers = level >= 2 ? Math.min(1 + Math.floor(level / 2), 8) : 0;
+  const snipers = level >= 3 ? Math.min(Math.floor((level - 1) / 2), 4) : 0;
+  const heavies = level >= 4 ? Math.min(Math.floor((level - 2) / 2), 5) : 0;
+  const roster: EnemyKind[] = [
+    ...Array<EnemyKind>(rushers).fill("rusher"),
+    ...Array<EnemyKind>(snipers).fill("sniper"),
+    ...Array<EnemyKind>(heavies).fill("heavy"),
+  ];
+  while (roster.length < total) roster.push("grunt");
+  return roster.slice(0, Math.max(total, roster.length));
+}
+
+export function getLevel(level: number): LevelConfig {
+  const i = level - 1;
+  const roster = buildRoster(level);
+
+  return {
+    level,
+    theme: THEMES[i % THEMES.length],
+    roster,
+    bonus: {
+      armor: Math.min(50, i * 25),
+      medkits: Math.min(4, 2 + (level >= 2 ? 1 : 0) + Math.floor(level / 4)),
+      reserve: Math.min(150, i * 30),
+      loot: 16 + level,
+    },
+    hp: Math.min(75 + i * 7, 150),
+    accuracy: Math.min(0.13 + i * 0.027, 0.45),
+    damage: Math.min(5.5 + i * 0.55, 11.5),
+    reaction: Math.max(1.15 - i * 0.1, 0.35),
+    speed: Math.min(3.1 + i * 0.18, 4.9),
+    viewRange: 42 + Math.min(i * 5, 32),
+    maxAttackers: Math.min(2 + Math.floor(i / 3), 5),
+    zoneDps: 1.5 + i * 0.7,
+    zonePace: Math.max(1 - i * 0.05, 0.65),
+    briefing: BRIEFINGS[i] ?? "Elite lobby: faster, tougher, deadlier",
+  };
+}

@@ -1,0 +1,300 @@
+import * as THREE from "three";
+import type { WeaponId } from "./config";
+import { MUZZLE_Z, PALETTES, ball, box, characterMaterial, cyl, gunGeometry, gunMaterial, headgear, merge, type SoldierKind } from "./models";
+import { clamp, damp, lerp } from "./utils";
+
+export interface Pose {
+  speed: number;
+  /** local movement direction: mx = to the soldier's right, mz = forward */
+  mx: number;
+  mz: number;
+  /** 0 stand, 1 crouch, 2 prone (smoothed) */
+  stance: number;
+  lean: number;
+  pitch: number;
+  air: "ground" | "plane" | "fall" | "chute" | "drive";
+  aiming: boolean;
+  /** reload progress 0..1, or -1 */
+  reload: number;
+  /** sprinting: the weapon is carried lowered */
+  sprint: boolean;
+}
+
+const UPPER = 0.3;
+const FORE = 0.3;
+const THIGH = 0.434;
+const SHIN = 0.434;
+const DOWN = new THREE.Vector3(0, -1, 0);
+const GRIP_Z: Record<WeaponId, number> = { rifle: 0.3, smg: 0.22, shotgun: 0.27, sniper: 0.32 };
+
+type Geo = THREE.BufferGeometry;
+const cache = new Map<string, Geo>();
+const cached = (key: string, build: () => Geo) => {
+  let g = cache.get(key);
+  if (!g) cache.set(key, (g = build()));
+  return g;
+};
+
+function torso(kind: SoldierKind) {
+  return cached(`torso-${kind}`, () => {
+    const p = PALETTES[kind];
+    const a = kind === "heavy" ? 1.12 : 1;
+    return merge([
+      box(0.4, 0.2, 0.26, p.pants, [0, 0.02, 0]),
+      box(0.45, 0.08, 0.29, 0x1d1b17, [0, 0.13, 0]),
+      box(0.07, 0.06, 0.02, p.accent, [0, 0.13, 0.15]),
+      box(0.44, 0.24, 0.25, p.jacket, [0, 0.27, 0]),
+      box(0.5, 0.26, 0.28, p.jacket, [0, 0.47, 0]),
+      cyl(0.13, 0.13, 0.56, p.jacket, [0, 0.55, 0], [0, 0, Math.PI / 2]),
+      box(0.5 * a, 0.34, 0.33 * a, p.vest, [0, 0.36, 0]),
+      ...[-0.16, 0, 0.16].map((x) => box(0.12, 0.13, 0.07, p.pack, [x, 0.25, 0.19 * a])),
+      box(0.07, 0.3, 0.34, p.vest, [0.17, 0.52, 0]),
+      box(0.07, 0.3, 0.34, p.vest, [-0.17, 0.52, 0]),
+      box(0.4, 0.44, 0.22, p.pack, [0, 0.36, -0.27]),
+      box(0.3, 0.2, 0.09, p.pack, [0, 0.26, -0.41]),
+      box(0.06, 0.46, 0.02, 0x222018, [0.12, 0.37, -0.385]),
+      box(0.06, 0.46, 0.02, 0x222018, [-0.12, 0.37, -0.385]),
+      cyl(0.085, 0.085, 0.44, p.vest, [0, 0.65, -0.27], [0, 0, Math.PI / 2]),
+    ]);
+  });
+}
+
+/** neck, face and headgear; origin at the base of the neck */
+function head(kind: SoldierKind) {
+  return cached(`head-${kind}`, () => {
+    const p = PALETTES[kind];
+    const g = merge([
+      cyl(0.07, 0.08, 0.1, p.skin, [0, 0.66, 0]),
+      ball(0.142, p.skin, [0, 0.79, 0]),
+      box(0.17, 0.032, 0.02, 0x2a211c, [0, 0.805, 0.137]),
+      ...headgear(kind, p),
+    ]);
+    g.translate(0, -0.66, 0);
+    return g;
+  });
+}
+
+// limb segments hang down -Y from their joint
+const upperArm = (k: SoldierKind) =>
+  cached(`ua-${k}`, () => merge([ball(0.085, PALETTES[k].jacket, [0, 0, 0]), box(0.13, UPPER, 0.13, PALETTES[k].jacket, [0, -UPPER / 2, 0])]));
+const foreArm = (k: SoldierKind) =>
+  cached(`fa-${k}`, () =>
+    merge([
+      ball(0.065, PALETTES[k].jacket, [0, 0, 0]),
+      box(0.105, FORE - 0.05, 0.105, PALETTES[k].jacket, [0, -(FORE - 0.05) / 2, 0]),
+      box(0.1, 0.11, 0.1, PALETTES[k].glove, [0, -FORE, 0]),
+    ]),
+  );
+const thigh = (k: SoldierKind) =>
+  cached(`th-${k}`, () =>
+    merge([
+      box(0.19, THIGH + 0.04, 0.21, PALETTES[k].pants, [0, -THIGH / 2, 0]),
+      box(0.07, 0.17, 0.19, PALETTES[k].vest, [0, -0.2, 0.03]),
+    ]),
+  );
+const shin = (k: SoldierKind) =>
+  cached(`sh-${k}`, () =>
+    merge([
+      ball(0.095, PALETTES[k].pants, [0, 0, 0]),
+      box(0.16, SHIN - 0.04, 0.18, PALETTES[k].pants, [0, -(SHIN - 0.04) / 2, 0]),
+      box(0.17, 0.14, 0.05, PALETTES[k].vest, [0, -0.04, 0.1]),
+      box(0.18, 0.15, 0.3, PALETTES[k].boots, [0, -SHIN + 0.02, 0.05]),
+    ]),
+  );
+
+const vA = new THREE.Vector3();
+const vB = new THREE.Vector3();
+const vC = new THREE.Vector3();
+const vD = new THREE.Vector3();
+
+/** Two-bone inverse kinematics: places a limb from `root` to `target`, bending toward `pole`. */
+function solve(root: THREE.Vector3, target: THREE.Vector3, a: number, b: number, pole: THREE.Vector3, upper: THREE.Object3D, lower: THREE.Object3D) {
+  const dir = vA.copy(target).sub(root);
+  const d = clamp(dir.length(), Math.abs(a - b) + 0.01, a + b - 0.001);
+  dir.normalize();
+  const cos = clamp((a * a + d * d - b * b) / (2 * a * d), -1, 1);
+  const bend = vB.copy(pole).addScaledVector(dir, -pole.dot(dir)).normalize();
+  const joint = vC.copy(root).addScaledVector(dir, a * cos).addScaledVector(bend, a * Math.sqrt(1 - cos * cos));
+  upper.position.copy(root);
+  upper.quaternion.setFromUnitVectors(DOWN, vD.copy(joint).sub(root).normalize());
+  lower.position.copy(joint);
+  lower.quaternion.setFromUnitVectors(DOWN, vD.copy(root).addScaledVector(dir, d).sub(joint).normalize());
+}
+
+export class Soldier {
+  readonly root = new THREE.Group();
+  readonly muzzle = new THREE.Object3D();
+  private readonly spine = new THREE.Group();
+  private readonly neck = new THREE.Group();
+  private readonly gunHolder = new THREE.Group();
+  private readonly gun: THREE.Mesh;
+  private readonly meshes: THREE.Mesh[] = [];
+  private readonly limbs: THREE.Mesh[] = [];
+  private weapon: WeaponId = "rifle";
+  private phase = Math.random() * 6;
+  private amp = 0;
+  private kick = 0;
+  private run = 0;
+  private shadows = true;
+  private sprintK = 0;
+
+  private readonly shoulder = new THREE.Vector3();
+  private readonly hip = new THREE.Vector3();
+  private readonly hand = new THREE.Vector3();
+  private readonly foot = new THREE.Vector3();
+  private readonly pole = new THREE.Vector3();
+
+  constructor(kind: SoldierKind, weapon: WeaponId) {
+    const add = (parent: THREE.Object3D, geo: Geo, mat: THREE.Material = characterMaterial) => {
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      parent.add(mesh);
+      this.meshes.push(mesh);
+      return mesh;
+    };
+    add(this.spine, torso(kind));
+    add(this.neck, head(kind));
+    this.neck.position.y = 0.66;
+    this.gun = add(this.gunHolder, gunGeometry(weapon), gunMaterial);
+    this.gunHolder.add(this.muzzle);
+    this.spine.add(this.neck, this.gunHolder);
+    // order: left arm, right arm, left leg, right leg (upper then lower)
+    for (let i = 0; i < 2; i++) this.limbs.push(add(this.spine, upperArm(kind)), add(this.spine, foreArm(kind)));
+    for (let i = 0; i < 2; i++) this.limbs.push(add(this.root, thigh(kind)), add(this.root, shin(kind)));
+    this.root.add(this.spine);
+    this.root.rotation.order = "YXZ";
+    if (kind === "heavy") this.root.scale.setScalar(1.1);
+    this.setWeapon(weapon);
+    this.animate(0, { speed: 0, mx: 0, mz: 1, stance: 0, lean: 0, pitch: 0, air: "ground", aiming: false, reload: -1, sprint: false });
+  }
+
+  setWeapon(id: WeaponId) {
+    this.weapon = id;
+    this.gun.geometry = gunGeometry(id);
+    this.muzzle.position.set(0, 0.015, MUZZLE_Z[id]);
+  }
+
+  setShadows(on: boolean) {
+    if (on === this.shadows) return;
+    this.shadows = on;
+    for (const m of this.meshes) m.castShadow = on;
+  }
+
+  recoil() {
+    this.kick = 1;
+  }
+
+  /** Falling animation, t = 0 standing .. 1 flat on the ground */
+  die(t: number, stance: number) {
+    const e = t * t;
+    this.root.rotation.x = stance > 1.5 ? 0 : -e * (Math.PI / 2);
+    this.root.rotation.z = stance > 1.5 ? e * 1.1 : 0;
+  }
+
+  animate(dt: number, o: Pose) {
+    this.root.rotation.x = this.root.rotation.z = 0;
+    const ground = o.air === "ground";
+    const fall = o.air === "fall";
+    const chute = o.air === "chute";
+    const drive = o.air === "drive";
+    const prone = ground ? clamp(o.stance - 1, 0, 1) : 0;
+    const crouch = ground ? clamp(o.stance, 0, 1) - prone : 0;
+    this.amp = damp(this.amp, ground ? clamp(o.speed / 4.6, 0, 1.2) : 0, 10, dt);
+    this.run = damp(this.run, ground && o.speed > 5.8 && !o.aiming ? 1 : 0, 9, dt);
+    this.phase += dt * (prone > 0.5 ? o.speed * 5 : o.speed > 0.2 ? 3 + o.speed * 1.35 : 1.4);
+    this.kick = damp(this.kick, 0, 18, dt);
+    this.sprintK = damp(this.sprintK, o.sprint && ground && !o.aiming ? 1 : 0, 10, dt);
+    const stride = Math.min(0.36, o.speed * 0.08) * (1 - crouch * 0.25);
+    const bob = Math.abs(Math.cos(this.phase)) * 0.06 * this.amp + Math.sin(this.phase * 0.5) * 0.006;
+
+    // hips + spine
+    let hipY = lerp(0.93 - this.amp * 0.08, 0.57, crouch) + bob;
+    hipY = lerp(hipY, 0.2, prone);
+    if (drive) hipY = 0.92;
+    if (fall || chute) hipY = 0.93;
+    let spineX = -o.pitch * 0.55 + crouch * 0.28 + this.run * 0.22 + (o.mz > 0.5 ? this.amp * 0.06 : 0);
+    spineX = lerp(spineX, Math.PI / 2 - 0.04, prone);
+    if (fall) spineX = 1.35;
+    if (chute) spineX = 0.05;
+    if (drive) spineX = -0.08;
+    this.spine.position.set(0, hipY, -crouch * 0.08);
+    this.spine.rotation.set(spineX, Math.sin(this.phase) * 0.09 * this.amp * (1 - prone), o.lean * 0.34 * (1 - prone));
+    this.neck.rotation.x = lerp(-o.pitch * 0.35 - crouch * 0.2, -1.35, prone) - (fall ? 1.1 : 0);
+    this.neck.rotation.z = -o.lean * 0.12;
+
+    // weapon
+    const armed = ground;
+    this.gunHolder.visible = armed;
+    const aim = o.aiming ? 1 : 0;
+    const dip = o.reload >= 0 ? Math.sin(Math.min(1, o.reload) * Math.PI) : 0;
+    const g = this.gunHolder;
+    g.position.set(lerp(-0.12, -0.06, aim), lerp(0.4, 0.55, aim), 0.3 - this.kick * 0.06);
+    g.position.x = lerp(g.position.x, -0.02, this.run);
+    g.position.y = lerp(g.position.y, 0.34, this.run);
+    g.position.y = lerp(g.position.y, 0.8, prone);
+    g.position.z = lerp(g.position.z, -0.1, prone);
+    // sprinting carries the weapon lowered
+    g.position.y -= this.sprintK * 0.14;
+    g.rotation.set(
+      -o.pitch - spineX - this.kick * 0.07 + this.run * 0.35 + this.sprintK * 0.7,
+      this.run * 0.75 + this.sprintK * 0.35,
+      dip * 0.55,
+    );
+
+    // arms
+    const gripZ = GRIP_Z[this.weapon];
+    for (let side = 0; side < 2; side++) {
+      const s = side === 0 ? 1 : -1; // +X is the soldier's left
+      this.shoulder.set(0.29 * s, 0.55, 0);
+      this.pole.set(s, -0.7, -0.4);
+      if (prone > 0.5) this.pole.set(s, -0.2, 1);
+      if (armed) {
+        if (s < 0) this.hand.set(0, -0.08, -0.1);
+        else this.hand.set(0.02, -0.04, gripZ);
+        this.hand.applyEuler(g.rotation).add(g.position);
+        if (s > 0 && dip > 0) this.hand.lerp(vA.set(0.12, 0.08, 0.2), dip);
+      } else if (fall) {
+        this.hand.set(0.68 * s, 0.75 + Math.sin(this.phase * 9 + s) * 0.02, 0.05);
+        this.pole.set(0, -1, -0.3);
+      } else if (chute) {
+        this.hand.set(0.3 * s, 1.08, 0.08);
+        this.pole.set(s, 0, -0.2);
+      } else {
+        this.hand.set(0.17 * s, 0.34, 0.5);
+      }
+      solve(this.shoulder, this.hand, UPPER, FORE, this.pole, this.limbs[side * 2], this.limbs[side * 2 + 1]);
+    }
+
+    // legs
+    for (let side = 0; side < 2; side++) {
+      const s = side === 0 ? 1 : -1;
+      const ph = this.phase + (side === 0 ? 0 : Math.PI);
+      const swing = Math.sin(ph);
+      const lift = Math.max(0, Math.cos(ph));
+      this.hip.set(0.12 * s, hipY, -crouch * 0.08);
+      this.foot.set(
+        0.14 * s + crouch * 0.05 * s - o.mx * swing * stride,
+        0.08 + lift * (0.14 + this.run * 0.2) * this.amp,
+        o.mz * swing * stride + crouch * (s > 0 ? 0.24 : -0.26),
+      );
+      this.pole.set(0.12 * s, 0, 1);
+      if (crouch > 0.5 && s < 0) this.pole.set(-0.1, -0.6, 1);
+      if (prone > 0) {
+        vA.set(0.26 * s, 0.11, -1.05 + swing * 0.16 * this.amp);
+        this.foot.lerp(vA, prone);
+        this.pole.lerp(vB.set(s, 0.1, 0), prone);
+      }
+      if (fall) {
+        this.foot.set(0.32 * s, 0.95 + swing * 0.02, -0.82);
+        this.pole.set(0.2 * s, -1, 0);
+      } else if (chute) {
+        this.foot.set(0.15 * s, 0.08 + (s > 0 ? 0.05 : 0), 0.1 + Math.sin(this.phase + s) * 0.05);
+      } else if (drive) {
+        this.foot.set(0.18 * s, 0.6, 0.72);
+        this.pole.set(0.1 * s, 1, 0.3);
+      }
+      solve(this.hip, this.foot, THIGH, SHIN, this.pole, this.limbs[4 + side * 2], this.limbs[5 + side * 2]);
+    }
+  }
+}

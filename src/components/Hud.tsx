@@ -1,0 +1,450 @@
+import { useCallback } from "react";
+import { WEAPONS } from "../game/config";
+import type { Game } from "../game/engine";
+import type { HudState } from "../game/store";
+import { cn } from "../utils/cn";
+import { Icon, WeaponIcon } from "./Icons";
+
+const TOAST_TONES = {
+  info: "text-white",
+  warn: "text-[#ff7a5c]",
+  good: "text-[#8fe06a]",
+  gold: "text-pubg",
+};
+
+function Counter({ value, label }: { value: number; label: string }) {
+  return (
+    <div className="flex items-stretch overflow-hidden rounded-sm font-display text-xl leading-none shadow-lg sm:text-2xl short:text-lg">
+      <span className="min-w-8 bg-black/65 px-2 py-1 text-center text-white">{value}</span>
+      <span className="bg-white/85 px-2 py-1 text-neutral-900">{label}</span>
+    </div>
+  );
+}
+
+function ProgressRing({ value, label }: { value: number; label: string }) {
+  const C = 2 * Math.PI * 22;
+  return (
+    <div className="absolute left-1/2 top-[61%] flex -translate-x-1/2 flex-col items-center gap-1">
+      <svg width="54" height="54" viewBox="0 0 54 54" className="-rotate-90">
+        <circle cx="27" cy="27" r="22" fill="rgba(0,0,0,0.45)" stroke="rgba(255,255,255,0.2)" strokeWidth="5" />
+        <circle cx="27" cy="27" r="22" fill="none" stroke="#fff" strokeWidth="5" strokeDasharray={C} strokeDashoffset={C * (1 - value)} />
+      </svg>
+      <span className="text-shadow text-xs font-bold tracking-[0.25em]">{label}</span>
+    </div>
+  );
+}
+
+export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
+  const { touch, weapon, phase } = hud;
+  const def = WEAPONS[weapon];
+  const ammo = hud.arsenal.find((a) => a.id === weapon) ?? { mag: 0, reserve: 0 };
+  const playing = phase === "playing" && !hud.dying;
+  const onFoot = playing && hud.air === 0 && hud.vehicle !== "driving";
+  const low = Math.max(0, (45 - hud.health) / 45);
+
+  const compassRef = useCallback((el: HTMLCanvasElement | null) => { game.overlay.compass = el; }, [game]);
+  const minimapRef = useCallback((el: HTMLCanvasElement | null) => { game.overlay.minimap = el; }, [game]);
+  const bigmapRef = useCallback((el: HTMLCanvasElement | null) => { game.overlay.bigmap = el; }, [game]);
+  const crosshairRef = useCallback((el: HTMLDivElement | null) => { game.overlay.crosshair = el; }, [game]);
+  const tagsRef = useCallback((el: HTMLDivElement | null) => { game.overlay.tags = el; }, [game]);
+  const dmgRef = useCallback((el: HTMLDivElement | null) => { game.overlay.dmgnums = el; }, [game]);
+  const damageRef = useCallback((el: HTMLDivElement | null) => { game.overlay.damage = el; }, [game]);
+
+  const minimap = (
+    <button
+      type="button"
+      aria-label="Open map"
+      onPointerDown={(e) => e.preventDefault()}
+      onClick={() => game.toggleMap()}
+      className="pointer-events-auto relative block overflow-hidden border-2 border-white/45 bg-black/40 shadow-xl"
+    >
+      <canvas
+        ref={minimapRef}
+        className={cn("block", touch ? "h-28 w-28 sm:h-36 sm:w-36 short:h-[104px] short:w-[104px]" : "h-48 w-48 short:h-36 short:w-36")}
+      />
+      <span className="absolute left-1 top-0.5 text-[10px] font-bold text-white/80">N ↑</span>
+    </button>
+  );
+
+  const nadeCard = (
+    <div className="flex gap-1">
+      <button
+        type="button"
+        tabIndex={-1}
+        onPointerDown={(e) => e.preventDefault()}
+        onClick={() => game.input.press("lethal")}
+        className="pointer-events-auto flex flex-1 items-center justify-center gap-1 rounded-sm border border-white/20 bg-black/55 px-1.5 py-0.5 text-xs font-bold"
+      >
+        <Icon name="grenade" className="h-4 w-4 text-[#ffb45a]" />
+        {hud.lethal === "frag" ? `FRAG ${hud.frags}` : `SMOKE ${hud.smokes}`}
+        {!touch && <kbd className="rounded bg-white/15 px-1 text-[10px]">G</kbd>}
+      </button>
+      <button
+        type="button"
+        tabIndex={-1}
+        onPointerDown={(e) => e.preventDefault()}
+        onClick={() => game.input.press("tactical")}
+        className="pointer-events-auto flex flex-1 items-center justify-center gap-1 rounded-sm border border-white/20 bg-black/55 px-1.5 py-0.5 text-xs font-bold"
+      >
+        <Icon name="grenade" className="h-4 w-4 text-[#c9ced3]" />
+        {hud.tactical === "frag" ? `FRAG ${hud.frags}` : `SMOKE ${hud.smokes}`}
+        {!touch && <kbd className="rounded bg-white/15 px-1 text-[10px]">Q</kbd>}
+      </button>
+    </div>
+  );
+
+  const weaponCards = hud.arsenal.map((a, i) => (
+    <button
+      key={a.id}
+      type="button"
+      tabIndex={-1}
+      onPointerDown={(e) => e.preventDefault()}
+      onClick={() => game.selectWeapon(a.id)}
+      className={cn(
+        "pointer-events-auto relative flex flex-1 flex-col items-center rounded-sm border px-1 pb-0.5 pt-1 transition-colors",
+        a.id === weapon ? "border-pubg bg-black/70 text-white" : "border-white/15 bg-black/40 text-white/55",
+      )}
+    >
+      {!touch && <span className="absolute left-1 top-0 text-[10px] font-bold text-white/50">{i + 1}</span>}
+      <WeaponIcon id={a.id} className="h-4 w-10 sm:h-5 sm:w-14 short:h-4" />
+      <span className="text-[10px] font-bold leading-tight">
+        {WEAPONS[a.id].name} · {a.mag + a.reserve}
+      </span>
+    </button>
+  ));
+
+  return (
+    <div className="pointer-events-none absolute inset-0 overflow-hidden">
+      {/* damage / zone screen effects */}
+      {low > 0 && (
+        <div
+          className={cn("absolute inset-0", hud.health < 25 && "animate-pulse")}
+          style={{ boxShadow: `inset 0 0 ${80 + low * 120}px rgba(170,0,0,${0.25 + low * 0.65})` }}
+        />
+      )}
+      {hud.outside && <div className="absolute inset-0 bg-blue-600/20 shadow-[inset_0_0_140px_rgba(30,100,255,0.85)]" />}
+
+      <div ref={tagsRef} className="absolute inset-0" />
+      <div ref={dmgRef} className="absolute inset-0">
+        {Array.from({ length: 14 }, (_, i) => (
+          <span key={i} className="dmgnum" />
+        ))}
+      </div>
+
+      {hud.scoped && (
+        <div className="scope absolute inset-0">
+          <svg className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2" width="78vmin" height="78vmin" viewBox="0 0 100 100">
+            <g stroke="rgba(0,0,0,0.9)" strokeWidth="0.35">
+              <line x1="0" y1="50" x2="100" y2="50" />
+              <line x1="50" y1="0" x2="50" y2="100" />
+            </g>
+            <g fill="rgba(0,0,0,0.9)">
+              {[30, 40, 60, 70].map((x) => (
+                <circle key={`h${x}`} cx={x} cy="50" r="0.9" />
+              ))}
+              {[30, 40, 60, 70].map((y) => (
+                <circle key={`v${y}`} cx="50" cy={y} r="0.9" />
+              ))}
+              <circle cx="50" cy="50" r="1.1" fill="#e8402f" />
+            </g>
+          </svg>
+        </div>
+      )}
+
+      <div
+        ref={crosshairRef}
+        data-target="0"
+        className={cn(
+          "crosshair",
+          weapon === "shotgun" && "crosshair-ring",
+          (hud.scoped || hud.aiming || !onFoot || hud.downed >= 0) && "opacity-0",
+        )}
+      >
+        <i /><i /><i /><i /><b />
+      </div>
+
+      {onFoot && hud.aiming && !hud.scoped && hud.downed < 0 && (
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+          <div className="reddot">
+            <span />
+          </div>
+        </div>
+      )}
+
+      {hud.marker && (
+        <div key={hud.marker.id} className={cn("hitmarker", hud.marker.kind)}>
+          <i /><i /><i /><i />
+        </div>
+      )}
+      {hud.pop && (
+        <div key={hud.pop.id} className="pop text-shadow absolute left-1/2 top-[56%] whitespace-nowrap font-display text-2xl tracking-wide text-pubg short:text-xl">
+          {hud.pop.text}
+        </div>
+      )}
+
+      <div ref={damageRef} className="absolute inset-0">
+        {Array.from({ length: 6 }, (_, i) => (
+          <span key={i} className="damage-arc" />
+        ))}
+      </div>
+
+      {/* compass */}
+      <div className="absolute left-1/2 top-2 flex -translate-x-1/2 flex-col items-center">
+        <canvas ref={compassRef} className={cn("h-8", touch ? "w-[min(300px,34vw)] portrait:w-[50vw]" : "w-[min(440px,42vw)]")} />
+        <span className="text-shadow text-[11px] font-bold tracking-[0.3em] text-white/85">{hud.location}</span>
+      </div>
+
+      {/* score, level, zone */}
+      <div className="absolute left-2 top-2 flex items-start gap-2 sm:left-4 sm:top-3 portrait:top-16">
+        {touch && (
+          <>
+            <button
+              type="button"
+              aria-label="Pause"
+              onClick={() => game.pause()}
+              className="pointer-events-auto flex h-10 w-10 items-center justify-center rounded-sm border border-white/30 bg-black/55"
+            >
+              <Icon name="pause" className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              aria-label="Inspect weapon"
+              onClick={() => game.input.press("inspect")}
+              className="pointer-events-auto flex h-10 items-center rounded-sm border border-white/30 bg-black/55 px-2 text-xs font-bold tracking-wider"
+            >
+              INSP
+            </button>
+          </>
+        )}
+        <div className="text-shadow leading-none">
+          <div className="text-[11px] font-bold tracking-[0.2em] text-white/80">{hud.mode === "campaign" ? `LEVEL ${hud.level}` : hud.mode === "ffa" ? "SOLO" : "TEAM"}</div>
+          <div className="font-display text-3xl text-pubg sm:text-4xl short:text-2xl">{hud.score.toLocaleString()}</div>
+          {hud.zoneLabel && (
+            <div className={cn("mt-1 inline-flex items-center gap-1.5 rounded-sm bg-black/50 px-2 py-1 text-[11px] font-bold tracking-wider", hud.zoneWarn && "text-[#6fb0ff]")}>
+              <span className="h-2 w-2 rounded-full border-2 border-[#4b93ff]" />
+              {hud.zoneLabel}
+            </div>
+          )}
+        </div>
+        {!touch && (
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label="Pause"
+            onPointerDown={(e) => e.preventDefault()}
+            onClick={() => game.pause()}
+            className="pointer-events-auto ml-1 flex h-9 w-9 items-center justify-center rounded-sm border border-white/25 bg-black/50 hover:bg-black/80"
+          >
+            <Icon name="pause" className="h-3.5 w-3.5" />
+          </button>
+        )}
+      </div>
+
+      {/* alive / kills / feed (+ minimap on touch) */}
+      <div className="absolute right-2 top-2 flex items-start gap-2 sm:right-4 sm:top-3 portrait:top-16">
+        <div className="flex flex-col items-end gap-1">
+          <div className={cn("flex gap-2", touch && "flex-col items-end gap-1 sm:flex-row")}>
+            <Counter value={hud.alive} label="ALIVE" />
+            <Counter value={hud.kills} label="KILLS" />
+          </div>
+          {hud.team.length > 0 && (
+            <ul className="mt-1 w-44 border border-white/20 bg-black/55 px-2 py-1 text-[11px] font-bold leading-4">
+              {hud.team.map((m) => (
+                <li key={m.name} className="flex items-center gap-1.5">
+                  <span className="w-20 truncate">{m.name}</span>
+                  <span className="h-1.5 flex-1 bg-white/15">
+                    <span className="block h-full bg-[#4db2ff]" style={{ width: `${m.alive ? Math.min(100, m.hp) : 0}%` }} />
+                  </span>
+                  <span className="w-8 text-right text-white/70">{m.alive ? `${m.kills} K` : "DOWN"}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+          <ul className="mt-1 flex flex-col items-end gap-1">
+            {hud.feed.map((f) => (
+              <li key={f.id} className="feed flex items-center gap-1.5 whitespace-nowrap rounded-sm bg-black/55 px-2 py-0.5 text-xs font-semibold sm:text-sm">
+                <span className={f.killer === "You" ? "text-pubg" : "text-[#ffb4a8]"}>{f.killer}</span>
+                <span className="hidden text-white/60 sm:inline">{f.weapon}</span>
+                {f.headshot && <span className="text-[#ff6a55]">◉</span>}
+                <span className="text-white/60">⟶</span>
+                <span>{f.victim}</span>
+                <span className="text-white/45">{f.distance}m</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+        {touch && minimap}
+      </div>
+
+      {!touch && (
+        <div className="absolute bottom-4 right-4 flex flex-col items-end gap-2">
+          <div className="flex w-28 flex-col gap-1 short:hidden">
+            {weaponCards}
+            {nadeCard}
+          </div>
+          {minimap}
+        </div>
+      )}
+
+      {/* announcements */}
+      {hud.toast && (
+        <div key={hud.toast.id} className="toast text-shadow absolute left-1/2 top-[17%] w-[92vw] max-w-2xl text-center short:top-[19%] portrait:top-[23%]">
+          <div className={cn("font-display text-3xl leading-none tracking-wide sm:text-5xl short:text-3xl", TOAST_TONES[hud.toast.tone])}>
+            {hud.toast.title}
+          </div>
+          {hud.toast.sub && <div className="mt-1 text-sm font-bold tracking-wider text-white/90 sm:text-base">{hud.toast.sub}</div>}
+        </div>
+      )}
+
+      {hud.reload >= 0 && playing && <ProgressRing value={hud.reload} label="RELOADING" />}
+      {hud.heal >= 0 && playing && <ProgressRing value={hud.heal} label="HEALING" />}
+      {hud.plating >= 0 && playing && <ProgressRing value={hud.plating} label="ARMOR PLATE" />}
+
+      {/* vitals + weapons */}
+      <div className={cn("absolute bottom-2 left-1/2 flex -translate-x-1/2 flex-col items-center gap-1.5 sm:bottom-4", touch ? "w-[min(270px,36vw)] portrait:w-[70vw]" : "w-[min(420px,44vw)]")}>
+        {touch && <div className="flex w-full justify-center gap-1">{weaponCards}</div>}
+
+        <div className="text-shadow flex items-baseline gap-2 leading-none">
+          <span className={cn("font-display text-4xl sm:text-5xl short:text-3xl", ammo.mag <= def.mag * 0.25 && "text-[#ff6a55]")}>{ammo.mag}</span>
+          <span className="font-display text-xl text-white/65">/ {ammo.reserve}</span>
+          <span className="text-[11px] font-bold tracking-[0.2em] text-white/60">{def.mode}</span>
+          {touch && <span className="ml-1 self-center">{nadeCard}</span>}
+        </div>
+
+        <div className="flex w-full items-end gap-2">
+          <div className="flex items-center gap-1 rounded-sm bg-black/55 px-1.5 py-1 text-sm font-bold">
+            <Icon name="medkit" className="h-4 w-4 text-[#ff6a6a]" />
+            {hud.medkits}
+            {!touch && <kbd className="ml-0.5 rounded bg-white/15 px-1 text-[10px]">H</kbd>}
+          </div>
+          <div className="flex items-center gap-1 rounded-sm bg-black/55 px-1.5 py-1 text-sm font-bold">
+            <Icon name="vest" className="h-4 w-4 text-[#6fb7ff]" />
+            {hud.plates}
+            {!touch && <kbd className="ml-0.5 rounded bg-white/15 px-1 text-[10px]">4</kbd>}
+          </div>
+          <div className="flex-1">
+            <div className="mb-0.5 flex h-1.5 items-center gap-1">
+              <div className="h-full flex-1 bg-black/45">
+                <div className="h-full bg-[#4ea8ff] transition-[width] duration-150" style={{ width: `${hud.armor}%` }} />
+              </div>
+            </div>
+            <div className="relative h-4 border border-white/40 bg-black/55">
+              <div
+                className={cn("h-full transition-[width] duration-150", hud.health > 50 ? "bg-white/90" : hud.health > 25 ? "bg-[#f2b33d]" : "bg-[#e8402f]")}
+                style={{ width: `${Math.max(0, hud.health)}%` }}
+              />
+              <span className="absolute inset-0 flex items-center justify-center text-[11px] font-bold text-white mix-blend-difference">
+                {Math.max(0, hud.health)}
+              </span>
+            </div>
+          </div>
+          <div className="w-16 text-right text-[10px] font-bold leading-tight tracking-wider text-white/70">
+            <div className="text-pubg">{hud.stateName}</div>
+            {hud.lean !== 0 && <div>PEEK {hud.lean < 0 ? "‹" : "›"}</div>}
+            {hud.helmet && <div className="text-[#8fe06a]">HELMET</div>}
+          </div>
+        </div>
+      </div>
+
+      {!touch && (
+        <div className="text-shadow absolute bottom-4 left-4 hidden text-xs font-semibold leading-5 text-white/65 lg:block">
+          <div><kbd className="key">WASD</kbd> move <kbd className="key">Shift</kbd> sprint <kbd className="key">C</kbd> crouch <kbd className="key">Z</kbd> prone</div>
+          <div><kbd className="key">LMB</kbd> fire <kbd className="key">RMB</kbd> scope <kbd className="key">Q</kbd><kbd className="key">E</kbd> peek <kbd className="key">R</kbd> reload</div>
+          <div><kbd className="key">G</kbd> throw <kbd className="key">F</kbd> drive <kbd className="key">M</kbd> map <kbd className="key">P</kbd> pause</div>
+        </div>
+      )}
+
+      {playing && (hud.air !== 0) && (
+        <div className="absolute bottom-[23%] left-1/2 flex -translate-x-1/2 flex-col items-center gap-2 portrait:bottom-[42%]">
+          {hud.air !== 1 && <span className="text-shadow font-display text-3xl">{hud.altitude} m</span>}
+          <span className="text-shadow whitespace-nowrap text-sm font-bold tracking-widest">
+            {hud.air === 1
+              ? hud.canJump ? (touch ? "CHOOSE YOUR DROP" : "PRESS SPACE TO JUMP") : "APPROACHING THE ISLAND…"
+              : hud.air === 2
+                ? touch ? "PUSH STICK TO GLIDE · LOOK DOWN TO DIVE" : "WASD TO GLIDE · LOOK DOWN TO DIVE · SPACE OPENS CHUTE"
+                : "STEER TO YOUR LANDING SPOT"}
+          </span>
+          {touch && ((hud.air === 1 && hud.canJump) || hud.air === 2) && (
+            <button type="button" onClick={() => game.input.press("jump")} className="pointer-events-auto rounded-sm bg-pubg px-6 py-1.5 font-display text-2xl text-black">
+              {hud.air === 1 ? "JUMP" : "OPEN CHUTE"}
+            </button>
+          )}
+        </div>
+      )}
+
+      {playing && hud.doorPrompt && !touch && (
+        <div className="absolute left-1/2 top-[63%] -translate-x-1/2 whitespace-nowrap rounded-sm bg-black/70 px-3 py-1 text-sm font-bold">
+          {hud.doorPrompt}
+        </div>
+      )}
+      {playing && hud.sliding && (
+        <div className="text-shadow absolute left-1/2 top-[60%] -translate-x-1/2 font-display text-2xl tracking-widest text-pubg">SLIDE</div>
+      )}
+      {playing && hud.vehicle === "enter" && !touch && (
+        <div className="absolute left-1/2 top-[63%] -translate-x-1/2 whitespace-nowrap rounded-sm bg-black/70 px-3 py-1 text-sm font-bold">
+          <kbd className="key">F</kbd> Drive buggy
+        </div>
+      )}
+      {playing && hud.vehicle === "driving" && (
+        <div className="text-shadow absolute left-1/2 top-[62%] -translate-x-1/2 text-center">
+          <span className="font-display text-4xl">{hud.speed}</span> <span className="text-xs font-bold">KM/H</span>
+          {!touch && <div className="text-xs font-bold text-white/70">F to get out · Shift to boost</div>}
+        </div>
+      )}
+
+      {hud.needsClick && !hud.mapOpen && (
+        <div className="absolute left-1/2 top-[68%] -translate-x-1/2 whitespace-nowrap rounded bg-black/70 px-4 py-1.5 text-center text-sm font-bold tracking-wide">
+          Click to aim with the mouse <span className="text-white/60">· or use ← → ↑ ↓ + J</span>
+        </div>
+      )}
+
+      {hud.downed >= 0 && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center bg-red-900/25">
+          <div className="font-display text-6xl text-[#ff6a55]">DOWNED</div>
+          <div className="text-lg font-bold">{hud.downed}s until you bleed out</div>
+          <div className="text-sm font-semibold text-white/80">{hud.reviving ? "A team-mate is reviving you…" : "Crawl to a team-mate"}</div>
+        </div>
+      )}
+
+      {hud.invOpen && (
+        <div className="pointer-events-auto absolute left-2 top-1/2 w-56 -translate-y-1/2 border-l-4 border-pubg bg-black/80 p-3 text-sm short:left-4">
+          <div className="mb-1 font-display text-xl tracking-wider">INVENTORY</div>
+          {hud.team.length > 0 && (
+            <div className="mb-2 border-b border-white/15 pb-1">
+              {hud.team.map((m) => (
+                <div key={m.name} className="flex justify-between font-bold">
+                  <span>{m.name}</span>
+                  <span className={m.alive ? "text-[#8fe06a]" : "text-[#ff6a55]"}>{m.alive ? `${m.hp} HP` : "DOWN"}</span>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="space-y-0.5 font-semibold text-white/85">
+            {hud.arsenal.map((a) => (
+              <div key={a.id} className="flex justify-between">
+                <span>{a.id.toUpperCase()}</span>
+                <span>{a.mag} / {a.reserve}</span>
+              </div>
+            ))}
+            <div className="flex justify-between"><span>Armor plates</span><span>{hud.plates}</span></div>
+            <div className="flex justify-between"><span>Medkits</span><span>{hud.medkits}</span></div>
+            <div className="flex justify-between"><span>Frag grenades</span><span>{hud.frags}</span></div>
+            <div className="flex justify-between"><span>Smoke grenades</span><span>{hud.smokes}</span></div>
+          </div>
+          <div className="mt-1 text-[11px] text-white/50">Tab to close</div>
+        </div>
+      )}
+
+      {hud.mapOpen && (
+        <div className="pointer-events-auto absolute inset-0 flex items-center justify-center bg-black/55" onClick={() => game.toggleMap()}>
+          <div className="border-2 border-white/60 shadow-2xl">
+            <canvas ref={bigmapRef} className="block h-[min(84vh,92vw)] w-[min(84vh,92vw)]" />
+          </div>
+          <span className="absolute bottom-2 text-xs font-bold tracking-widest text-white/80">
+            {touch ? "TAP TO CLOSE" : "PRESS M OR CLICK TO CLOSE"}
+          </span>
+        </div>
+      )}
+    </div>
+  );
+}

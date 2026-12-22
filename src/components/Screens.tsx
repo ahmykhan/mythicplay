@@ -1,0 +1,745 @@
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { rankOf, type Profile } from "../game/accounts";
+import { getLevel, WEAPONS, WEAPON_ORDER } from "../game/config";
+import { PERKS } from "../game/loadout";
+import type { Game } from "../game/engine";
+import { MAX_PLAYERS } from "../game/net";
+import type { HudState, Results, Toast as ToastData } from "../game/store";
+import type { Loadout } from "../game/loadout";
+import type { Nade, Perk } from "../game/types";
+import { cn } from "../utils/cn";
+import { Icon, WeaponIcon } from "./Icons";
+
+function Button({ children, onClick, primary, className }: { children: ReactNode; onClick: () => void; primary?: boolean; className?: string }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={cn(
+        "pointer-events-auto rounded-sm px-6 py-2 font-display text-2xl tracking-wider transition active:scale-95 short:py-1 short:text-xl",
+        primary ? "bg-pubg text-neutral-900 shadow-[0_4px_0_#9a6b00] hover:bg-[#ffbb1c]" : "border border-white/30 bg-black/55 text-white hover:bg-white/15",
+        className,
+      )}
+    >
+      {children}
+    </button>
+  );
+}
+
+function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.code === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  return (
+    <div className="pointer-events-auto absolute inset-0 z-20 flex items-center justify-center bg-black/70 p-3 backdrop-blur-sm">
+      <div className="max-h-full w-full max-w-2xl overflow-y-auto border-t-4 border-pubg bg-[#171b1f] p-5 shadow-2xl short:p-3">
+        <div className="mb-3 flex items-center justify-between short:mb-1">
+          <h2 className="font-display text-3xl tracking-wide short:text-2xl">{title}</h2>
+          <button type="button" onClick={onClose} className="rounded-sm border border-white/25 px-3 py-1 text-sm font-bold hover:bg-white/10">
+            CLOSE ✕
+          </button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function Toggle({ label, value, on, off, onChange }: { label: string; value: boolean; on: string; off: string; onChange: (v: boolean) => void }) {
+  return (
+    <div className="flex items-center justify-between gap-4">
+      <span className="font-bold">{label}</span>
+      <div className="flex overflow-hidden rounded-sm border border-white/25 text-sm font-bold">
+        {[true, false].map((v) => (
+          <button
+            key={String(v)}
+            type="button"
+            onClick={() => onChange(v)}
+            className={cn("w-20 py-1", value === v ? "bg-pubg text-neutral-900" : "bg-black/40 text-white/70")}
+          >
+            {v ? on : off}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function SettingsPanel({ game, hud }: { game: Game; hud: HudState }) {
+  const s = hud.settings;
+  return (
+    <div className="space-y-3 short:space-y-2">
+      <label className="flex items-center justify-between gap-4">
+        <span className="font-bold">Look sensitivity</span>
+        <span className="flex items-center gap-2">
+          <input
+            type="range"
+            min={0.3}
+            max={2.5}
+            step={0.1}
+            value={s.sensitivity}
+            onChange={(e) => game.updateSettings({ sensitivity: Number(e.target.value) })}
+            className="w-36 accent-[#f2a900]"
+          />
+          <span className="w-8 text-right text-sm tabular-nums">{s.sensitivity.toFixed(1)}</span>
+        </span>
+      </label>
+      <Toggle label="Sound" value={s.sound} on="ON" off="OFF" onChange={(v) => game.updateSettings({ sound: v })} />
+      <Toggle label="Touch auto-fire" value={s.autoFire} on="ON" off="OFF" onChange={(v) => game.updateSettings({ autoFire: v })} />
+      <Toggle label="Graphics" value={s.quality === "high"} on="HIGH" off="LOW" onChange={(v) => game.updateSettings({ quality: v ? "high" : "low" })} />
+    </div>
+  );
+}
+
+function toggleFullscreen() {
+  if (document.fullscreenElement) void document.exitFullscreen?.();
+  else void document.documentElement.requestFullscreen?.().catch(() => undefined);
+}
+
+const KEYBOARD: [string, string][] = [
+  ["W A S D", "Move / steer / drive"],
+  ["Mouse  /  ← → ↑ ↓", "Look and aim"],
+  ["Left click  /  J", "Fire"],
+  ["Right click  /  K", "Aim down sights / scope"],
+  ["E  /  X", "Peek right / left"],
+  ["Space", "Jump from plane · open chute · mantle low walls"],
+  ["V", "Inspect weapon"],
+  ["Shift + C", "Slide"],
+  ["F", "Open / close doors · drive · open airdrop"],
+  ["4", "Use armor plate"],
+  ["Shift  /  C  /  Z", "Sprint / crouch / prone"],
+  ["R  /  H", "Reload / medkit"],
+  ["G  /  Q", "Throw lethal / tactical grenade"],
+  ["B  /  middle mouse", "Melee"],
+  ["Tab", "Inventory / squad status"],
+  ["F", "Enter or leave a buggy"],
+  ["1–4  /  Wheel", "Switch weapon"],
+  ["M  /  P or Esc", "Map / pause"],
+];
+
+const TOUCH: [string, string][] = [
+  ["Left stick", "Move — push far up to sprint"],
+  ["Drag the screen", "Look around"],
+  ["Bullet buttons", "Shoot (drag while holding to aim)"],
+  ["Scope", "Aim down sights"],
+  ["Curved arrows", "Peek left / right"],
+  ["Jump · Crouch · Prone", "Dodge and take cover"],
+  ["Grenade", "Throw (tap the card to swap type)"],
+  ["Car button", "Enter or leave a buggy"],
+  ["Weapon cards · Minimap", "Switch weapon · open map"],
+];
+
+function HowToPlay() {
+  const table = (title: string, rows: [string, string][]) => (
+    <div>
+      <h3 className="mb-1 font-display text-xl text-pubg">{title}</h3>
+      <dl className="space-y-1 text-sm">
+        {rows.map(([k, v]) => (
+          <div key={k} className="flex justify-between gap-3 border-b border-white/10 pb-1">
+            <dt className="whitespace-pre font-bold">{k}</dt>
+            <dd className="text-right text-white/70">{v}</dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  );
+  return (
+    <>
+      <p className="mb-3 text-sm text-white/80">
+        Jump from the plane, steer your skydive, land, loot and be the <b className="text-pubg">last one standing</b>. Bots fight
+        each other as well as you. There is no enemy radar: listen for footsteps and gunfire. Lie prone to stay hidden, peek
+        around cover, and use smoke to cross open ground. Sprint builds into a tac-sprint, crouching while sprinting slides,
+        and jumping at a low wall mantles you onto it. Thin walls can be shot through.
+      </p>
+      <div className="grid gap-4 sm:grid-cols-2">
+        {table("Keyboard & mouse", KEYBOARD)}
+        {table("Touch", TOUCH)}
+      </div>
+      <h3 className="mb-1 mt-4 font-display text-xl text-[#7ab8ff]">Online</h3>
+      <p className="text-sm text-white/70">
+        Create a room and share the 4-letter code with up to {MAX_PLAYERS - 1} friends. The host picks <b>Solo</b> (no teams,
+        everyone fights everyone) or <b>Team vs bots</b>, and how many bots join. The host's device runs the match, so it needs
+        to keep the game open.
+      </p>
+    </>
+  );
+}
+
+export function Toast({ toast }: { toast: ToastData }) {
+  return (
+    <div className="toast pointer-events-none absolute left-1/2 top-3 z-30 max-w-[92vw] rounded-sm border-l-4 border-pubg bg-black/85 px-4 py-2 text-center">
+      <div className="font-display text-xl leading-none">{toast.title}</div>
+      {toast.sub && <div className="text-xs font-bold text-white/75">{toast.sub}</div>}
+    </div>
+  );
+}
+
+const field =
+  "pointer-events-auto w-full rounded-sm border border-white/30 bg-black/55 px-3 py-2 text-base font-bold outline-none placeholder:text-white/35 focus:border-pubg short:py-1";
+
+function Title({ compact }: { compact?: boolean }) {
+  return (
+    <header>
+      <div className="inline-block whitespace-nowrap bg-pubg px-2 text-[10px] font-bold tracking-[0.18em] text-neutral-900 sm:text-sm sm:tracking-[0.35em]">
+        3D BATTLE ROYALE SHOOTER
+      </div>
+      <h1 className={cn("title font-display font-bold leading-[0.85] short:text-5xl", compact ? "text-6xl sm:text-7xl" : "text-7xl sm:text-9xl")}>
+        LAST {compact ? null : <br />}
+        <span className="text-pubg">ZONE</span>
+      </h1>
+    </header>
+  );
+}
+
+export function AuthScreen({ game, hud }: { game: Game; hud: HudState }) {
+  const [tab, setTab] = useState<"login" | "register" | "import">("login");
+  const [name, setName] = useState("");
+  const [password, setPassword] = useState("");
+  const [code, setCode] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setError("");
+    setBusy(true);
+    try {
+      if (tab === "import") {
+        setName(game.accounts.importCode(code));
+        setTab("login");
+        setError("Account added. Now log in with its password.");
+      } else if (tab === "login") await game.login(name, password);
+      else await game.register(name, password);
+    } catch (err) {
+      setError((err as Error).message);
+    }
+    setBusy(false);
+  };
+
+  return (
+    <div className="pointer-events-auto absolute inset-0 overflow-y-auto bg-gradient-to-r from-black/80 via-black/40 to-transparent portrait:bg-black/55">
+      <div className="flex min-h-full flex-col justify-center gap-4 p-5 sm:p-10 short:flex-row short:items-center short:justify-start short:gap-8 short:p-4">
+        <Title />
+        <form onSubmit={submit} className="w-full max-w-xs space-y-2 short:space-y-1.5">
+          <div className="flex overflow-hidden rounded-sm border border-white/25 text-sm font-bold">
+            {(["login", "register", "import"] as const).map((t) => (
+              <button
+                key={t}
+                type="button"
+                onClick={() => {
+                  setTab(t);
+                  setError("");
+                }}
+                className={cn("flex-1 py-1.5", tab === t ? "bg-pubg text-neutral-900" : "bg-black/50 text-white/70")}
+              >
+                {t === "login" ? "LOG IN" : t === "register" ? "NEW ACCOUNT" : "SAVE CODE"}
+              </button>
+            ))}
+          </div>
+          {tab === "import" ? (
+            <textarea value={code} onChange={(e) => setCode(e.target.value)} rows={3} placeholder="Paste your save code (LZ1.…)" className={cn(field, "text-xs")} />
+          ) : (
+            <>
+              <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Player name" autoComplete="username" maxLength={14} className={field} />
+              <input
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                type="password"
+                placeholder="Password"
+                autoComplete={tab === "login" ? "current-password" : "new-password"}
+                className={field}
+              />
+            </>
+          )}
+          {error && <p className="text-sm font-bold text-[#ff9a7a]">{error}</p>}
+          <button type="submit" disabled={busy} className="w-full rounded-sm bg-pubg py-1.5 font-display text-2xl tracking-wider text-neutral-900 disabled:opacity-50">
+            {busy ? "…" : tab === "login" ? "LOG IN" : tab === "register" ? "CREATE ACCOUNT" : "ADD ACCOUNT"}
+          </button>
+          <button type="button" onClick={() => game.playAsGuest()} className="w-full rounded-sm border border-white/30 bg-black/55 py-1 font-display text-xl tracking-wider">
+            PLAY AS GUEST
+          </button>
+          <p className="text-[11px] font-semibold leading-tight text-white/55">
+            {hud.persistent
+              ? "Accounts and progress are saved in this browser. Use your save code to move them to another device."
+              : "This window blocks storage, so progress will only last until you close it."}
+          </p>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+function ProfileCard({ profile, onOpen }: { profile: Profile; onOpen: () => void }) {
+  const rank = rankOf(profile.xp);
+  return (
+    <button type="button" onClick={onOpen} className="pointer-events-auto w-44 border-r-4 border-pubg bg-black/65 px-3 py-2 text-right hover:bg-black/80">
+      <div className="truncate font-display text-2xl leading-none">{profile.name}</div>
+      <div className="text-[11px] font-bold tracking-widest text-pubg">{rank.name.toUpperCase()}</div>
+      <div className="my-1 h-1.5 bg-white/15">
+        <div className="h-full bg-pubg" style={{ width: `${Math.min(100, rank.progress * 100)}%` }} />
+      </div>
+      <div className="text-[11px] font-bold text-white/65">
+        {profile.wins} wins · {profile.kills} kills
+      </div>
+    </button>
+  );
+}
+
+function ProfilePanel({ game, profile }: { game: Game; profile: Profile }) {
+  const [code, setCode] = useState("");
+  const [copied, setCopied] = useState(false);
+  const stats: [string, string | number][] = [
+    ["Matches", profile.matches],
+    ["Wins", profile.wins],
+    ["Kills", profile.kills],
+    ["K/D", (profile.kills / Math.max(1, profile.deaths)).toFixed(2)],
+    ["Headshots", profile.headshots],
+    ["Best score", profile.best.toLocaleString()],
+    ["Level unlocked", profile.unlocked],
+    ["XP", profile.xp.toLocaleString()],
+  ];
+  return (
+    <div className="space-y-3">
+      <div className="grid grid-cols-4 gap-1">
+        {stats.map(([label, value]) => (
+          <div key={label} className="bg-black/45 py-1.5 text-center">
+            <div className="font-display text-2xl leading-none">{value}</div>
+            <div className="text-[10px] font-bold uppercase tracking-wider text-white/55">{label}</div>
+          </div>
+        ))}
+      </div>
+      {profile.guest ? (
+        <p className="text-sm text-white/70">You are playing as a guest. Log out and create an account to get a password and a save code.</p>
+      ) : (
+        <div>
+          <Button
+            onClick={() => {
+              const value = game.accounts.exportCode();
+              setCode(value);
+              navigator.clipboard?.writeText(value).then(() => setCopied(true), () => undefined);
+            }}
+            className="!text-lg"
+          >
+            {copied ? "SAVE CODE COPIED ✓" : "GET SAVE CODE"}
+          </Button>
+          {code && <textarea readOnly value={code} rows={3} onFocus={(e) => e.target.select()} className={cn(field, "mt-2 text-[10px]")} />}
+          <p className="mt-1 text-xs text-white/55">Paste this code under “Save code” on another device, then log in with your password.</p>
+        </div>
+      )}
+      <Button onClick={() => game.logout()} className="!text-lg">
+        LOG OUT
+      </Button>
+    </div>
+  );
+}
+
+function LoadoutPanel({ game, hud }: { game: Game; hud: HudState }) {
+  const l = hud.loadout;
+  const set = (partial: Partial<Loadout>) => game.setLoadout({ ...l, ...partial });
+  const weaponRow = (slot: "primary" | "secondary") => (
+    <div className="grid grid-cols-4 gap-1">
+      {WEAPON_ORDER.map((id) => (
+        <button
+          key={id}
+          type="button"
+          onClick={() => set({ [slot]: id, ...(slot === "primary" && l.secondary === id ? { secondary: l.primary } : {}), ...(slot === "secondary" && l.primary === id ? { primary: l.secondary } : {}) } as Partial<Loadout>)}
+          className={cn(
+            "rounded-sm border px-1 py-1.5 text-center",
+            l[slot] === id ? "border-pubg bg-pubg text-neutral-900" : "border-white/25 bg-black/45 text-white/75",
+          )}
+        >
+          <WeaponIcon id={id} className="mx-auto h-5 w-12" />
+          <span className="text-[10px] font-bold">{WEAPONS[id].name}</span>
+        </button>
+      ))}
+    </div>
+  );
+  const nadeRow = (slot: "lethal" | "tactical") => (
+    <div className="flex gap-1">
+      {(["frag", "smoke"] as Nade[]).map((n) => (
+        <button
+          key={n}
+          type="button"
+          onClick={() => set({ [slot]: n } as Partial<Loadout>)}
+          className={cn("flex-1 rounded-sm border py-1 text-sm font-bold", l[slot] === n ? "border-pubg bg-pubg text-neutral-900" : "border-white/25 bg-black/45 text-white/75")}
+        >
+          {n === "frag" ? "FRAG" : "SMOKE"}
+        </button>
+      ))}
+    </div>
+  );
+  return (
+    <div className="space-y-3">
+      <div>
+        <div className="mb-1 text-xs font-bold tracking-widest text-white/60">PRIMARY WEAPON</div>
+        {weaponRow("primary")}
+      </div>
+      <div>
+        <div className="mb-1 text-xs font-bold tracking-widest text-white/60">SECONDARY WEAPON</div>
+        {weaponRow("secondary")}
+      </div>
+      <div className="grid grid-cols-2 gap-2">
+        <div>
+          <div className="mb-1 text-xs font-bold tracking-widest text-white/60">LETHAL (G)</div>
+          {nadeRow("lethal")}
+        </div>
+        <div>
+          <div className="mb-1 text-xs font-bold tracking-widest text-white/60">TACTICAL (Q)</div>
+          {nadeRow("tactical")}
+        </div>
+      </div>
+      <div>
+        <div className="mb-1 text-xs font-bold tracking-widest text-white/60">PERK</div>
+        <div className="grid grid-cols-3 gap-1">
+          {PERKS.map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              onClick={() => set({ perk: p.id as Perk })}
+              className={cn("rounded-sm border px-1 py-1.5 text-left", l.perk === p.id ? "border-pubg bg-pubg text-neutral-900" : "border-white/25 bg-black/45 text-white/75")}
+            >
+              <div className="text-sm font-bold leading-tight">{p.name}</div>
+              <div className="text-[10px] leading-tight opacity-75">{p.desc}</div>
+            </button>
+          ))}
+        </div>
+      </div>
+      <p className="text-xs text-white/55">Your loadout applies to solo levels and online rooms. Keys 1 and 2 switch between primary and secondary.</p>
+    </div>
+  );
+}
+
+export function MainMenu({ game, hud }: { game: Game; hud: HudState }) {
+  const [panel, setPanel] = useState<"help" | "settings" | "profile" | "loadout" | null>(null);
+  const [code, setCode] = useState("");
+  const profile = hud.profile;
+  const unlocked = profile?.unlocked ?? 1;
+  const [level, setLevel] = useState(unlocked);
+  const cfg = getLevel(level);
+
+  useEffect(() => {
+    if (panel) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.repeat || e.target instanceof HTMLButtonElement || e.target instanceof HTMLInputElement) return;
+      if (e.code === "Enter" || e.code === "NumpadEnter") game.startCampaign(level);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [game, panel, level]);
+
+  const join = () => void game.joinRoom(code);
+  const arrow = "pointer-events-auto w-10 rounded-sm border border-white/30 bg-black/55 font-display text-2xl disabled:opacity-30";
+
+  return (
+    <div className="pointer-events-none absolute inset-0">
+      <div className="absolute inset-0 bg-gradient-to-r from-black/75 via-black/25 to-transparent portrait:bg-gradient-to-t portrait:from-black/85 portrait:via-transparent portrait:to-black/55" />
+      <div className="relative flex h-full flex-col justify-between gap-2 p-5 sm:p-10 short:p-3">
+        <div className="flex items-start justify-between gap-3">
+          <Title />
+          <div className="flex flex-col items-end gap-2">
+            {profile && <ProfileCard profile={profile} onOpen={() => setPanel("profile")} />}
+            {document.fullscreenEnabled && (
+              <button
+                type="button"
+                onClick={toggleFullscreen}
+                className="pointer-events-auto flex items-center gap-1.5 rounded-sm border border-white/30 bg-black/50 px-3 py-1 text-xs font-bold tracking-widest hover:bg-white/10"
+              >
+                <Icon name="fullscreen" className="h-3 w-3" /> FULLSCREEN
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="flex w-full max-w-sm flex-col gap-2 portrait:mx-auto short:max-w-[300px] short:gap-1.5">
+          <div className="flex gap-1.5">
+            <button type="button" aria-label="Previous level" disabled={level <= 1} onClick={() => setLevel(level - 1)} className={arrow}>
+              ‹
+            </button>
+            <Button primary onClick={() => game.startCampaign(level)} className="flex-1 !px-2 !text-3xl short:!text-2xl">
+              SOLO · LEVEL {level}
+            </Button>
+            <button type="button" aria-label="Next level" disabled={level >= unlocked} onClick={() => setLevel(level + 1)} className={arrow}>
+              ›
+            </button>
+          </div>
+          <p className="text-shadow text-center text-xs font-bold text-white/70">
+            {cfg.roster.length} bots · {cfg.theme.name} · no teams
+          </p>
+          <div className="flex gap-1.5">
+            <Button onClick={() => game.createRoom()} className="flex-1 !px-2 !text-xl !text-[#7ab8ff]">
+              {hud.busy ? "…" : "CREATE ROOM"}
+            </Button>
+            <input
+              value={code}
+              onChange={(e) => setCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 4))}
+              onKeyDown={(e) => e.key === "Enter" && join()}
+              placeholder="CODE"
+              aria-label="Room code"
+              spellCheck={false}
+              className={cn(field, "!w-24 !px-1 text-center font-display !text-xl tracking-[0.2em]")}
+            />
+            <Button onClick={join} className="!px-3 !text-xl">
+              JOIN
+            </Button>
+          </div>
+          <div className="flex gap-1.5">
+            <Button onClick={() => setPanel("loadout")} className="flex-1 !px-2 !text-lg !text-pubg">
+              LOADOUT
+            </Button>
+            <Button onClick={() => setPanel("help")} className="flex-1 !px-2 !text-lg">
+              HOW TO PLAY
+            </Button>
+            <Button onClick={() => setPanel("settings")} className="flex-1 !px-2 !text-lg">
+              SETTINGS
+            </Button>
+          </div>
+        </div>
+      </div>
+
+      {panel === "help" && (
+        <Modal title="HOW TO PLAY" onClose={() => setPanel(null)}>
+          <HowToPlay />
+        </Modal>
+      )}
+      {panel === "settings" && (
+        <Modal title="SETTINGS" onClose={() => setPanel(null)}>
+          <SettingsPanel game={game} hud={hud} />
+        </Modal>
+      )}
+      {panel === "loadout" && (
+        <Modal title="LOADOUT" onClose={() => setPanel(null)}>
+          <LoadoutPanel game={game} hud={hud} />
+        </Modal>
+      )}
+      {panel === "profile" && profile && (
+        <Modal title={profile.name.toUpperCase()} onClose={() => setPanel(null)}>
+          <ProfilePanel game={game} profile={profile} />
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+export function LobbyScreen({ game, hud }: { game: Game; hud: HudState }) {
+  const host = hud.online === "host";
+  const canStart = hud.lobby.length + hud.botCount >= 2;
+  const chip = (active: boolean) =>
+    cn("pointer-events-auto flex-1 rounded-sm border py-1 text-sm font-bold", active ? "border-pubg bg-pubg text-neutral-900" : "border-white/25 bg-black/45 text-white/70", !host && "pointer-events-none");
+
+  return (
+    <div className="pointer-events-auto absolute inset-0 overflow-y-auto bg-black/55">
+      <div className="flex min-h-full flex-col items-center justify-center gap-3 p-4 short:flex-row short:gap-6">
+        <div className="text-center">
+          <div className="inline-block bg-[#7ab8ff] px-2 text-xs font-bold tracking-[0.35em] text-neutral-900">ONLINE ROOM</div>
+          <h2 className="font-display text-7xl leading-none tracking-widest text-pubg short:text-6xl">{hud.roomCode}</h2>
+          <p className="max-w-xs text-sm font-semibold text-white/80">
+            {host ? "Friends enter this code on their main menu." : "You're in. The host starts the match."}
+          </p>
+        </div>
+
+        <div className="w-full max-w-sm space-y-2">
+          <ul className="max-h-40 overflow-y-auto border-t-4 border-pubg bg-[#171b1f]/90 px-3 py-1 short:max-h-32">
+            {hud.lobby.map((p) => (
+              <li key={p.id} className="flex items-center gap-2 border-b border-white/10 py-1 last:border-0">
+                <span className="w-12 text-[10px] font-bold tracking-widest text-white/50">{p.id === 0 ? "HOST" : "PLAYER"}</span>
+                <span className="flex-1 font-display text-xl leading-none">{p.name}</span>
+                {p.id === hud.myId && <span className="text-xs font-bold text-pubg">YOU</span>}
+              </li>
+            ))}
+            {hud.lobby.length < 2 && <li className="animate-pulse py-1 text-sm text-white/50">Waiting for friends…</li>}
+          </ul>
+          <div className="flex gap-1.5">
+            <button type="button" onClick={() => game.setLobby({ mode: "ffa" })} className={chip(hud.lobbyMode === "ffa")}>
+              SOLO — NO TEAMS
+            </button>
+            <button type="button" onClick={() => game.setLobby({ mode: "team" })} className={chip(hud.lobbyMode === "team")}>
+              TEAM VS BOTS
+            </button>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="w-12 text-xs font-bold text-white/60">BOTS</span>
+            {[0, 5, 10, 18].map((n) => (
+              <button key={n} type="button" onClick={() => game.setLobby({ bots: n })} className={chip(hud.botCount === n)}>
+                {n}
+              </button>
+            ))}
+          </div>
+          <div className="flex gap-2">
+            {host ? (
+              <Button primary onClick={() => canStart && game.hostStart()} className={cn("flex-[1.6]", !canStart && "opacity-40")}>
+                START MATCH
+              </Button>
+            ) : (
+              <div className="flex flex-[1.6] items-center justify-center rounded-sm border border-white/25 bg-black/45 font-display text-xl tracking-wider text-white/70">
+                <span className="animate-pulse">WAITING FOR HOST…</span>
+              </div>
+            )}
+            <Button onClick={() => game.toMenu()} className="flex-1 !text-xl">
+              LEAVE
+            </Button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function PauseMenu({ game, hud }: { game: Game; hud: HudState }) {
+  const [help, setHelp] = useState(false);
+  const online = hud.online !== "off";
+
+  useEffect(() => {
+    // while online the game itself handles P / Esc
+    if (help || online) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.repeat && (e.code === "KeyP" || e.code === "Escape")) {
+        e.preventDefault();
+        game.resume();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [game, help, online]);
+
+  return (
+    <div className="pointer-events-auto absolute inset-0 z-10 flex items-center justify-center bg-black/65 p-3 backdrop-blur-sm">
+      <div className="max-h-full w-full max-w-sm overflow-y-auto border-t-4 border-pubg bg-[#171b1f]/95 p-5 shadow-2xl short:max-w-xl short:p-3">
+        <div className="mb-3 flex items-baseline justify-between">
+          <h2 className="font-display text-4xl tracking-wide short:text-3xl">{online ? "MENU" : "PAUSED"}</h2>
+          <span className="text-sm font-bold text-white/60">{online ? "The match keeps running" : `LEVEL ${hud.level} · ${hud.themeName}`}</span>
+        </div>
+        <div className="flex flex-col gap-4 short:flex-row short:items-center">
+          <div className="flex flex-1 flex-col gap-2">
+            <Button primary onClick={() => game.resume()}>
+              RESUME
+            </Button>
+            {!online && <Button onClick={() => game.retry()}>RESTART LEVEL</Button>}
+            {hud.online === "host" && <Button onClick={() => game.backToRoom()}>END MATCH</Button>}
+            <Button onClick={() => setHelp(true)}>CONTROLS</Button>
+            <Button onClick={() => game.toMenu()}>{online ? "LEAVE ROOM" : "QUIT TO MENU"}</Button>
+          </div>
+          <div className="flex-1 border-t border-white/10 pt-3 short:border-l short:border-t-0 short:pl-4 short:pt-0">
+            <SettingsPanel game={game} hud={hud} />
+          </div>
+        </div>
+      </div>
+      {help && (
+        <Modal title="CONTROLS" onClose={() => setHelp(false)}>
+          <HowToPlay />
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+
+export function ResultsScreen({ game, hud, results }: { game: Game; hud: HudState; results: Results }) {
+  const { won, mode } = results;
+  const campaign = mode === "campaign";
+  const [ready, setReady] = useState(false);
+
+  useEffect(() => {
+    // short delay so a held fire button can't skip the screen
+    const timer = window.setTimeout(() => setReady(true), 900);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  useEffect(() => {
+    if (!ready || !campaign) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.repeat) return;
+      if (e.code === "Enter" || e.code === "NumpadEnter") {
+        e.preventDefault();
+        if (won) game.nextLevel();
+        else game.retry();
+      } else if (e.code === "Escape") game.toMenu();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [ready, campaign, won, game]);
+
+  const act = (fn: () => void) => () => ready && fn();
+  const next = getLevel(results.level + 1);
+
+  return (
+    <div className={cn("results pointer-events-auto absolute inset-0 z-10 overflow-y-auto", won ? "bg-black/65" : "bg-gradient-to-b from-black/85 via-[#2a0d0a]/65 to-black/85")}>
+      <div className="flex min-h-full flex-col items-center justify-center gap-3 p-4 short:gap-1.5 short:p-2">
+        <div className="text-center">
+          <h2 className={cn("title font-display text-5xl font-bold leading-none sm:text-7xl short:text-4xl", won ? "text-pubg" : "text-white")}>
+            {won ? "WINNER WINNER CHICKEN DINNER!" : "BETTER LUCK NEXT TIME!"}
+          </h2>
+          <div className="mt-1 text-sm font-bold tracking-[0.2em] text-white/80">
+            {campaign ? `LEVEL ${results.level}` : mode === "ffa" ? "SOLO SHOWDOWN" : "TEAM MATCH"} · RANK{" "}
+            <span className="font-display text-2xl text-pubg">#{results.rank}</span> / {results.field}
+          </div>
+          {!campaign && (
+            <div className="text-sm font-bold text-[#8fc4ff]">{results.winner ? `Winner: ${results.winner}` : "Match still in progress…"}</div>
+          )}
+        </div>
+
+        <div className="flex w-full max-w-md flex-col gap-3 short:max-w-2xl short:flex-row short:items-stretch short:gap-2">
+          <div className="grid flex-1 grid-cols-4 gap-1 short:grid-cols-2">
+            {[
+              ["KILLS", results.kills],
+              ["HEADSHOTS", results.headshots],
+              ["ACCURACY", `${Math.round(results.accuracy * 100)}%`],
+              ["SURVIVED", clock(results.time)],
+            ].map(([label, value]) => (
+              <div key={label} className="flex flex-col justify-center border-b-2 border-pubg bg-black/55 py-2 text-center short:py-1">
+                <div className="font-display text-3xl leading-none short:text-2xl">{value}</div>
+                <div className="text-[10px] font-bold tracking-widest text-white/60">{label}</div>
+              </div>
+            ))}
+          </div>
+          <div className="flex-1 bg-black/55 px-4 py-2 text-sm font-semibold">
+            {results.lines.map(([label, value]) => (
+              <div key={label} className="flex justify-between">
+                <span className="text-white/70">{label}</span>
+                <span className="tabular-nums">+{value.toLocaleString()}</span>
+              </div>
+            ))}
+            <div className="mt-1 flex items-baseline justify-between border-t border-white/20 pt-1">
+              <span className="font-bold tracking-widest">SCORE</span>
+              <span className="font-display text-3xl text-pubg short:text-2xl">{results.total.toLocaleString()}</span>
+            </div>
+            <div className="flex justify-between text-xs text-white/60">
+              <span>+{results.xp} XP saved</span>
+              {results.newBest && <b className="text-[#8fe06a]">★ NEW PERSONAL BEST</b>}
+            </div>
+          </div>
+        </div>
+
+        {campaign && won && (
+          <p className="text-shadow max-w-2xl text-center text-xs font-bold text-white/85">
+            Next: {next.roster.length} bots · {next.theme.name} · <span className="text-[#ff9a7a]">{next.briefing}</span>
+          </p>
+        )}
+
+        <div className={cn("flex w-full max-w-md flex-wrap justify-center gap-2 transition-opacity", !ready && "opacity-40")}>
+          {campaign && (
+            <Button primary onClick={act(() => (won ? game.nextLevel() : game.retry()))} className="min-w-full short:min-w-48">
+              {won ? `NEXT LEVEL ${results.level + 1} ▶` : "RETRY LEVEL ↻"}
+            </Button>
+          )}
+          {hud.online === "host" && (
+            <Button primary onClick={act(() => game.backToRoom())} className="min-w-full short:min-w-48">
+              {results.winner ? "BACK TO ROOM" : "END MATCH FOR ALL"}
+            </Button>
+          )}
+          {hud.online === "guest" && (
+            <div className="flex min-w-full items-center justify-center py-1 font-display text-xl tracking-wider text-white/70 short:min-w-48">
+              <span className="animate-pulse">WAITING FOR HOST…</span>
+            </div>
+          )}
+          <Button onClick={act(() => game.toMenu())} className="flex-1 !text-xl">
+            {campaign ? "MENU" : "LEAVE ROOM"}
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}

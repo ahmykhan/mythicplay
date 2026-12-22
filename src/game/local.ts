@@ -1,0 +1,1148 @@
+import * as THREE from "three";
+import { Actor, CHUTE, FALL, GROUND, PLANE, bodyHeight, descend, eyeHeight } from "./actor";
+import type { AudioEngine } from "./audio";
+import { WEAPONS, WEAPON_ORDER, type LevelConfig, type WeaponId } from "./config";
+import type { Effects } from "./effects";
+import { gunGeometry, MUZZLE_Z } from "./models";
+import type { Action, Input } from "./input";
+import type { LootType } from "./models";
+import { slotOrder, type Loadout } from "./loadout";
+import type { Vehicle } from "./props";
+import type { Nade, Perk, Req } from "./types";
+import { TAU, clamp, damp, lerp, rand, wrapAngle } from "./utils";
+import type { World } from "./world";
+
+const HEAL_TIME = 2.8;
+const PLATE_TIME = 1.2;
+const SLIDE_CD = 2.5;
+const MANTLE_TIME = 0.45;
+const INSPECT_TIME = 1.6;
+
+export type PState =
+  | "idle" | "walk" | "sprint" | "tacsprint" | "crouch" | "crouchwalk" | "slide" | "jump" | "fall"
+  | "mantle" | "ads" | "hipfire" | "reload" | "grenade" | "melee" | "downed" | "dead";
+
+export interface LocalDeps {
+  input: Input;
+  world: World;
+  effects: Effects;
+  audio: AudioEngine;
+  camera: THREE.PerspectiveCamera;
+  vehicles: Vehicle[];
+  actors: Actor[];
+  req: (r: Req) => void;
+  marker: (kind: "hit" | "head") => void;
+  dmg: (pos: THREE.Vector3, amount: number, head: boolean) => void;
+  door: (i: number) => void;
+  say: (title: string, sub: string, tone: "info" | "warn") => void;
+  stats: { shots: number; hits: number };
+}
+
+export interface LocalFrame {
+  mt: number;
+  plane: THREE.Vector3;
+  planeYaw: number;
+  window: [number, number];
+  blocked: boolean;
+  autoFire: boolean;
+  sensitivity: number;
+}
+
+const perWeapon = (fn: (id: WeaponId) => number) =>
+  Object.fromEntries(WEAPON_ORDER.map((id) => [id, fn(id)])) as Record<WeaponId, number>;
+
+const smooth = (t: number) => t * t * (3 - 2 * t);
+
+/** Everything that belongs to the person at this device: controls, inventory, camera. */
+export class LocalPlayer {
+  readonly me: Actor;
+  private readonly d: LocalDeps;
+  readonly loadout: Loadout;
+  readonly perk: Perk;
+  readonly slots: WeaponId[];
+  state: PState = "idle";
+  yaw = 0;
+  pitch = -0.6;
+  mag = perWeapon((id) => WEAPONS[id].mag);
+  reserve: Record<WeaponId, number>;
+  medkits: number;
+  plates = 2;
+  frags = 0;
+  smokes = 0;
+  heal = -1;
+  plateT = -1;
+  aimT = 0;
+  canJump = false;
+  nearVehicle = -1;
+  nearAirdrop = false;
+  onTarget = false;
+  shake = 0;
+  slideT = 0;
+  tacSprint = false;
+  sprinting = false;
+  private cooldown = 0;
+  private switchT = 0;
+  private reloadT = 0;
+  private throwT = 0;
+  private meleeT = 0;
+  private inspectT = 0;
+  private recoil = 0;
+  private recoilSide = 1;
+  private bloom = 0;
+  private vy = 0;
+  private grounded = true;
+  private keyHold = 0;
+  private step = 0;
+  private orbit = 0;
+  private driveSpeed = 0;
+  private firing = false;
+  private sprintTime = 0;
+  private sprintOut = 0;
+  private sprintCancel = false;
+  private raiseT = 1;
+  private slideCd = 0;
+  private slideYaw = 0;
+  private slideK = 0;
+  private adsBlockT = 0;
+  private mantleT = 0;
+  private readonly mantleFrom = new THREE.Vector3();
+  private readonly mantleTo = new THREE.Vector3();
+  private breathT = 0;
+  private breathCd = 0;
+  private landDip = 0;
+  private wallK = 0;
+  private t = 0;
+
+  /* first-person view-model */
+  private readonly view = new THREE.Group();
+  private readonly viewGun: THREE.Mesh;
+  private readonly viewMuzzle = new THREE.Object3D();
+  private walkCycle = 0;
+  private swayX = 0;
+  private swayY = 0;
+  private lastYaw = 0;
+  private lastPitch = 0;
+  private viewKick = 0;
+  private meleeK = 0;
+
+  private readonly forward = new THREE.Vector3();
+  private readonly right = new THREE.Vector3();
+  private readonly v1 = new THREE.Vector3();
+  private readonly v2 = new THREE.Vector3();
+
+  constructor(me: Actor, deps: LocalDeps, cfg: LevelConfig, campaign: boolean, yaw: number, loadout: Loadout) {
+    this.me = me;
+    this.d = deps;
+    this.loadout = loadout;
+    this.perk = loadout.perk;
+    this.slots = slotOrder(loadout);
+    this.yaw = yaw;
+    this.lastYaw = yaw;
+    me.weapon = loadout.primary;
+    const bonus = campaign ? cfg.bonus.reserve : 30;
+    this.reserve = perWeapon((id) => Math.min(WEAPONS[id].maxReserve, WEAPONS[id].reserve + bonus));
+    this.medkits = campaign ? cfg.bonus.medkits : 2;
+    if (loadout.lethal === "frag") this.frags = 2;
+    else this.smokes = 2;
+    if (loadout.tactical === "frag") this.frags += 1;
+    else this.smokes += 1;
+
+    this.viewGun = new THREE.Mesh(gunGeometry(me.weapon), new THREE.MeshLambertMaterial({ vertexColors: true }));
+    this.viewGun.scale.setScalar(0.62);
+    this.viewMuzzle.position.set(0, 0.015, MUZZLE_Z[me.weapon]);
+    this.view.add(this.viewGun, this.viewMuzzle);
+    this.buildHands();
+    this.view.visible = false;
+    deps.camera.add(this.view);
+  }
+
+  /** Arms and gloves gripping the view-model gun. */
+  private buildHands() {
+    const sleeve = 0x7d8f55;
+    const glove = 0x232323;
+    const limb = (a: [number, number, number], b: [number, number, number], t: number, color: number) => {
+      const va = new THREE.Vector3(...a);
+      const vb = new THREE.Vector3(...b);
+      const dir = vb.clone().sub(va);
+      const g = new THREE.BoxGeometry(t, dir.length(), t);
+      g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize()));
+      const mid = va.add(vb).multiplyScalar(0.5);
+      g.translate(mid.x, mid.y, mid.z);
+      this.view.add(new THREE.Mesh(g, new THREE.MeshLambertMaterial({ color })));
+    };
+    const hand = (p: [number, number, number]) => {
+      const g = new THREE.BoxGeometry(0.085, 0.09, 0.13);
+      g.translate(...p);
+      this.view.add(new THREE.Mesh(g, new THREE.MeshLambertMaterial({ color: glove })));
+    };
+    // right forearm to the grip, left forearm to the foregrip
+    limb([0.4, -0.52, -0.08], [0.2, -0.24, -0.6], 0.085, sleeve);
+    limb([-0.36, -0.5, -0.14], [0.2, -0.2, -0.42], 0.085, sleeve);
+    hand([0.2, -0.23, -0.62]);
+    hand([0.2, -0.19, -0.4]);
+  }
+
+  get sliding() {
+    return this.slideT > 0;
+  }
+
+  /* -------------------------------------------------------------- loot */
+
+  grant(loot: LootType) {
+    this.d.audio.pickup();
+    if (loot === "medkit") {
+      this.medkits = Math.min(6, this.medkits + 1);
+      return "+1 MEDKIT";
+    }
+    if (loot === "plate") {
+      this.plates = Math.min(6, this.plates + 1);
+      return "+1 ARMOR PLATE";
+    }
+    if (loot === "frag") {
+      this.frags = Math.min(5, this.frags + 2);
+      return "+2 FRAG GRENADES";
+    }
+    if (loot === "smoke") {
+      this.smokes = Math.min(5, this.smokes + 2);
+      return "+2 SMOKE GRENADES";
+    }
+    if (loot === "armor") return "+50 ARMOR VEST";
+    if (loot === "helmet") return "LEVEL 3 HELMET";
+    for (const id of WEAPON_ORDER) this.reserve[id] = Math.min(WEAPONS[id].maxReserve, this.reserve[id] + WEAPONS[id].ammoPickup);
+    return "+ AMMO";
+  }
+
+  refill() {
+    for (const id of WEAPON_ORDER) {
+      this.reserve[id] = WEAPONS[id].maxReserve;
+      this.mag[id] = WEAPONS[id].mag;
+    }
+    this.medkits = Math.min(6, this.medkits + 3);
+    this.plates = Math.min(6, this.plates + 3);
+    this.frags = 5;
+    this.smokes = 3;
+    this.reloadT = 0;
+    this.d.audio.heal();
+  }
+
+  hurt() {
+    this.shake = Math.max(this.shake, 0.24);
+    this.d.audio.hurt();
+    this.d.effects.burst(this.v1.copy(this.me.pos).setY(this.me.pos.y + 1), 0x9c1717, 4, 2, 0.045);
+  }
+
+  /* -------------------------------------------------------------- update */
+
+  update(dt: number, f: LocalFrame) {
+    const { input } = this.d;
+    const me = this.me;
+    this.t += dt;
+    this.updateLook(dt, f);
+    this.nearVehicle = -1;
+    this.nearAirdrop = false;
+    this.canJump = false;
+    if (!me.alive) {
+      this.heal = -1;
+      me.veh = -1;
+      this.state = "dead";
+      return;
+    }
+    if (me.air === PLANE) {
+      me.pos.copy(f.plane);
+      me.yaw = f.planeYaw;
+      this.canJump = f.mt > Math.max(1, f.window[0]) && f.mt <= f.window[1];
+      const jump = input.consume("jump");
+      if ((this.canJump && jump && !f.blocked) || f.mt > f.window[1]) {
+        me.air = FALL;
+        this.d.audio.swap();
+      }
+      this.state = "fall";
+      return;
+    }
+    if (me.air === FALL || me.air === CHUTE) {
+      this.updateSkydive(dt, f);
+      this.state = "fall";
+      return;
+    }
+    if (me.veh >= 0) this.updateDriving(dt, f);
+    else if (me.downed) this.updateDowned(dt, f);
+    else {
+      this.updateMovement(dt, f);
+      this.updateWeapons(dt, f);
+    }
+    this.updateHealing(dt);
+    this.computeState();
+  }
+
+  private computeState() {
+    const me = this.me;
+    if (!me.alive) this.state = "dead";
+    else if (me.downed) this.state = "downed";
+    else if (this.mantleT > 0) this.state = "mantle";
+    else if (this.slideT > 0) this.state = "slide";
+    else if (!this.grounded) this.state = this.vy > 0 ? "jump" : "fall";
+    else if (this.throwT > 0) this.state = "grenade";
+    else if (this.meleeT > 0) this.state = "melee";
+    else if (this.reloadT > 0) this.state = "reload";
+    else if (this.aimT > 0.5) this.state = "ads";
+    else if (this.firing) this.state = "hipfire";
+    else if (this.tacSprint) this.state = "tacsprint";
+    else if (this.sprinting) this.state = "sprint";
+    else if (me.stance === 1) this.state = me.speed > 0.3 ? "crouchwalk" : "crouch";
+    else if (me.stance === 2) this.state = "crouchwalk";
+    else this.state = me.speed > 0.3 ? "walk" : "idle";
+  }
+
+  private updateLook(dt: number, f: LocalFrame) {
+    const { input, camera } = this.d;
+    const look = input.takeLook();
+    if (!this.me.alive || f.blocked) return;
+    const zoom = clamp(camera.fov / this.baseFov(), 0.2, 1);
+    const sticky = this.onTarget && input.lookSource !== "mouse" ? 0.65 : 1;
+    const sens = f.sensitivity * zoom * sticky;
+    this.yaw -= look.x * 0.0023 * sens;
+    this.pitch -= look.y * 0.002 * sens;
+    const k = input.keyLook();
+    this.keyHold = k.x || k.y ? this.keyHold + dt : 0;
+    const rate = lerp(1.2, 2.9, clamp(this.keyHold / 0.55, 0, 1)) * sens;
+    this.yaw -= k.x * rate * dt;
+    this.pitch += k.y * rate * 0.5 * dt;
+    this.pitch = clamp(this.pitch, this.me.air === GROUND ? -1.1 : -1.35, this.me.stance === 2 ? 0.6 : 0.95);
+  }
+
+  private updateSkydive(dt: number, f: LocalFrame) {
+    const me = this.me;
+    const move = f.blocked ? { x: 0, y: 0 } : this.d.input.move();
+    const fx = Math.sin(this.yaw);
+    const fz = Math.cos(this.yaw);
+    me.yaw = this.yaw;
+    me.speed = 0;
+    if (this.d.input.consume("jump") && me.air === FALL && !f.blocked) {
+      me.air = CHUTE;
+      this.d.audio.swap();
+    }
+    const dive = me.air === FALL && move.y > 0 ? clamp(-this.pitch / 1.1, 0, 1) : 0;
+    const wasFalling = me.air === FALL;
+    const landed = descend(me, this.d.world, dt, fx * move.y - fz * move.x, fz * move.y + fx * move.x, dive);
+    if (wasFalling && me.air === CHUTE) this.d.audio.land();
+    if (landed) {
+      me.landedAt = f.mt;
+      this.grounded = true;
+      this.vy = 0;
+      this.pitch = -0.05;
+      this.adsBlockT = 0.4;
+      this.landDip = 1;
+      this.d.effects.burst(me.pos, 0xb29d78, 18, 3, 0.1);
+      this.d.audio.land();
+      this.d.input.consume("jump");
+    }
+  }
+
+  private updateDriving(dt: number, f: LocalFrame) {
+    const me = this.me;
+    const { input, world, vehicles } = this.d;
+    const v = vehicles[me.veh];
+    input.consume("jump");
+    if (!v || input.consume("use")) {
+      this.exitVehicle();
+      return;
+    }
+    const move = f.blocked ? { x: 0, y: 0, sprint: false } : input.move();
+    const top = move.sprint ? 19 : 14;
+    if (move.y > 0.1) this.driveSpeed = Math.min(top, this.driveSpeed + 9 * move.y * dt);
+    else if (move.y < -0.1) this.driveSpeed = Math.max(-6, this.driveSpeed + 16 * move.y * dt);
+    this.driveSpeed = damp(this.driveSpeed, 0, Math.abs(move.y) > 0.1 ? 0.15 : 0.9, dt);
+    const turn = -move.x * 1.9 * clamp(Math.abs(this.driveSpeed) / 6, 0, 1) * Math.sign(this.driveSpeed || 1) * dt;
+    me.yaw += turn;
+    this.yaw += turn;
+    if (input.lookSource !== "mouse") this.yaw += wrapAngle(me.yaw - this.yaw) * Math.min(1, dt * 2);
+    const px = me.pos.x;
+    const pz = me.pos.z;
+    const sx = Math.sin(me.yaw) * this.driveSpeed * dt;
+    const sz = Math.cos(me.yaw) * this.driveSpeed * dt;
+    world.moveCircle(me.pos, sx, sz, 1.15, 1.6);
+    const moved = Math.hypot(me.pos.x - px, me.pos.z - pz);
+    if (moved < Math.hypot(sx, sz) * 0.6) this.driveSpeed *= 0.35;
+    me.pos.y = world.getHeight(me.pos.x, me.pos.z);
+    if (me.pos.y < -1) this.driveSpeed *= 0.9;
+    me.speed = Math.abs(this.driveSpeed);
+  }
+
+  private exitVehicle() {
+    const me = this.me;
+    me.veh = -1;
+    me.speed = 0;
+    this.driveSpeed = 0;
+    this.d.world.moveCircle(me.pos, -Math.cos(me.yaw) * 1.9, Math.sin(me.yaw) * 1.9, 0.45, 1.8);
+    me.pos.y = this.d.world.getHeight(me.pos.x, me.pos.z);
+    this.d.audio.swap();
+  }
+
+  /** Downed players crawl toward their team-mates. */
+  private updateDowned(dt: number, f: LocalFrame) {
+    const me = this.me;
+    const { input, world } = this.d;
+    me.stance = 2;
+    const move = f.blocked ? { x: 0, y: 0 } : input.move();
+    const moving = Math.hypot(move.x, move.y);
+    const fx = Math.sin(this.yaw);
+    const fz = Math.cos(this.yaw);
+    if (moving > 0.05) {
+      world.moveCircle(me.pos, (fx * move.y - fz * move.x) * 1.2 * dt, (fz * move.y + fx * move.x) * 1.2 * dt, 0.45, 0.7);
+    }
+    me.speed = moving > 0.05 ? 1.2 : 0;
+    me.mx = moving > 0.05 ? move.x / moving : 0;
+    me.mz = moving > 0.05 ? move.y / moving : 1;
+    me.yaw = this.yaw;
+    me.pitch = this.pitch;
+    me.pos.y = world.getHeight(me.pos.x, me.pos.z);
+    me.aiming = false;
+    me.reload = -1;
+  }
+
+  /** Door you're looking at (3.4 m) or standing next to (3 m), or -1. */
+  doorTarget() {
+    const me = this.me;
+    this.aimBasis();
+    const eye = this.v1.set(me.pos.x, me.pos.y + eyeHeight(me.stanceT), me.pos.z);
+    const aimed = this.d.world.aimDoor(eye, this.forward, 3.4);
+    return aimed >= 0 ? aimed : this.d.world.nearDoor(me.pos.x, me.pos.z, 3.0);
+  }
+
+  /** Jump toward a low wall and pull yourself up onto it. */
+  private tryMantle() {
+    const me = this.me;
+    const fx = Math.sin(this.yaw);
+    const fz = Math.cos(this.yaw);
+    const origin = this.v1.set(me.pos.x, me.pos.y + 0.6, me.pos.z);
+    const dir = this.v2.set(fx, 0, fz);
+    const hit = this.d.world.raycastHit(origin, dir, 1.5);
+    if (!hit || hit.thickness === Infinity) return false;
+    const rise = hit.top - me.pos.y;
+    if (rise < 0.35 || rise > 1.5) return false;
+    // land just inside the face of whatever you grabbed
+    const reach = hit.t + 0.35;
+    const lx = me.pos.x + fx * reach;
+    const lz = me.pos.z + fz * reach;
+    if (this.d.world.getHeight(lx, lz) > hit.top + 0.3) return false;
+    if (!this.d.world.hasHeadroom(lx, lz, hit.top)) return false;
+    this.mantleFrom.copy(me.pos);
+    this.mantleTo.set(lx, hit.top, lz);
+    this.mantleT = MANTLE_TIME;
+    this.inspectT = 0;
+    this.vy = 0;
+    this.grounded = false;
+    this.d.audio.step(0.6);
+    return true;
+  }
+
+  private updateMovement(dt: number, f: LocalFrame) {
+    const me = this.me;
+    const { input, world, audio, vehicles } = this.d;
+    const move = f.blocked ? { x: 0, y: 0, sprint: false } : input.move();
+    const moving = Math.hypot(move.x, move.y);
+    const crouchPressed = input.consume("crouch");
+    if (input.consume("prone")) me.stance = me.stance === 2 ? 0 : 2;
+    let jump = input.consume("jump") && !f.blocked;
+
+    // sprinting builds into a tac-sprint; once cancelled it stays off until the weapon is raised
+    if (!move.sprint || move.y < 0.4 || this.sprintOut <= 0) this.sprintCancel = false;
+    this.sprinting = !this.sprintCancel && move.sprint && move.y > 0.4 && this.aimT < 0.5 && this.heal < 0 && !this.firing && me.stance === 0 && this.slideT <= 0;
+    this.sprintTime = this.sprinting ? this.sprintTime + dt : 0;
+    this.tacSprint = this.sprintTime > 1.0;
+    if (this.sprinting) me.stance = 0;
+    if (this.sprinting || this.tacSprint) this.inspectT = 0;
+    // weapon lowers while sprinting and raises afterwards
+    this.raiseT = damp(this.raiseT, this.sprinting ? 0 : 1, 10, dt);
+    this.sprintOut = Math.max(0, this.sprintOut - dt);
+    this.slideCd = Math.max(0, this.slideCd - dt);
+    this.adsBlockT = Math.max(0, this.adsBlockT - dt);
+
+    // mantle animation locks movement
+    if (this.mantleT > 0) {
+      this.mantleT -= dt;
+      const k = smooth(clamp(1 - Math.max(0, this.mantleT) / MANTLE_TIME, 0, 1));
+      me.pos.lerpVectors(this.mantleFrom, this.mantleTo, k);
+      me.speed = 0;
+      if (this.mantleT <= 0) {
+        this.grounded = true;
+        this.vy = 0;
+      }
+      return;
+    }
+
+    // slide: crouch while moving fast
+    if (crouchPressed) {
+      if (this.slideT <= 0 && this.slideCd <= 0 && this.grounded && me.speed > 6.2 && me.stance === 0) {
+        this.slideT = 0.75;
+        this.slideYaw = this.yaw;
+        this.inspectT = 0;
+        me.stance = 1;
+        audio.step(0.8);
+      } else me.stance = me.stance === 1 ? 0 : 1;
+    }
+    if (this.slideT > 0) {
+      this.slideT -= dt;
+      const k = 1 - Math.max(0, this.slideT) / 0.75;
+      const slideSpeed = lerp(9.5, 4.5, k);
+      world.moveCircle(me.pos, Math.sin(this.slideYaw) * slideSpeed * dt, Math.cos(this.slideYaw) * slideSpeed * dt, 0.45, 1.3);
+      me.speed = slideSpeed;
+      if (jump) {
+        this.slideT = 0;
+        this.slideCd = SLIDE_CD;
+        me.stance = 0;
+        this.vy = 6.2;
+        this.grounded = false;
+        jump = false;
+      } else if (this.slideT <= 0) {
+        this.slideCd = SLIDE_CD;
+        me.stance = 0;
+      }
+    }
+
+    let speed = me.stance === 2 ? 1.2 : me.stance === 1 ? 2.6 : this.aimT > 0.5 ? 3.0 : this.tacSprint ? 9.3 : this.sprinting ? 8.0 : 5.3;
+    if (this.perk === "lightweight") speed *= 1.08;
+    if (this.heal >= 0) speed = Math.min(speed, 2);
+    const fx = Math.sin(this.yaw);
+    const fz = Math.cos(this.yaw);
+    const px = me.pos.x;
+    const pz = me.pos.z;
+    if (this.slideT <= 0 && moving > 0.05) {
+      world.moveCircle(me.pos, (fx * move.y - fz * move.x) * speed * dt, (fz * move.y + fx * move.x) * speed * dt, 0.45, bodyHeight(me.stance));
+    }
+    if (this.slideT <= 0) me.speed = dt > 0 ? Math.hypot(me.pos.x - px, me.pos.z - pz) / dt : 0;
+    me.mx = moving > 0.05 ? move.x / moving : 0;
+    me.mz = moving > 0.05 ? move.y / moving : 1;
+    me.yaw = this.yaw;
+    me.pitch = this.pitch;
+    me.lean = me.stance < 2 && !this.sprinting && !f.blocked ? input.lean() : 0;
+
+    if (jump && this.grounded) {
+      if (!this.tryMantle()) {
+        this.vy = 6.8;
+        this.grounded = false;
+      }
+    }
+    this.vy -= 20 * dt;
+    me.pos.y += this.vy * dt;
+    const ground = world.supportHeight(me.pos.x, me.pos.z, me.pos.y);
+    if (me.pos.y <= ground || (this.grounded && this.vy <= 0 && me.pos.y - ground < 0.45)) {
+      if (!this.grounded && this.vy < -4) audio.land();
+      if (!this.grounded) {
+        this.adsBlockT = 0.4;
+        this.landDip = 1;
+      }
+      me.pos.y = ground;
+      this.vy = 0;
+      this.grounded = true;
+    } else this.grounded = false;
+
+    if (this.grounded && me.speed > 1 && me.stance < 2 && this.slideT <= 0) {
+      this.step += me.speed * dt;
+      if (this.step > (this.sprinting ? 2.4 : 1.9)) {
+        this.step = 0;
+        audio.step(me.stance === 1 ? 0.4 : 1);
+      }
+    }
+
+    vehicles.forEach((v, i) => {
+      if (v.driver < 0 && v.pos.distanceTo(me.pos) < 3.2) this.nearVehicle = i;
+    });
+    if (input.consume("use") && !f.blocked) {
+      if (this.nearVehicle >= 0) {
+        const v = vehicles[this.nearVehicle];
+        me.veh = this.nearVehicle;
+        me.pos.copy(v.pos);
+        me.yaw = this.yaw = v.yaw;
+        me.stance = 0;
+        me.lean = 0;
+        me.reload = -1;
+        me.aiming = false;
+        this.reloadT = 0;
+        this.heal = -1;
+        this.aimT = 0;
+        this.driveSpeed = 0;
+        input.aimToggle = false;
+        audio.reload();
+      } else {
+        const di = this.doorTarget();
+        if (di >= 0) {
+          this.d.door(di);
+          audio.swap();
+        }
+      }
+    }
+  }
+
+  /* -------------------------------------------------------------- weapons */
+
+  private startReload() {
+    const id = this.me.weapon;
+    if (this.reloadT > 0 || this.mag[id] >= WEAPONS[id].mag || this.reserve[id] <= 0) return;
+    this.reloadT = WEAPONS[id].reload * (this.perk === "fastHands" ? 0.75 : 1);
+    this.heal = -1;
+    this.plateT = -1;
+    this.inspectT = 0;
+    this.d.audio.reload();
+  }
+
+  private startInspect() {
+    const me = this.me;
+    if (this.inspectT > 0 || this.slideT > 0 || this.mantleT > 0) return;
+    if (!me.alive || me.air !== GROUND || me.veh >= 0 || me.downed) return;
+    if (this.sprinting || this.tacSprint || this.reloadT > 0 || this.switchT > 0 || this.sprintOut > 0) return;
+    this.inspectT = INSPECT_TIME;
+    this.d.audio.swap();
+  }
+
+  private updateWeapons(dt: number, f: LocalFrame) {
+    const me = this.me;
+    const { input, audio } = this.d;
+    let next: WeaponId | null = null;
+    this.slots.forEach((w, i) => {
+      if (input.consume(`slot${i + 1}` as Action)) next = w;
+    });
+    const index = this.slots.indexOf(me.weapon);
+    if (input.consume("next")) next = this.slots[(index + 1) % this.slots.length];
+    if (input.consume("prev")) next = this.slots[(index + this.slots.length - 1) % this.slots.length];
+    const chosen = next as WeaponId | null;
+    if (chosen && chosen !== me.weapon) {
+      me.weapon = chosen;
+      this.switchT = 0.38;
+      this.reloadT = 0;
+      this.heal = -1;
+      this.plateT = -1;
+      this.inspectT = 0;
+      this.aimT = 0;
+      input.aimToggle = false;
+      this.viewGun.geometry = gunGeometry(chosen);
+      this.viewMuzzle.position.set(0, 0.015, MUZZLE_Z[chosen]);
+      audio.swap();
+    }
+
+    this.cooldown -= dt;
+    this.switchT -= dt;
+    this.throwT -= dt;
+    this.inspectT = Math.max(0, this.inspectT - dt);
+    this.meleeT = Math.max(0, this.meleeT - dt);
+    this.bloom = damp(this.bloom, 0, 5, dt);
+    const settle = this.recoil * Math.min(1, dt * 7);
+    this.recoil -= settle;
+    this.pitch -= settle * 0.6;
+
+    const id = me.weapon;
+    const def = WEAPONS[id];
+    if (this.reloadT > 0) {
+      this.reloadT -= dt;
+      if (this.reloadT <= 0) {
+        const take = Math.min(def.mag - this.mag[id], this.reserve[id]);
+        this.mag[id] += take;
+        this.reserve[id] -= take;
+        this.reloadT = 0;
+        audio.reloadDone();
+      }
+    }
+    if (input.consume("reload")) this.startReload();
+    if (input.consume("inspect") && !f.blocked) this.startInspect();
+    if (input.consume("lethal") && !f.blocked) this.throwGrenade(this.loadout.lethal);
+    if (input.consume("tactical") && !f.blocked) this.throwGrenade(this.loadout.tactical);
+    if (input.consume("melee") && !f.blocked && this.meleeT <= 0) this.melee();
+
+    // firing or aiming while sprinting cancels the sprint and raises the weapon first
+    const wantsFire = input.firing() || (f.autoFire && this.onTarget);
+    const wantsAim = input.aiming();
+    if (wantsFire || wantsAim) this.inspectT = 0;
+    if ((this.sprinting || this.tacSprint) && (wantsFire || wantsAim) && this.sprintOut <= 0) {
+      this.sprintOut = def.sprintOut;
+      this.sprintTime = 0;
+      this.sprintCancel = true;
+    }
+    this.firing = !f.blocked && wantsFire && this.sprintOut <= 0 && this.raiseT > 0.7 && this.mantleT <= 0;
+    if (this.firing) {
+      this.heal = -1;
+      this.plateT = -1;
+      if (this.reloadT <= 0 && this.switchT <= 0 && this.cooldown <= 0 && this.throwT <= 0 && this.meleeT <= 0) {
+        if (this.mag[id] > 0) this.fire();
+        else if (this.reserve[id] > 0) this.startReload();
+        else {
+          audio.empty();
+          this.cooldown = 0.4;
+          const other = this.slots.find((w) => this.mag[w] + this.reserve[w] > 0);
+          if (other) input.press(`slot${this.slots.indexOf(other) + 1}` as Action);
+          else this.d.say("OUT OF AMMO", "Grab loot from fallen enemies", "warn");
+        }
+      }
+    }
+    if (this.mag[id] === 0 && this.cooldown < -0.15 && this.switchT <= 0 && this.heal < 0) this.startReload();
+    me.reload = this.reloadT > 0 ? 1 - this.reloadT / (def.reload * (this.perk === "fastHands" ? 0.75 : 1)) : -1;
+    me.aiming = this.aimT > 0.4 || this.firing;
+  }
+
+  private melee() {
+    const me = this.me;
+    this.meleeT = 0.45;
+    this.heal = -1;
+    this.plateT = -1;
+    this.reloadT = 0;
+    this.inspectT = 0;
+    this.sprintCancel = true;
+    this.sprintTime = 0;
+    this.d.audio.swap();
+    const fx = Math.sin(this.yaw);
+    const fz = Math.cos(this.yaw);
+    for (const e of this.d.actors) {
+      if (e === me || !e.alive || e.team === me.team) continue;
+      const dx = e.pos.x - me.pos.x;
+      const dz = e.pos.z - me.pos.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist > 2.3) continue;
+      if ((dx * fx + dz * fz) / (dist || 1) < 0.5) continue;
+      e.point(1, this.v1);
+      this.d.req({ k: "hit", t: e.id, dmg: 40, head: false, w: WEAPON_ORDER.indexOf(me.weapon) });
+      this.d.dmg(this.v1, 40, false);
+      break;
+    }
+  }
+
+  private throwGrenade(kind: Nade) {
+    const left = kind === "frag" ? this.frags : this.smokes;
+    if (this.throwT > 0 || left <= 0) return;
+    if (kind === "frag") this.frags--;
+    else this.smokes--;
+    this.throwT = 0.9;
+    this.reloadT = 0;
+    this.heal = -1;
+    this.plateT = -1;
+    this.inspectT = 0;
+    this.aimBasis();
+    const p = this.me.pos;
+    const from: [number, number, number] = [p.x + this.forward.x * 0.4, p.y + eyeHeight(this.me.stanceT) + 0.1, p.z + this.forward.z * 0.4];
+    const v = this.forward.clone().multiplyScalar(15);
+    v.y += 3.5;
+    this.d.audio.swap();
+    this.d.req({ k: "nade", kind, p: from, v: [v.x, v.y, v.z] });
+  }
+
+  spread() {
+    const me = this.me;
+    const def = WEAPONS[me.weapon];
+    let s = lerp(def.hipSpread, def.adsSpread, this.aimT);
+    const stance = me.stance === 2 ? 0.45 : me.stance === 1 ? 0.72 : 1;
+    s *= stance * (1 + clamp(me.speed / 5, 0, 1.5) * (this.aimT > 0.5 ? 0.35 : 0.8));
+    if (this.slideT > 0) s *= 2.2;
+    if (!this.grounded) s += 0.035;
+    s += this.bloom * (1 - this.aimT * 0.55);
+    return s;
+  }
+
+  private aimBasis() {
+    const cp = Math.cos(this.pitch);
+    this.forward.set(Math.sin(this.yaw) * cp, Math.sin(this.pitch), Math.cos(this.yaw) * cp);
+    this.right.set(-Math.cos(this.yaw), 0, Math.sin(this.yaw));
+  }
+
+  /**
+   * Bullet origin and direction. Normally the camera ray projected onto the eye
+   * plane, so the crosshair is exact. When the camera is jammed against cover
+   * the ray starts at the eye, aimed at the crosshair point — so bullets no
+   * longer die on the small obstacle you're standing next to.
+   */
+  private aimRay(origin: THREE.Vector3, dir: THREE.Vector3) {
+    const me = this.me;
+    const cam = this.d.camera.position;
+    origin.set(me.pos.x, me.pos.y + eyeHeight(me.stanceT), me.pos.z);
+    const depth = origin.clone().sub(cam).dot(this.forward);
+    if (depth < 0.6) {
+      dir.copy(cam).addScaledVector(this.forward, 10).sub(origin).normalize();
+      origin.addScaledVector(dir, 0.05);
+    } else {
+      origin.copy(cam).addScaledVector(this.forward, depth);
+      dir.copy(this.forward);
+    }
+  }
+
+  private grow() {
+    const s = this.d.input.lookSource;
+    return s === "touch" ? 0.12 : s === "keys" ? 0.11 : 0.02;
+  }
+
+  private enemies() {
+    return this.d.actors.filter((a) => a !== this.me && a.alive && a.team !== this.me.team);
+  }
+
+  private fire() {
+    const me = this.me;
+    const { world, effects, audio, camera } = this.d;
+    const def = WEAPONS[me.weapon];
+    this.mag[me.weapon]--;
+    this.cooldown = def.interval;
+    this.d.stats.shots++;
+    this.aimBasis();
+    const start = new THREE.Vector3();
+    const base = new THREE.Vector3();
+    this.aimRay(start, base);
+    const up = new THREE.Vector3().crossVectors(this.right, base);
+    const spread = this.spread();
+    const muzzle = this.viewMuzzle.getWorldPosition(new THREE.Vector3());
+    const struck = new Map<Actor, { damage: number; head: boolean; pos: THREE.Vector3 }>();
+    const ends: [number, number, number][] = [];
+    const dir = new THREE.Vector3();
+    const enemies = this.enemies();
+
+    for (let i = 0; i < def.pellets; i++) {
+      const a = rand(0, TAU);
+      const r = Math.sqrt(Math.random()) * spread;
+      dir.copy(base).addScaledVector(this.right, Math.cos(a) * r).addScaledVector(up, Math.sin(a) * r).normalize();
+      // wallbangs: keep going through thin walls while the penetration budget lasts
+      let origin = start.clone();
+      let budget = def.penetration;
+      let mult = 1;
+      let end = new THREE.Vector3();
+      for (let pen = 0; pen < 4; pen++) {
+        const wall = world.raycastHit(origin, dir, def.range, 0, true);
+        const wallT = wall ? wall.t : def.range;
+        let best = wallT;
+        let target: Actor | null = null;
+        let head = false;
+        let limb = false;
+        for (const e of enemies) {
+          const hit = e.intersect(origin, dir, best, this.grow());
+          if (hit) {
+            best = hit.t;
+            target = e;
+            head = hit.head;
+            limb = hit.limb;
+          }
+        }
+        if (target) {
+          end.copy(origin).addScaledVector(dir, best);
+          const dist = target.pos.distanceTo(me.pos);
+          const fall = dist > def.falloff ? Math.max(0.45, 1 - ((dist - def.falloff) / (def.range - def.falloff)) * 0.6) : 1;
+          const zone = head ? def.headMult * (target.kind === "heavy" ? 0.65 : 1) : limb ? def.limbMult : 1;
+          const damage = def.damage * fall * mult * zone;
+          const prev = struck.get(target);
+          struck.set(target, { damage: (prev?.damage ?? 0) + damage, head: head || !!prev?.head, pos: end.clone() });
+          effects.burst(end, 0x9e141c, head ? 9 : 4, 2.6, 0.065);
+          break;
+        }
+        if (!wall) {
+          end.copy(origin).addScaledVector(dir, def.range);
+          break;
+        }
+        if (wall.thickness <= budget && pen < 3) {
+          budget -= wall.thickness;
+          mult *= 0.6;
+          origin.addScaledVector(dir, wall.t + wall.thickness + 0.06);
+          continue;
+        }
+        end.copy(origin).addScaledVector(dir, wall.t);
+        effects.burst(end, 0xa08f70, 4, 2.6, 0.055);
+        effects.puff(end, 0xc2b59a, 0.22, 0.45, 0.4, 0.55, 2);
+        break;
+      }
+      if (ends.length < 4) ends.push([end.x, end.y, end.z]);
+      if (i < 4) effects.tracer(muzzle, end);
+    }
+
+    const w = WEAPON_ORDER.indexOf(me.weapon);
+    this.d.req({ k: "shot", w, m: [muzzle.x, muzzle.y, muzzle.z], ends });
+    if (struck.size) this.d.stats.hits++;
+    for (const [target, hit] of struck) {
+      this.d.marker(hit.head ? "head" : "hit");
+      this.d.dmg(hit.pos, hit.damage, hit.head);
+      if (hit.head) audio.headshot();
+      else audio.hit();
+      this.d.req({ k: "hit", t: target.id, dmg: hit.damage, head: hit.head, w });
+    }
+
+    // recoil climbs upward with a slight alternating horizontal drift, then recovers
+    const kick = def.recoil * (this.aimT > 0.5 ? 0.7 : 1) * (me.stance === 2 ? 0.45 : me.stance === 1 ? 0.75 : 1);
+    this.pitch = Math.min(0.95, this.pitch + kick);
+    this.recoil += kick;
+    this.yaw += (rand(-0.3, 0.3) + 0.28 * this.recoilSide) * kick;
+    this.recoilSide *= -1;
+    this.bloom = Math.min(this.bloom + def.recoil * 1.2, 0.04);
+    const heavy = me.weapon === "shotgun" || me.weapon === "sniper";
+    this.shake = Math.max(this.shake, heavy ? 0.16 : 0.05);
+    this.viewKick = Math.min(1, this.viewKick + def.recoil * 22);
+    // eject a shell from the side of the gun
+    const port = this.v1.copy(camera.position).addScaledVector(this.right, 0.22);
+    port.y -= 0.12;
+    port.addScaledVector(this.forward, 0.25);
+    effects.eject(port, this.right, this.forward);
+    effects.muzzle(muzzle, heavy ? 0.85 : 0.55, true);
+    me.soldier.recoil();
+    audio.shot(me.weapon);
+  }
+
+  private updateHealing(dt: number) {
+    const me = this.me;
+    if (this.d.input.consume("heal")) {
+      if (this.heal >= 0) this.heal = -1;
+      else if (this.medkits > 0 && me.hp < 100) {
+        this.heal = 0;
+        this.reloadT = 0;
+        this.plateT = -1;
+      }
+    }
+    if (this.heal >= 0) {
+      this.heal += dt;
+      if (this.heal >= HEAL_TIME) {
+        this.heal = -1;
+        this.medkits--;
+        this.d.req({ k: "heal" });
+        this.d.audio.heal();
+      }
+    }
+    if (this.d.input.consume("plate")) {
+      if (this.plateT >= 0) this.plateT = -1;
+      else if (this.plates > 0 && me.armor < 100) {
+        this.plateT = 0;
+        this.heal = -1;
+        this.reloadT = 0;
+      }
+    }
+    if (this.plateT >= 0) {
+      this.plateT += dt;
+      if (this.plateT >= PLATE_TIME) {
+        this.plateT = -1;
+        this.plates--;
+        me.armor = Math.min(100, me.armor + 25);
+        this.d.audio.heal();
+      }
+    }
+  }
+
+  get healProgress() {
+    return this.heal >= 0 ? this.heal / HEAL_TIME : -1;
+  }
+
+  get plateProgress() {
+    return this.plateT >= 0 ? this.plateT / PLATE_TIME : -1;
+  }
+
+  get scoped() {
+    return WEAPONS[this.me.weapon].scope && this.aimT > 0.7;
+  }
+
+  /* -------------------------------------------------------------- camera */
+
+  baseFov() {
+    const wide = 2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(76) / 2) / this.d.camera.aspect);
+    return clamp(THREE.MathUtils.radToDeg(wide), 62, 92);
+  }
+
+  updateCamera(dt: number, f: LocalFrame) {
+    const me = this.me;
+    const { camera, world, input } = this.d;
+    const def = WEAPONS[me.weapon];
+    const onFoot = me.alive && me.air === GROUND && me.veh < 0 && !me.downed;
+    const wantsAim = onFoot && !f.blocked && input.aiming() && this.switchT <= 0 && this.sprintOut <= 0 && this.adsBlockT <= 0 && this.mantleT <= 0 && !(def.scope && this.reloadT > 0);
+    // heavier weapons take longer to bring up to the eye
+    this.aimT = damp(this.aimT, wantsAim ? 1 : 0, 2.6 / def.adsTime, dt);
+    const scoped = onFoot && this.scoped;
+    const eyeAim = me.alive && me.air === GROUND && me.veh < 0;
+    this.aimBasis();
+    const lean = me.alive ? me.leanT : 0;
+    this.slideK = damp(this.slideK, this.slideT > 0 ? 1 : 0, 12, dt);
+    const pivot = this.v1.set(me.pos.x, me.pos.y + eyeHeight(me.stanceT) - this.slideK * 0.3, me.pos.z);
+    const cam = camera.position;
+    let reach = 10;
+
+    if (scoped || eyeAim) {
+      // first person: the sight sits at the screen centre
+      if (Math.abs(lean) > 0.01) pivot.addScaledVector(this.right, lean * 0.45);
+      cam.copy(pivot).addScaledVector(this.right, 0.16).addScaledVector(this.forward, 0.05);
+      // keep the eye out of walls and rocks
+      const toCam = this.v2.copy(cam).sub(pivot);
+      const len = toCam.length();
+      if (len > 0.001) {
+        toCam.divideScalar(len);
+        const hit = world.raycast(pivot, toCam, len, 0.5);
+        if (hit < len) cam.copy(pivot).addScaledVector(toCam, Math.max(0.05, hit - 0.05));
+      }
+      this.view.visible = !scoped;
+      me.soldier.root.visible = false;
+    } else {
+      const offset = this.v2.copy(this.forward);
+      if (!me.alive) {
+        this.orbit += dt * 0.35;
+        const a = this.yaw + this.orbit;
+        offset.set(-Math.sin(a) * 4.6, 1.3, -Math.cos(a) * 4.6);
+        pivot.y = me.pos.y + 1.2;
+      } else if (me.air === PLANE) {
+        offset.multiplyScalar(-24);
+        offset.y += 4;
+      } else if (me.air === FALL) {
+        offset.multiplyScalar(-6.5);
+        offset.y += 1.8;
+      } else if (me.air === CHUTE) {
+        offset.multiplyScalar(-8);
+        offset.y += 1.4;
+      } else {
+        pivot.y = me.pos.y + 2;
+        offset.multiplyScalar(-7);
+        offset.y += 1.1;
+      }
+      let len = offset.length();
+      offset.divideScalar(len);
+      if (me.air !== PLANE) {
+        const hit = world.raycast(pivot, offset, len + 0.25, 0.5);
+        if (hit < len + 0.25) len = Math.max(0.3, hit - 0.25);
+      }
+      reach = len;
+      cam.copy(pivot).addScaledVector(offset, len);
+      cam.y = Math.max(cam.y, world.getHeight(cam.x, cam.z) + 0.2);
+      this.view.visible = false;
+      me.soldier.root.visible = !me.alive || reach > 1.15;
+    }
+
+    if (this.shake > 0.001) {
+      cam.x += rand(-1, 1) * this.shake * 0.12;
+      cam.y += rand(-1, 1) * this.shake * 0.12;
+      this.shake = damp(this.shake, 0, 10, dt);
+    }
+    if (!me.alive) camera.lookAt(pivot.x, me.pos.y + 0.5, pivot.z);
+    else {
+      camera.lookAt(this.v2.copy(cam).add(this.forward));
+      if (onFoot) camera.rotateZ(-lean * 0.085);
+      // scoped breathing sway; hold Shift to hold your breath
+      if (scoped) {
+        this.breathCd = Math.max(0, this.breathCd - dt);
+        if (input.sprintHeld() && this.breathCd <= 0 && this.breathT <= 0) this.breathT = 4;
+        if (this.breathT > 0) {
+          this.breathT -= dt;
+          if (this.breathT <= 0) this.breathCd = 2.5;
+        }
+        const sway = this.breathT > 0 ? 0.12 : 1;
+        camera.rotateX(Math.sin(this.t * 0.9) * 0.0016 * sway);
+        camera.rotateY(Math.sin(this.t * 0.7 + 1.3) * 0.002 * sway);
+      }
+    }
+
+    const base = this.baseFov();
+    let fov = lerp(base, def.scope ? def.adsFov : base * (def.adsFov / 66), this.aimT);
+    if (me.alive && me.speed > 5.8) fov += 7;
+    const next = damp(camera.fov, fov, 16, dt);
+    if (Math.abs(next - camera.fov) > 0.01) {
+      camera.fov = next;
+      camera.updateProjectionMatrix();
+    }
+    this.updateView(dt);
+    this.updateAim(dt, f);
+  }
+
+  /** Is a wall right in front of the gun? Pull the view-model back so it never clips. */
+  private gunBlocked() {
+    const me = this.me;
+    const eye = this.v2.set(me.pos.x, me.pos.y + eyeHeight(me.stanceT), me.pos.z);
+    return this.d.world.raycast(eye, this.forward, 0.7) < 0.65;
+  }
+
+  /**
+   * Warzone-style weapon poses, blended every frame:
+   * hip-fire stance, ADS sight alignment, sprint lowering, reload dip,
+   * weapon-switch raise, inspect turn, melee punch, slide roll, wall pullback.
+   */
+  private updateView(dt: number) {
+    const me = this.me;
+    const ads = this.aimT;
+    const speedK = clamp(me.speed / 5, 0, 1.6);
+    this.walkCycle += me.speed * dt * 1.7;
+    const dyaw = this.yaw - this.lastYaw;
+    const dpitch = this.pitch - this.lastPitch;
+    this.lastYaw = this.yaw;
+    this.lastPitch = this.pitch;
+    this.swayX = damp(this.swayX, clamp(-dyaw * 1.8, -0.3, 0.3), 9, dt);
+    this.swayY = damp(this.swayY, clamp(dpitch * 1.4, -0.2, 0.2), 9, dt);
+    this.viewKick = damp(this.viewKick, 0, 12, dt);
+    this.meleeK = damp(this.meleeK, this.meleeT > 0 ? 1 : 0, 14, dt);
+    this.landDip = damp(this.landDip, 0, 7, dt);
+    if (!this.view.visible) return;
+    this.wallK = damp(this.wallK, this.gunBlocked() ? 1 : 0, 10, dt);
+
+    const def = WEAPONS[me.weapon];
+    const rel = def.reload * (this.perk === "fastHands" ? 0.75 : 1);
+    const reloadK = this.reloadT > 0 ? Math.sin((1 - this.reloadT / rel) * Math.PI) : 0;
+    const switchK = this.switchT > 0 ? Math.sin((1 - this.switchT / 0.38) * Math.PI * 0.5) : 0;
+    const inspectK = this.inspectT > 0 ? Math.sin((1 - this.inspectT / INSPECT_TIME) * Math.PI) : 0;
+    const lower = 1 - this.raiseT;
+    const v = this.view;
+
+    // hip-fire stance blended into ADS sight alignment
+    let px = lerp(0.19, 0, ads);
+    let py = lerp(-0.17, -0.145, ads);
+    let pz = lerp(-0.58, -0.45, ads);
+    let rx = 0;
+    let ry = 0;
+    let rz = 0;
+    // sprint: weapon lowered, can't fire until the raise finishes
+    py -= lower * 0.16;
+    rx += lower * 0.55;
+    ry += lower * 0.3;
+    // reload dip and tilt
+    py -= reloadK * 0.1;
+    rx += reloadK * 0.6;
+    rz += reloadK * 0.3;
+    px -= reloadK * 0.05;
+    // weapon-switch raise
+    py -= switchK * 0.14;
+    rx += switchK * 0.45;
+    // inspect: turn the gun so you can look at it
+    px = lerp(px, 0.02, inspectK);
+    py = lerp(py, -0.12, inspectK);
+    pz = lerp(pz, -0.5, inspectK);
+    ry -= inspectK * 0.9;
+    rx += inspectK * 0.25;
+    // wall pullback so the gun never clips into cover
+    pz += this.wallK * 0.15;
+    py -= this.wallK * 0.03;
+    // walk bob, look sway, recoil kick, melee punch, slide roll, landing dip
+    px += Math.cos(this.walkCycle) * 0.008 * speedK - this.meleeK * 0.12;
+    py += Math.sin(this.walkCycle * 2) * 0.012 * speedK - this.meleeK * 0.05 - this.landDip * 0.06;
+    pz += this.viewKick * 0.08 - this.meleeK * 0.25;
+    rx += this.swayY + this.viewKick * 0.07 + this.meleeK * 0.5 + this.landDip * 0.1;
+    ry += this.swayX + this.meleeK * 0.4;
+    rz += this.slideK * 0.35 + this.meleeK * 0.3;
+    v.position.set(px, py, pz);
+    v.rotation.set(rx, ry, rz);
+  }
+
+  /** Crosshair-over-enemy detection, plus gentle aim assist for touch and keyboard. */
+  private updateAim(dt: number, f: LocalFrame) {
+    const me = this.me;
+    const { world, input, camera } = this.d;
+    this.onTarget = false;
+    if (!me.alive || me.air !== GROUND || me.veh >= 0 || f.blocked) return;
+    this.aimBasis();
+    const start = new THREE.Vector3();
+    const base = new THREE.Vector3();
+    this.aimRay(start, base);
+    const wall = world.raycast(start, base, Math.min(WEAPONS[me.weapon].range, 140), 0, true);
+    const enemies = this.enemies();
+    this.onTarget = enemies.some((e) => e.intersect(start, base, wall, this.grow()) !== null);
+
+    const source = input.lookSource;
+    if (source === "mouse" || !(input.firing() || input.aiming())) return;
+    let best = source === "touch" ? 0.17 : 0.14;
+    let found = false;
+    const target = new THREE.Vector3();
+    const chest = new THREE.Vector3();
+    for (const e of enemies) {
+      e.point(1, chest);
+      const to = this.v2.copy(chest).sub(camera.position);
+      const dist = to.length();
+      if (dist > 75) continue;
+      const angle = to.divideScalar(dist).angleTo(base);
+      if (angle < best && world.lineOfSight(camera.position, chest)) {
+        best = angle;
+        found = true;
+        target.copy(to);
+      }
+    }
+    if (!found) return;
+    const k = Math.min(1, dt * 5);
+    this.yaw += wrapAngle(Math.atan2(target.x, target.z) - this.yaw) * k;
+    this.pitch += (Math.asin(clamp(target.y, -1, 1)) - this.pitch) * k;
+  }
+}

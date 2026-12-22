@@ -1,0 +1,175 @@
+import type { Flight } from "./types";
+import type { Poi } from "./world";
+import { HALF } from "./world";
+import type { Circle } from "./zone";
+
+const DIRS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+
+function prepare(canvas: HTMLCanvasElement) {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+  }
+  const g = canvas.getContext("2d")!;
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, w, h);
+  return { g, w, h };
+}
+
+/** PUBG-style heading strip. Only team-mates are ever marked. */
+export function drawCompass(canvas: HTMLCanvasElement, heading: number, mates: number[]) {
+  const { g, w, h } = prepare(canvas);
+  if (!w) return;
+  // narrow screens show a smaller arc so labels never collide
+  const span = Math.min(150, Math.max(90, w / 2));
+  const px = w / span;
+  g.textAlign = "center";
+  g.textBaseline = "middle";
+  g.shadowColor = "rgba(0,0,0,0.85)";
+  g.shadowBlur = 3;
+  for (let d = Math.ceil((heading - span / 2) / 15) * 15; d <= heading + span / 2; d += 15) {
+    const x = w / 2 + (d - heading) * px;
+    const n = ((d % 360) + 360) % 360;
+    const cardinal = n % 45 === 0;
+    g.globalAlpha = Math.max(0, 1 - Math.pow(Math.abs(d - heading) / (span / 2), 3));
+    g.fillStyle = "#fff";
+    g.fillRect(x - 0.75, 0, 1.5, cardinal ? 9 : 5);
+    g.font = `700 ${cardinal ? (n % 90 === 0 ? 19 : 15) : 12}px Rajdhani, sans-serif`;
+    g.fillText(cardinal ? DIRS[n / 45] : String(n), x, 19);
+  }
+  g.globalAlpha = 1;
+  g.fillStyle = "#4db2ff";
+  for (const bearing of mates) {
+    const d = ((bearing - heading + 540) % 360) - 180;
+    g.beginPath();
+    g.arc(w / 2 + Math.max(-span / 2 + 4, Math.min(span / 2 - 4, d)) * px, h - 5, 4, 0, Math.PI * 2);
+    g.fill();
+  }
+  g.fillStyle = "#f2a900";
+  g.beginPath();
+  g.moveTo(w / 2 - 6, 0);
+  g.lineTo(w / 2 + 6, 0);
+  g.lineTo(w / 2, 8);
+  g.fill();
+}
+
+export interface MapData {
+  map: HTMLCanvasElement;
+  x: number;
+  z: number;
+  yaw: number;
+  zone: Circle;
+  next: Circle | null;
+  airdrop: { x: number; z: number } | null;
+  mates: { x: number; z: number }[];
+  vehicles: { x: number; z: number }[];
+  /** flight path, shown while in the plane or skydiving */
+  path: Flight | null;
+  pois: Poi[];
+}
+
+/**
+ * North-up map. With `full` the whole island is shown, otherwise ~48 m around the player.
+ * Opponents are deliberately never drawn.
+ */
+export function drawMinimap(canvas: HTMLCanvasElement, d: MapData, full: boolean) {
+  const { g, w, h } = prepare(canvas);
+  if (!w) return;
+  const range = full ? 106 : 48;
+  const cx = full ? 0 : d.x;
+  const cz = full ? 0 : d.z;
+  const s = w / (range * 2);
+  const sx = (x: number) => w / 2 - (x - cx) * s;
+  const sy = (z: number) => h / 2 - (z - cz) * s;
+
+  g.fillStyle = "#2b5f7a";
+  g.fillRect(0, 0, w, h);
+  g.drawImage(d.map, sx(HALF), sy(HALF), (d.map.width / 2) * s, (d.map.height / 2) * s);
+
+  g.beginPath();
+  g.rect(0, 0, w, h);
+  g.arc(sx(d.zone.x), sy(d.zone.z), d.zone.r * s, 0, Math.PI * 2, true);
+  g.fillStyle = "rgba(30,90,255,0.32)";
+  g.fill("evenodd");
+  g.lineWidth = 2;
+  g.strokeStyle = "#4b93ff";
+  g.beginPath();
+  g.arc(sx(d.zone.x), sy(d.zone.z), d.zone.r * s, 0, Math.PI * 2);
+  g.stroke();
+
+  if (d.next) {
+    g.strokeStyle = "#fff";
+    g.lineWidth = 1.5;
+    g.beginPath();
+    g.arc(sx(d.next.x), sy(d.next.z), d.next.r * s, 0, Math.PI * 2);
+    g.stroke();
+  }
+
+  if (d.path) {
+    g.strokeStyle = "rgba(255,255,255,0.95)";
+    g.lineWidth = 2.5;
+    g.setLineDash([8, 5]);
+    g.beginPath();
+    g.moveTo(sx(d.path.ax), sy(d.path.az));
+    g.lineTo(sx(d.path.bx), sy(d.path.bz));
+    g.stroke();
+    g.setLineDash([]);
+  }
+
+  g.lineWidth = 1;
+  g.strokeStyle = "#111";
+  g.fillStyle = "#f2b43a";
+  for (const v of d.vehicles) {
+    g.fillRect(sx(v.x) - 3.5, sy(v.z) - 3.5, 7, 7);
+    g.strokeRect(sx(v.x) - 3.5, sy(v.z) - 3.5, 7, 7);
+  }
+
+  if (d.airdrop) {
+    const x = sx(d.airdrop.x);
+    const y = sy(d.airdrop.z);
+    g.fillStyle = "#d8362b";
+    g.fillRect(x - 6, y - 4, 12, 10);
+    g.fillStyle = "#2f6fd6";
+    g.fillRect(x - 7, y - 7, 14, 4);
+    g.strokeStyle = "#fff";
+    g.strokeRect(x - 7.5, y - 7.5, 15, 14);
+  }
+
+  g.strokeStyle = "#fff";
+  g.fillStyle = "#4db2ff";
+  for (const m of d.mates) {
+    g.beginPath();
+    g.arc(sx(m.x), sy(m.z), 4, 0, Math.PI * 2);
+    g.fill();
+    g.stroke();
+  }
+
+  if (full) {
+    g.font = `700 ${Math.max(9, w / 42)}px Rajdhani, sans-serif`;
+    g.textAlign = "center";
+    g.fillStyle = "#fff";
+    g.shadowColor = "#000";
+    g.shadowBlur = 4;
+    for (const p of d.pois) g.fillText(p.name, sx(p.x), sy(p.z) - p.r * s * 0.55);
+    g.shadowBlur = 0;
+  }
+
+  g.save();
+  g.translate(Math.max(8, Math.min(w - 8, sx(d.x))), Math.max(8, Math.min(h - 8, sy(d.z))));
+  g.rotate(-d.yaw);
+  g.fillStyle = "#ffd21f";
+  g.strokeStyle = "#111";
+  g.lineWidth = 1.5;
+  g.beginPath();
+  g.moveTo(0, -8);
+  g.lineTo(6, 6);
+  g.lineTo(0, 2.5);
+  g.lineTo(-6, 6);
+  g.closePath();
+  g.fill();
+  g.stroke();
+  g.restore();
+}

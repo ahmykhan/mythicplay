@@ -1,0 +1,1249 @@
+import * as THREE from "three";
+import { Accounts, type Profile } from "./accounts";
+import { Actor, FALL, GROUND, PLANE } from "./actor";
+import { AudioEngine } from "./audio";
+import { BOT_WEAPON } from "./bot";
+import { getLevel, WEAPON_ORDER, type EnemyKind, type LevelConfig, type WeaponId } from "./config";
+import { Effects } from "./effects";
+import { flightYaw, jumpWindow, makeFlight, planeAt } from "./flight";
+import { drawCompass, drawMinimap, type MapData } from "./hudDraw";
+import { Input, type Action } from "./input";
+import { loadLoadout, saveLoadout, type Loadout } from "./loadout";
+import { LocalPlayer, type LocalFrame } from "./local";
+import { Match } from "./match";
+import { createPlane } from "./models";
+import { ClientSession, HostSession } from "./net";
+import { Pickups } from "./pickups";
+import { Grenades, VEHICLE_SPOTS, Vehicle } from "./props";
+import { Soldier } from "./soldier";
+import { createStore, type FeedEntry, type HudState, type Phase, type Results, type Settings, type Store, type Toast } from "./store";
+import type { ActorSeed, Ev, LobbyPlayer, MatchMode, MatchSetup, NetMsg, Req, Snapshot } from "./types";
+import { clamp, lerp, mulberry32, wrapAngle } from "./utils";
+import { SHOWCASE, World } from "./world";
+import { Zone } from "./zone";
+
+/** DOM nodes the game draws into directly every frame (cheaper than React state). */
+export interface Overlay {
+  compass: HTMLCanvasElement | null;
+  minimap: HTMLCanvasElement | null;
+  bigmap: HTMLCanvasElement | null;
+  crosshair: HTMLDivElement | null;
+  damage: HTMLDivElement | null;
+  tags: HTMLDivElement | null;
+  dmgnums: HTMLDivElement | null;
+}
+
+interface Snap {
+  pt: number;
+  pd: number[];
+  ct: number;
+  cd: number[];
+}
+
+const SETTINGS_KEY = "lastzone.settings.v1";
+const STREAKS = ["", "", "DOUBLE KILL", "TRIPLE KILL", "QUAD KILL", "RAMPAGE"];
+const NAMES = [
+  "Viper_07", "xShadowx", "PanMaster", "BushCamper", "Sharky", "NoScopeNina", "RedZoneRex", "Loot_Goblin",
+  "Frostbite", "SgtSalt", "DuckHunter", "Kraken", "ZeroChill", "MadMax77", "Ghillie_Gal", "IronPan",
+  "Wolfpack", "Sn1per_Sam", "Crate_Kate", "TacoTuesday", "Boomer", "Silent_Jin", "Vortex", "CircleRunner",
+];
+
+function loadSettings(fallback: Settings): Settings {
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    return raw ? { ...fallback, ...(JSON.parse(raw) as Partial<Settings>) } : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+const freshStats = () => ({ kills: 0, headshots: 0, shots: 0, hits: 0, time: 0, streak: 0, lastKill: -10 });
+
+export class Game {
+  readonly store: Store<HudState>;
+  readonly input = new Input();
+  readonly overlay: Overlay = { compass: null, minimap: null, bigmap: null, crosshair: null, damage: null, tags: null, dmgnums: null };
+  readonly accounts = new Accounts();
+
+  private readonly audio = new AudioEngine();
+  private readonly renderer: THREE.WebGLRenderer;
+  private readonly scene = new THREE.Scene();
+  private readonly camera = new THREE.PerspectiveCamera(62, 1, 0.1, 900);
+  private readonly world: World;
+  private readonly effects: Effects;
+  private readonly zone: Zone;
+  private readonly pickups: Pickups;
+  private readonly grenades: Grenades;
+  private readonly vehicles: Vehicle[];
+  private readonly hero = new Soldier("player", "rifle");
+  private readonly planeMesh = createPlane();
+  private readonly planePos = new THREE.Vector3();
+  private readonly container: HTMLElement;
+  private readonly resizer: ResizeObserver;
+  private worker: Worker | null = null;
+
+  private raf = 0;
+  private last = performance.now();
+  private wall = 0;
+  private hudTimer = 0;
+  private uid = 1;
+  private pixelRatio = 1;
+  private frameTime = 0;
+  private frameCount = 0;
+
+  /* current match */
+  private setup: MatchSetup | null = null;
+  private cfg: LevelConfig = getLevel(1);
+  private actors: Actor[] = [];
+  private match: Match | null = null;
+  private local: LocalPlayer | null = null;
+  private mt = 0;
+  private stats = freshStats();
+  private score = 0;
+  private runScore = 0;
+  private level = 1;
+  private feed: (FeedEntry & { at: number })[] = [];
+  private damageFrom: { x: number; z: number; t: number }[] = [];
+  private resultsIn = -1;
+  private resultsDone = false;
+  private placement = 1;
+  private won = false;
+  private winner: string | null = null;
+  private mapOpen = false;
+  private outside = false;
+  private readonly stepDist = new Map<number, number>();
+  private readonly tagEls = new Map<number, HTMLSpanElement>();
+
+  /* networking */
+  private host: HostSession | null = null;
+  private client: ClientSession | null = null;
+  private lobby: LobbyPlayer[] = [];
+  private myId = 0;
+  private sendAcc = 0;
+  private pingAcc = 0;
+  private pingAt = 0;
+  private snaps: (Snap | null)[] = [];
+  private heardHostAt = 0;
+  private dmgNums: { pos: THREE.Vector3; text: string; head: boolean; t: number }[] = [];
+  private loadout: Loadout = loadLoadout();
+  private invOpen = false;
+
+  constructor(container: HTMLElement) {
+    this.container = container;
+    const touch = window.matchMedia?.("(pointer: coarse)").matches ?? false;
+    const settings = loadSettings({ sensitivity: 1, sound: true, autoFire: false, quality: touch ? "low" : "high" });
+    const profile = this.accounts.restore();
+    this.store = createStore<HudState>({
+      phase: profile ? "menu" : "auth", touch, settings, profile, persistent: this.accounts.persistent,
+      online: "off", busy: false, roomCode: "", lobby: [], myId: 0, lobbyMode: "ffa", botCount: 10, ping: 0,
+      mode: "campaign", level: 1, themeName: "", score: 0, kills: 0, alive: 0, health: 100, armor: 0, helmet: false,
+      medkits: 0, frags: 0, smokes: 0, lethal: "frag", tactical: "smoke", weapon: "rifle", arsenal: [], reload: -1, heal: -1, scoped: false,
+      aiming: false, stance: 0, lean: 0, air: GROUND, altitude: 0, canJump: false, vehicle: null, speed: 0,
+      sliding: false, doorPrompt: null, loadout: this.loadout, stateName: "idle",
+      plates: 0, plating: -1, downed: -1, reviving: false, invOpen: false, team: [],
+      zoneLabel: "", zoneWarn: false, outside: false, location: "", mapOpen: false, needsClick: false, dying: false,
+      feed: [], toast: null, marker: null, pop: null, results: null, menuOpen: false,
+    });
+
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.domElement.className = "block h-full w-full touch-none outline-none";
+    container.appendChild(this.renderer.domElement);
+
+    this.world = new World(this.scene);
+    this.effects = new Effects(this.scene, (x, z) => this.world.getHeight(x, z));
+    this.zone = new Zone(this.scene);
+    this.pickups = new Pickups(this.scene, this.world, this.effects);
+    this.grenades = new Grenades(this.scene, this.world, this.effects, (kind, pos, owner) => this.onBoom(kind, pos, owner));
+    this.vehicles = VEHICLE_SPOTS.map(([x, z, yaw]) => new Vehicle(this.scene, this.world, x, z, yaw));
+    this.planeMesh.visible = false;
+    this.scene.add(this.hero.root, this.planeMesh, this.camera);
+
+    this.input.attach(this.renderer.domElement);
+    this.input.onLockLost = () => this.pause();
+    this.audio.setEnabled(settings.sound);
+    this.resizer = new ResizeObserver(() => this.resize());
+    this.resizer.observe(container);
+    this.applyQuality();
+    document.addEventListener("visibilitychange", this.onVisibility);
+    window.addEventListener("pointerdown", this.onPointer, true);
+
+    // browsers pause animation frames in hidden tabs; a worker keeps a hosted match alive
+    try {
+      const url = URL.createObjectURL(new Blob(["setInterval(()=>postMessage(0),50)"], { type: "text/javascript" }));
+      this.worker = new Worker(url);
+      this.worker.onmessage = () => {
+        if (document.hidden && (this.host || this.client)) this.advance(performance.now());
+      };
+      URL.revokeObjectURL(url);
+    } catch {
+      /* workers blocked */
+    }
+
+    this.showcase();
+    this.raf = requestAnimationFrame(this.frame);
+  }
+
+  dispose() {
+    cancelAnimationFrame(this.raf);
+    this.worker?.terminate();
+    this.input.detach();
+    this.resizer.disconnect();
+    document.removeEventListener("visibilitychange", this.onVisibility);
+    window.removeEventListener("pointerdown", this.onPointer, true);
+    this.audio.dispose();
+    this.closeNet();
+    this.renderer.dispose();
+    this.renderer.forceContextLoss();
+    this.renderer.domElement.remove();
+  }
+
+  private onVisibility = () => {
+    if (document.hidden) this.pause();
+  };
+
+  private onPointer = (e: PointerEvent) => {
+    if (e.pointerType === "touch" && !this.store.get().touch) this.store.set({ touch: true });
+  };
+
+  private resize() {
+    const w = this.container.clientWidth || window.innerWidth;
+    const h = this.container.clientHeight || window.innerHeight;
+    this.renderer.setSize(w, h, false);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+  }
+
+  private applyQuality() {
+    const { quality } = this.store.get().settings;
+    this.pixelRatio = Math.min(window.devicePixelRatio || 1, quality === "high" ? 1.75 : 1.2);
+    this.renderer.setPixelRatio(this.pixelRatio);
+    this.world.setQuality(quality);
+    this.resize();
+  }
+
+  updateSettings(partial: Partial<Settings>) {
+    const settings = { ...this.store.get().settings, ...partial };
+    try {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    } catch {
+      /* storage unavailable */
+    }
+    this.store.set({ settings });
+    this.audio.setEnabled(settings.sound);
+    if (partial.quality) this.applyQuality();
+  }
+
+  /* ------------------------------------------------------------- accounts */
+
+  private signedIn(profile: Profile) {
+    this.store.set({ profile: { ...profile }, phase: "menu", toast: null });
+  }
+
+  async register(name: string, password: string) {
+    this.signedIn(await this.accounts.register(name.trim(), password));
+  }
+
+  async login(name: string, password: string) {
+    this.signedIn(await this.accounts.login(name.trim(), password));
+  }
+
+  playAsGuest() {
+    this.signedIn(this.accounts.guest());
+  }
+
+  logout() {
+    this.accounts.logout();
+    this.store.set({ profile: null, phase: "auth", toast: null });
+  }
+
+  /* ----------------------------------------------------------- menu flow */
+
+  private showcase() {
+    this.hero.root.visible = true;
+    this.hero.root.position.set(SHOWCASE.x, this.world.getHeight(SHOWCASE.x, SHOWCASE.z), SHOWCASE.z);
+    this.applyTheme(getLevel(1));
+  }
+
+  private applyTheme(cfg: LevelConfig) {
+    this.world.setTheme(cfg.theme);
+    this.renderer.toneMappingExposure = cfg.theme.exposure;
+  }
+
+  private clearMatch() {
+    this.actors.forEach((a) => this.scene.remove(a.soldier.root, a.chute));
+    this.actors = [];
+    this.match = null;
+    this.local = null;
+    this.setup = null;
+    this.pickups.reset();
+    this.grenades.clear();
+    this.effects.clear();
+    this.zone.hide();
+    this.vehicles.forEach((v, i) => v.reset(...VEHICLE_SPOTS[i]));
+    this.planeMesh.visible = false;
+    this.tagEls.forEach((el) => el.remove());
+    this.tagEls.clear();
+    this.stepDist.clear();
+    this.snaps = [];
+    this.feed = [];
+    this.damageFrom = [];
+    this.mapOpen = false;
+    this.outside = false;
+    this.resultsIn = -1;
+    this.input.active = false;
+    this.input.reset();
+    this.input.aimToggle = false;
+    this.input.exitLock();
+  }
+
+  private leaveScreen(phase: Phase) {
+    this.clearMatch();
+    this.showcase();
+    this.store.set({ phase, results: null, marker: null, pop: null, feed: [], mapOpen: false, menuOpen: false, needsClick: false, dying: false, scoped: false });
+  }
+
+  /** Back to the main menu, leaving any room. */
+  toMenu() {
+    this.closeNet();
+    this.leaveScreen("menu");
+    this.store.set({ toast: null });
+  }
+
+  startCampaign(level: number) {
+    this.closeNet();
+    this.runScore = 0;
+    this.launch(this.buildSetup("campaign", level, [{ id: 0, name: this.playerName() }], 0));
+  }
+
+  nextLevel() {
+    if (this.setup?.mode !== "campaign") return;
+    this.runScore = this.score;
+    this.launch(this.buildSetup("campaign", this.level + 1, [{ id: 0, name: this.playerName() }], 0));
+  }
+
+  retry() {
+    if (this.setup?.mode !== "campaign") return;
+    this.launch(this.buildSetup("campaign", this.level, [{ id: 0, name: this.playerName() }], 0));
+  }
+
+  private playerName() {
+    return this.accounts.current?.name ?? "Player";
+  }
+
+  private buildSetup(mode: MatchMode, level: number, players: LobbyPlayer[], bots: number): MatchSetup {
+    const seed = (Math.random() * 2 ** 31) | 0;
+    const rng = mulberry32(seed);
+    const cfg = getLevel(mode === "campaign" ? level : 2);
+    const roster: EnemyKind[] =
+      mode === "campaign" ? cfg.roster : Array.from({ length: bots }, (_, i) => (i % 6 === 5 ? "sniper" : i % 4 === 3 ? "rusher" : "grunt"));
+    const names = [...NAMES].sort(() => rng() - 0.5);
+    const actors: ActorSeed[] = players.map((p, i) => ({ id: i, name: p.name, team: mode === "team" ? 0 : i, kind: "player", bot: false, peer: p.id }));
+    roster.forEach((kind, i) => {
+      const id = players.length + i;
+      actors.push({ id, name: names[i % names.length], team: 100 + id, kind, bot: true, peer: -1 });
+    });
+    return { mode, level, seed, actors, path: makeFlight(rng) };
+  }
+
+  private launch(setup: MatchSetup) {
+    this.audio.unlock();
+    this.clearMatch();
+    this.setup = setup;
+    this.level = setup.level;
+    this.cfg = getLevel(setup.mode === "campaign" ? setup.level : 2);
+    this.applyTheme(this.cfg);
+    this.mt = 0;
+    this.stats = freshStats();
+    this.score = setup.mode === "campaign" ? this.runScore : 0;
+    this.resultsDone = false;
+    this.winner = null;
+    this.won = false;
+    this.placement = 1;
+    this.hero.root.visible = false;
+    this.heardHostAt = performance.now();
+
+    this.actors = setup.actors.map((seed) => {
+      const actor = new Actor(seed, seed.bot ? BOT_WEAPON[seed.kind as EnemyKind] : "rifle");
+      planeAt(setup.path, 0, actor.pos);
+      this.scene.add(actor.soldier.root, actor.chute);
+      actor.soldier.root.visible = false;
+      return actor;
+    });
+
+    const me = this.actors.find((a) => !a.bot && setup.actors[a.id].peer === this.myId);
+    if (!me) return;
+    const yaw = flightYaw(setup.path);
+    this.local = new LocalPlayer(
+      me,
+      {
+        input: this.input, world: this.world, effects: this.effects, audio: this.audio, camera: this.camera,
+        vehicles: this.vehicles, actors: this.actors, req: (r) => this.request(r), marker: (kind) => this.mark(kind),
+        dmg: (pos, amount, head) => this.dmgNums.push({ pos: pos.clone(), text: String(Math.round(amount)), head, t: this.mt }),
+        door: (i) => this.toggleDoor(i),
+        say: (title, sub, tone) => this.announce(title, sub, tone), stats: this.stats,
+      },
+      this.cfg,
+      setup.mode === "campaign",
+      yaw,
+      this.loadout,
+    );
+
+    if (!this.client) {
+      this.match = new Match({
+        world: this.world, zone: this.zone, pickups: this.pickups, vehicles: this.vehicles, actors: this.actors,
+        cfg: this.cfg, setup, emit: (e) => this.emit(e),
+      });
+      this.host?.broadcast({ t: "start", setup });
+      this.match.start();
+    } else {
+      this.zone.reset(this.cfg.zonePace);
+    }
+
+    this.input.active = true;
+    if (!this.store.get().touch) this.input.requestLock();
+    this.store.set({ phase: "playing", results: null, marker: null, pop: null, feed: [], menuOpen: false, mode: setup.mode });
+    const title = setup.mode === "campaign" ? `LEVEL ${setup.level} · ${this.cfg.theme.name.toUpperCase()}` : setup.mode === "ffa" ? "SOLO SHOWDOWN" : "TEAM MATCH";
+    const sub =
+      setup.mode === "campaign" ? "Every fighter for themselves — pick your drop"
+      : setup.mode === "ffa" ? "No teams. Last one standing wins"
+      : "Stick together against the bots";
+    this.announce(title, sub, "info");
+    this.audio.plane();
+    this.pushHud();
+  }
+
+  /* ---------------------------------------------------------------- rooms */
+
+  private closeNet() {
+    this.host?.destroy();
+    this.client?.destroy();
+    this.host = null;
+    this.client = null;
+    this.lobby = [];
+    this.myId = 0;
+    this.store.set({ online: "off", roomCode: "", lobby: [], myId: 0, ping: 0, busy: false });
+  }
+
+  private fail(title: string, e: unknown) {
+    this.closeNet();
+    this.announce(title, (e as Error).message, "warn");
+  }
+
+  async createRoom() {
+    if (this.host || this.client || this.store.get().busy) return;
+    this.audio.unlock();
+    this.store.set({ busy: true });
+    try {
+      this.host = await HostSession.create({
+        refuse: () => (this.setup ? "That match has already started" : null),
+        onMessage: (id, msg) => this.hostReceive(id, msg),
+        onLeave: (id) => this.playerLeft(id),
+      });
+      this.myId = 0;
+      this.lobby = [{ id: 0, name: this.playerName() }];
+      this.leaveScreen("lobby");
+      this.store.set({ busy: false, online: "host", roomCode: this.host.code, myId: 0, toast: null });
+      this.syncLobby();
+    } catch (e) {
+      this.fail("COULD NOT CREATE ROOM", e);
+    }
+  }
+
+  async joinRoom(code: string) {
+    if (this.host || this.client || this.store.get().busy || code.trim().length < 4) return;
+    this.audio.unlock();
+    this.store.set({ busy: true });
+    try {
+      this.client = await ClientSession.join(code, (m) => this.clientReceive(m), () => this.lostHost("The host left the room"));
+      this.store.set({ roomCode: code.trim().toUpperCase() });
+      this.client.send({ t: "hello", name: this.playerName() });
+    } catch (e) {
+      this.fail("COULD NOT JOIN", e);
+    }
+  }
+
+  private lostHost(reason: string) {
+    if (!this.client) return;
+    this.closeNet();
+    this.leaveScreen("menu");
+    this.announce("DISCONNECTED", reason, "warn");
+  }
+
+  setLobby(partial: { mode?: MatchMode; bots?: number }) {
+    const s = this.store.get();
+    this.store.set({ lobbyMode: partial.mode ?? s.lobbyMode, botCount: partial.bots ?? s.botCount });
+    this.syncLobby();
+  }
+
+  private syncLobby() {
+    if (!this.host) return;
+    const { lobbyMode, botCount } = this.store.get();
+    this.store.set({ lobby: [...this.lobby] });
+    this.host.broadcast({ t: "lobby", players: this.lobby, mode: lobbyMode, bots: botCount });
+  }
+
+  hostStart() {
+    const { lobbyMode, botCount } = this.store.get();
+    if (!this.host || this.lobby.length + botCount < 2) return;
+    this.launch(this.buildSetup(lobbyMode, 1, this.lobby, botCount));
+  }
+
+  /** Host: bring the whole room back to the lobby. */
+  backToRoom() {
+    if (!this.host) return;
+    this.leaveScreen("lobby");
+    this.host.broadcast({ t: "tolobby" });
+    this.syncLobby();
+  }
+
+  private playerLeft(id: number) {
+    const gone = this.lobby.find((p) => p.id === id);
+    this.lobby = this.lobby.filter((p) => p.id !== id);
+    this.syncLobby();
+    const actor = this.actors.find((a) => !a.bot && this.setup?.actors[a.id].peer === id);
+    if (actor?.alive) {
+      // a disconnected player is out of the match
+      if (actor.air === PLANE) actor.air = GROUND;
+      this.match?.damage(actor, 1e6, null, false, "Disconnected", true);
+    }
+    if (gone) this.announce("PLAYER LEFT", gone.name, "warn");
+  }
+
+  private hostReceive(id: number, msg: NetMsg) {
+    const actor = this.setup ? this.actors.find((a) => !a.bot && this.setup!.actors[a.id].peer === id) : undefined;
+    switch (msg.t) {
+      case "hello": {
+        const base = String(msg.name).replace(/[^A-Za-z0-9_ -]/g, "").slice(0, 14) || "Player";
+        let name = base;
+        for (let n = 2; this.lobby.some((p) => p.name.toLowerCase() === name.toLowerCase()); n++) name = `${base}-${n}`;
+        this.lobby = [...this.lobby.filter((p) => p.id !== id), { id, name }];
+        this.syncLobby();
+        this.announce("PLAYER JOINED", name, "good");
+        break;
+      }
+      case "pose":
+        if (actor?.alive) actor.unpackMotion(msg.s);
+        break;
+      case "req":
+        if (actor) this.match?.request(actor.id, msg.r);
+        break;
+      case "ping":
+        this.host?.send(id, { t: "pong", ts: msg.ts });
+        break;
+    }
+  }
+
+  private clientReceive(msg: NetMsg) {
+    switch (msg.t) {
+      case "welcome":
+        this.myId = msg.id;
+        this.leaveScreen("lobby");
+        this.store.set({ online: "guest", busy: false, myId: msg.id, toast: null });
+        break;
+      case "full":
+        this.fail("CAN'T JOIN", new Error(msg.reason));
+        break;
+      case "lobby":
+        this.lobby = msg.players;
+        this.store.set({ lobby: msg.players, lobbyMode: msg.mode, botCount: msg.bots });
+        break;
+      case "start":
+        this.launch(msg.setup);
+        break;
+      case "tolobby":
+        this.leaveScreen("lobby");
+        break;
+      case "snap":
+        this.receiveSnapshot(msg.s);
+        break;
+      case "ev":
+        if (this.setup) this.onEvent(msg.e);
+        break;
+      case "pong":
+        this.store.set({ ping: Math.round(performance.now() - msg.ts) });
+        break;
+    }
+  }
+
+  private receiveSnapshot(s: Snapshot) {
+    if (!this.setup) return;
+    this.heardHostAt = performance.now();
+    this.mt = Math.abs(s.mt - this.mt) > 0.5 ? s.mt : lerp(this.mt, s.mt, 0.1);
+    s.a.forEach((d, i) => {
+      const snap = this.snaps[i];
+      if (!snap) this.snaps[i] = { pt: this.wall, pd: d, ct: this.wall, cd: d };
+      else {
+        snap.pt = snap.ct;
+        snap.pd = snap.cd;
+        snap.ct = this.wall;
+        snap.cd = d;
+      }
+    });
+    const z = s.z;
+    this.zone.setRemote(z[0], z[1], z[2], z[3], z[4], z[5], z[6] === 1, z[7] === 1, z[8]);
+    s.d.forEach((open, i) => this.world.setDoor(i, open === 1));
+    const me = this.local?.me;
+    s.v.forEach(([x, z2, yaw, driver, speed], i) => {
+      const v = this.vehicles[i];
+      v.driver = driver;
+      if (me && me.veh === i) {
+        if (driver >= 0 && driver !== me.id) me.veh = -1;
+        return;
+      }
+      v.pos.set(x, this.world.getHeight(x, z2), z2);
+      v.yaw = yaw;
+      v.speed = speed;
+    });
+  }
+
+  /** Guest side: show everyone else slightly in the past and interpolate. */
+  private applySnapshots() {
+    const me = this.local?.me;
+    const rt = this.wall - 0.1;
+    this.actors.forEach((a, i) => {
+      const s = this.snaps[i];
+      if (!s) return;
+      const d = s.cd;
+      // health is always the host's call
+      a.hp = d[15];
+      a.armor = d[16];
+      a.helmet = d[17] === 1;
+      a.kills = d[19];
+      if (d[18] !== 1) a.alive = false;
+      if (a === me) return;
+      const moved = a.air;
+      a.unpackMotion(d);
+      a.lastShot = this.mt - d[20];
+      if (s.ct > s.pt && moved === d[7]) {
+        const k = clamp((rt - s.pt) / (s.ct - s.pt), 0, 1.2);
+        a.pos.set(lerp(s.pd[0], d[0], k), lerp(s.pd[1], d[1], k), lerp(s.pd[2], d[2], k));
+        a.yaw = s.pd[3] + wrapAngle(d[3] - s.pd[3]) * k;
+      }
+    });
+  }
+
+  private request(r: Req) {
+    if (this.client) this.client.send({ t: "req", r });
+    else if (this.local) this.match?.request(this.local.me.id, r);
+  }
+
+  private emit(e: Ev) {
+    this.onEvent(e);
+    this.host?.broadcast({ t: "ev", e });
+  }
+
+  /* ---------------------------------------------------------- match events */
+
+  private panTo(x: number, z: number) {
+    const l = this.local;
+    if (!l) return 0;
+    return -Math.sin(wrapAngle(Math.atan2(x - l.me.pos.x, z - l.me.pos.z) - l.yaw)) * 0.8;
+  }
+
+  private onBoom(kind: "frag" | "smoke", pos: THREE.Vector3, owner: number) {
+    const d = pos.distanceTo(this.camera.position);
+    if (kind === "smoke") {
+      this.audio.boom(clamp(0.3 - d / 200, 0.03, 0.3), this.panTo(pos.x, pos.z));
+      return;
+    }
+    this.audio.boom(clamp(1 - d / 110, 0.12, 1), this.panTo(pos.x, pos.z));
+    if (this.local) this.local.shake = Math.max(this.local.shake, clamp(1 - d / 25, 0, 1));
+    this.match?.explode(pos, owner);
+  }
+
+  private onEvent(e: Ev) {
+    const me = this.local?.me;
+    switch (e.k) {
+      case "shot": {
+        const a = this.actors[e.id];
+        if (!a || a === me) return;
+        a.lastShot = this.mt;
+        const m = new THREE.Vector3(...e.m);
+        const weapon = WEAPON_ORDER[e.w];
+        const d = m.distanceTo(this.camera.position);
+        let close = false;
+        for (const end of e.ends) {
+          const p = new THREE.Vector3(...end);
+          this.effects.tracer(m, p, weapon === "sniper" ? 0xff7a4a : 0xffbe5c);
+          if (me && p.distanceTo(me.pos) < 4) close = true;
+          if (p.y - this.world.getHeight(p.x, p.z) < 0.3) this.effects.puff(p, 0xc2b59a, 0.2, 0.4, 0.3, 0.45, 2);
+        }
+        this.effects.muzzle(m, weapon === "shotgun" || weapon === "sniper" ? 0.9 : 0.6, false);
+        a.soldier.recoil();
+        const pan = this.panTo(a.pos.x, a.pos.z);
+        this.audio.shot(weapon, clamp(1 - d / 100, 0.07, 1) * 0.55, pan);
+        if (close && Math.random() < 0.5) this.audio.whiz(pan);
+        break;
+      }
+      case "hurt":
+        if (!me || e.id !== me.id) return;
+        this.damageFrom = [...this.damageFrom, { x: e.x, z: e.z, t: this.mt }].slice(-6);
+        this.local!.hurt();
+        this.hudTimer = 0;
+        break;
+      case "kill":
+        this.onKill(e);
+        break;
+      case "grant":
+        if (me && e.id === me.id) {
+          this.store.set({ pop: { id: this.uid++, text: this.local!.grant(e.loot) } });
+          this.hudTimer = 0;
+        }
+        break;
+      case "lootAdd":
+        for (const [id, type, x, z] of e.items) this.pickups.add(id, type, x, z);
+        break;
+      case "lootDel":
+        this.pickups.remove(e.id);
+        break;
+      case "airdrop":
+        this.pickups.callAirdrop(e.x, e.z, e.a);
+        this.announce("AIRDROP INBOUND", "Follow the red smoke for top-tier loot", "good");
+        this.audio.plane();
+        break;
+      case "airdropTaken":
+        this.pickups.takeAirdrop();
+        if (me && e.id === me.id) {
+          this.local!.refill();
+          this.score += 250;
+          this.announce("AIRDROP SECURED  +250", "Full health, armor, helmet and ammo", "gold");
+        }
+        break;
+      case "nade":
+        this.grenades.add(e.id, e.kind, e.p, e.v);
+        break;
+      case "say":
+        this.announce(e.title, e.sub, e.tone);
+        if (e.tone === "warn") this.audio.warning();
+        break;
+      case "end":
+        this.onEnd(e.team, e.winner);
+        break;
+      case "downed":
+        if (me && e.id === me.id) {
+          this.announce("YOU'RE DOWN", "Crawl to a team-mate", "warn");
+          this.audio.defeat();
+        }
+        break;
+      case "revived":
+        if (me && e.id === me.id) {
+          this.announce("REVIVED", "Back in the fight", "good");
+          this.audio.heal();
+        }
+        break;
+    }
+  }
+
+  private onKill(e: Extract<Ev, { k: "kill" }>) {
+    const me = this.local?.me;
+    const victim = this.actors[e.victim];
+    const killer = this.actors[e.killer];
+    if (!victim) return;
+    victim.alive = false;
+    const label = (a: Actor) => (a === me ? "You" : a.name);
+    this.feed = [
+      ...this.feed,
+      { id: this.uid++, killer: killer ? label(killer) : e.weapon, victim: label(victim), weapon: e.weapon, headshot: e.head, distance: e.dist, at: this.mt },
+    ].slice(-5);
+
+    if (me && killer === me && victim !== me) {
+      const s = this.stats;
+      s.kills++;
+      if (e.head) s.headshots++;
+      s.streak = this.mt - s.lastKill < 5 ? s.streak + 1 : 1;
+      s.lastKill = this.mt;
+      const long = e.dist > 45;
+      const points = 100 + (e.head ? 50 : 0) + (long ? 50 : 0) + (s.streak - 1) * 50;
+      this.score += points;
+      const tag = s.streak > 1 ? STREAKS[Math.min(s.streak, STREAKS.length - 1)] : e.head ? "HEADSHOT" : long ? "LONG SHOT" : "ELIMINATION";
+      this.store.set({ pop: { id: this.uid++, text: `+${points}  ${tag}` } });
+      this.mark("kill");
+      this.audio.kill();
+    }
+
+    if (me && victim === me) {
+      this.placement = e.left + 1;
+      this.resultsIn = 2.6;
+      this.input.aimToggle = false;
+      this.mapOpen = false;
+      this.audio.defeat();
+      this.announce("YOU WERE ELIMINATED", killer ? `by ${killer.name} · ${e.weapon}` : e.weapon, "warn");
+    }
+    this.hudTimer = 0;
+  }
+
+  private onEnd(team: number, winner: string) {
+    const me = this.local?.me;
+    this.winner = winner;
+    if (me && me.team === team) {
+      this.won = true;
+      this.placement = 1;
+      this.resultsIn = this.resultsDone ? -1 : me.alive ? 1.6 : this.resultsIn;
+      this.announce("WINNER WINNER", "Chicken dinner!", "gold");
+    }
+    const results = this.store.get().results;
+    if (results) this.store.set({ results: { ...results, winner } });
+    else if (this.resultsIn < 0) this.resultsIn = 1.6;
+  }
+
+  private showResults() {
+    const me = this.local?.me;
+    const setup = this.setup;
+    if (!me || !setup || this.resultsDone) return;
+    this.resultsDone = true;
+    const s = this.stats;
+    const field = setup.actors.length;
+    const combat = this.score - (setup.mode === "campaign" ? this.runScore : 0);
+    const accuracy = s.shots ? s.hits / s.shots : 0;
+    const lines: [string, number][] = [["Combat score", combat]];
+    if (this.won) {
+      lines.push(["Chicken dinner bonus", setup.mode === "campaign" ? 500 * this.level : 1000]);
+      lines.push(["Health bonus", Math.round(Math.max(0, me.hp) * 3)]);
+      lines.push(["Accuracy bonus", Math.round(accuracy * 500)]);
+    } else lines.push(["Placement bonus", Math.max(0, field - this.placement) * 20]);
+    this.score += lines.slice(1).reduce((n, [, v]) => n + v, 0);
+    const earned = this.score - (setup.mode === "campaign" ? this.runScore : 0);
+    const xp = Math.round(earned / 5) + 25;
+
+    let newBest = false;
+    const profile = this.accounts.current;
+    if (profile) {
+      newBest = this.score > profile.best;
+      this.accounts.save({
+        ...profile,
+        xp: profile.xp + xp,
+        best: Math.max(profile.best, this.score),
+        matches: profile.matches + 1,
+        wins: profile.wins + (this.won ? 1 : 0),
+        kills: profile.kills + s.kills,
+        deaths: profile.deaths + (me.alive ? 0 : 1),
+        headshots: profile.headshots + s.headshots,
+        unlocked: this.won && setup.mode === "campaign" ? Math.max(profile.unlocked, this.level + 1) : profile.unlocked,
+      });
+    }
+    if (this.won) this.audio.victory();
+
+    const results: Results = {
+      won: this.won, mode: setup.mode, level: this.level, rank: this.placement, field, kills: s.kills, headshots: s.headshots,
+      accuracy, time: s.time, lines, total: this.score, xp, newBest, winner: this.winner, isHost: !this.client,
+    };
+    this.input.active = false;
+    this.input.reset();
+    this.input.aimToggle = false;
+    this.input.exitLock();
+    this.mapOpen = false;
+    this.store.set({
+      results, phase: "results", profile: this.accounts.current ? { ...this.accounts.current } : null,
+      toast: null, pop: null, marker: null, mapOpen: false, menuOpen: false, dying: false, needsClick: false,
+    });
+  }
+
+  /* ----------------------------------------------------------- pause etc. */
+
+  pause() {
+    const s = this.store.get();
+    if (s.phase !== "playing" || !this.local?.me.alive) return;
+    if (this.host || this.client) {
+      if (s.menuOpen) {
+        this.resume();
+        return;
+      }
+      this.input.reset();
+      this.input.exitLock();
+      this.mapOpen = false;
+      this.store.set({ menuOpen: true, mapOpen: false });
+      return;
+    }
+    this.input.active = false;
+    this.input.reset();
+    this.input.exitLock();
+    this.mapOpen = false;
+    this.store.set({ phase: "paused", mapOpen: false, needsClick: false });
+  }
+
+  resume() {
+    const s = this.store.get();
+    if (s.phase !== "paused" && !s.menuOpen) return;
+    this.input.active = true;
+    this.input.reset();
+    this.audio.unlock();
+    if (!s.touch) this.input.requestLock();
+    this.store.set({ phase: "playing", menuOpen: false });
+  }
+
+  toggleMap() {
+    this.mapOpen = !this.mapOpen;
+    this.store.set({ mapOpen: this.mapOpen });
+  }
+
+  setLoadout(l: Loadout) {
+    this.loadout = l;
+    saveLoadout(l);
+    this.store.set({ loadout: { ...l } });
+  }
+
+  private toggleDoor(i: number) {
+    if (this.client) this.client.send({ t: "req", r: { k: "door", i } });
+    else this.world.toggleDoor(i);
+  }
+
+  selectWeapon(id: WeaponId) {
+    this.input.press(`slot${WEAPON_ORDER.indexOf(id) + 1}` as Action);
+  }
+
+  /* ----------------------------------------------------------- main loop */
+
+  private frame = (now: number) => {
+    this.raf = requestAnimationFrame(this.frame);
+    const dt = this.advance(now);
+    this.renderer.render(this.scene, this.camera);
+    this.adaptResolution(dt);
+  };
+
+  private advance(now: number) {
+    let dt = clamp((now - this.last) / 1000, 0, 0.25);
+    this.last = now;
+    const total = dt;
+    while (dt > 0.0001) {
+      const step = Math.min(dt, 0.05);
+      this.tick(step);
+      dt -= step;
+    }
+    return Math.min(total, 0.05);
+  }
+
+  /** Drops the render resolution if the device can't keep up. */
+  private adaptResolution(dt: number) {
+    if (this.store.get().phase !== "playing") return;
+    this.frameTime += dt;
+    this.frameCount++;
+    if (this.frameTime < 3) return;
+    if (this.frameTime / this.frameCount > 1 / 34 && this.pixelRatio > 0.7) {
+      this.pixelRatio = Math.max(0.7, this.pixelRatio - 0.25);
+      this.renderer.setPixelRatio(this.pixelRatio);
+      this.resize();
+    }
+    this.frameTime = this.frameCount = 0;
+  }
+
+  private tick(dt: number) {
+    this.wall += dt;
+    if (!this.setup) this.updateMenu(dt);
+    else if (this.store.get().phase !== "paused") this.updateMatch(dt);
+    this.input.endFrame();
+  }
+
+  private updateMenu(dt: number) {
+    const hero = this.hero.root.position;
+    this.hero.animate(dt, { speed: 0, mx: 0, mz: 1, stance: 0, lean: 0, pitch: 0, air: "ground", aiming: false, reload: -1, sprint: false });
+    this.hero.root.rotation.y = -0.5;
+    const portrait = this.camera.aspect < 0.9;
+    const angle = 0.42 + Math.sin(this.wall * 0.2) * 0.3;
+    const dist = portrait ? 5.6 : 4.1;
+    this.camera.position.set(hero.x + Math.sin(angle) * dist, hero.y + 1.65, hero.z + Math.cos(angle) * dist);
+    this.camera.position.y = Math.max(this.camera.position.y, this.world.getHeight(this.camera.position.x, this.camera.position.z) + 0.5);
+    const fx = -Math.sin(angle);
+    const fz = -Math.cos(angle);
+    const side = portrait ? 0 : Math.min(1.35, this.camera.aspect * 0.75);
+    this.camera.lookAt(hero.x + fz * side, hero.y + (portrait ? 0.75 : 1.2), hero.z - fx * side);
+    const fov = portrait ? 62 : 44;
+    if (this.camera.fov !== fov) {
+      this.camera.fov = fov;
+      this.camera.updateProjectionMatrix();
+    }
+    this.effects.update(dt);
+    this.world.update(dt, hero, this.camera.position);
+  }
+
+  private frameInfo(): LocalFrame {
+    const s = this.store.get();
+    return {
+      mt: this.mt,
+      plane: this.planePos,
+      planeYaw: flightYaw(this.setup!.path),
+      window: jumpWindow(this.setup!.path),
+      blocked: s.menuOpen || s.phase !== "playing",
+      autoFire: s.settings.autoFire && s.touch,
+      sensitivity: s.settings.sensitivity,
+    };
+  }
+
+  private updateMatch(dt: number) {
+    const setup = this.setup!;
+    const local = this.local;
+    if (this.input.consume("pause")) {
+      this.pause();
+      if (this.store.get().phase === "paused") return;
+    }
+    if (this.input.consume("map")) this.toggleMap();
+    if (this.input.consume("inventory")) {
+      this.invOpen = !this.invOpen;
+      this.store.set({ invOpen: this.invOpen });
+    }
+    // F opens the airdrop when standing next to it
+    if (this.local && this.pickups.airdrop?.state === "landed") {
+      const d = this.pickups.airdrop;
+      const me = this.local.me;
+      if (Math.hypot(d.target.x - me.pos.x, d.target.z - me.pos.z) < 2.6 && this.input.consume("use")) {
+        this.request({ k: "airdrop" });
+      }
+    }
+    this.mt += dt;
+    planeAt(setup.path, this.mt, this.planePos);
+    this.planeMesh.visible = this.mt < jumpWindow(setup.path)[1] + 5;
+    this.planeMesh.position.copy(this.planePos);
+    this.planeMesh.rotation.y = flightYaw(setup.path);
+
+    if (this.client) {
+      // a host that vanished without saying goodbye
+      if (performance.now() - this.heardHostAt > 20000) {
+        this.lostHost("Lost connection to the host");
+        return;
+      }
+      this.applySnapshots();
+    }
+    const frame = this.frameInfo();
+    local?.update(dt, frame);
+    this.match?.update(dt, this.mt);
+    if (local?.me.alive) this.stats.time += dt;
+
+    this.sendAcc += dt;
+    if (this.sendAcc >= 0.066) {
+      this.sendAcc = 0;
+      if (this.match && this.host) this.host.broadcast({ t: "snap", s: this.match.snapshot(this.mt) });
+      if (this.client && local) this.client.send({ t: "pose", s: local.me.pack(this.mt).slice(0, 15) });
+    }
+    if (this.client) {
+      this.pingAcc += dt;
+      if (this.pingAcc > 2) {
+        this.pingAcc = 0;
+        this.pingAt = performance.now();
+        this.client.send({ t: "ping", ts: this.pingAt });
+      }
+    }
+
+    for (const a of this.actors) a.animate(dt, this.wall, this.camera.position);
+    local?.updateCamera(dt, frame);
+    for (const v of this.vehicles) v.sync();
+    this.grenades.update(dt, this.mt);
+    this.pickups.update(dt);
+    this.effects.update(dt);
+    this.footsteps(dt);
+    this.world.update(dt, local?.me.pos ?? this.planePos, this.camera.position);
+
+    if (this.resultsIn > 0) {
+      this.resultsIn -= dt;
+      if (this.resultsIn <= 0) this.showResults();
+    }
+    if (this.store.get().phase !== "playing" || !local) return;
+    this.outside = local.me.alive && local.me.air !== PLANE && local.me.air !== FALL && !this.zone.contains(local.me.pos.x, local.me.pos.z) && this.mt > frame.window[1];
+    this.drawOverlay();
+    this.hudTimer -= dt;
+    if (this.hudTimer <= 0) this.pushHud();
+  }
+
+  /** Nearby opponents can be heard — that's how you find them without a radar. */
+  private footsteps(dt: number) {
+    const me = this.local?.me;
+    if (!me) return;
+    for (const a of this.actors) {
+      if (a === me || !a.alive || a.air !== GROUND || a.veh >= 0 || a.speed < 1.5 || a.stance > 1) continue;
+      const d = a.pos.distanceTo(me.pos);
+      if (d > (this.local?.perk === "tracker" ? 40 : 24)) continue;
+      let walked = (this.stepDist.get(a.id) ?? 0) + a.speed * dt;
+      if (walked > 1.9) {
+        walked = 0;
+        this.audio.step((1 - d / 26) * (a.stance === 1 ? 0.5 : 1.7), this.panTo(a.pos.x, a.pos.z));
+      }
+      this.stepDist.set(a.id, walked);
+    }
+  }
+
+  /* ------------------------------------------------------------------ HUD */
+
+  private mates() {
+    const me = this.local?.me;
+    return me ? this.actors.filter((a) => a !== me && a.team === me.team) : [];
+  }
+
+  private drawOverlay() {
+    const local = this.local!;
+    const me = local.me;
+    const o = this.overlay;
+    const mates = this.mates().filter((a) => a.alive);
+    const bearing = (x: number, z: number) => ((-Math.atan2(x - me.pos.x, z - me.pos.z) * 180) / Math.PI + 360) % 360;
+    if (o.compass) {
+      const heading = ((((-local.yaw * 180) / Math.PI) % 360) + 360) % 360;
+      drawCompass(o.compass, heading, mates.map((a) => bearing(a.pos.x, a.pos.z)));
+    }
+
+    const drop = this.pickups.airdrop;
+    const airborne = me.air === PLANE || me.air === FALL;
+    const data: MapData = {
+      map: this.world.mapCanvas,
+      x: me.pos.x,
+      z: me.pos.z,
+      yaw: local.yaw,
+      zone: this.zone.current,
+      next: this.zone.finished ? null : this.zone.next,
+      airdrop: drop && drop.state !== "looted" ? drop.target : null,
+      mates: mates.map((a) => a.pos),
+      vehicles: this.vehicles.filter((v) => v.driver < 0).map((v) => v.pos),
+      path: airborne ? this.setup!.path : null,
+      pois: this.world.pois,
+    };
+    if (o.minimap) drawMinimap(o.minimap, data, false);
+    if (this.mapOpen && o.bigmap) drawMinimap(o.bigmap, data, true);
+
+    if (o.crosshair) {
+      const half = this.container.clientHeight / 2;
+      const gap = (Math.tan(local.spread()) / Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2))) * half;
+      o.crosshair.style.setProperty("--gap", `${clamp(gap, 3, 80).toFixed(1)}px`);
+      o.crosshair.dataset.target = local.onTarget ? "1" : "0";
+    }
+
+    if (o.damage) {
+      this.damageFrom = this.damageFrom.filter((d) => this.mt - d.t < 1.6);
+      for (let i = 0; i < o.damage.children.length; i++) {
+        const el = o.damage.children[i] as HTMLElement;
+        const d = this.damageFrom[i];
+        if (!d) {
+          el.style.opacity = "0";
+          continue;
+        }
+        el.style.transform = `rotate(${wrapAngle(local.yaw - Math.atan2(d.x - me.pos.x, d.z - me.pos.z))}rad)`;
+        el.style.opacity = String(clamp(1.6 - (this.mt - d.t), 0, 1));
+      }
+    }
+    this.drawTags(mates);
+    this.drawDmgNums();
+  }
+
+  /** Floating damage numbers at the hit point. */
+  private drawDmgNums() {
+    const root = this.overlay.dmgnums;
+    if (!root) return;
+    this.dmgNums = this.dmgNums.filter((n) => this.mt - n.t < 0.9);
+    const w = this.container.clientWidth;
+    const h = this.container.clientHeight;
+    const v = new THREE.Vector3();
+    for (let i = 0; i < root.children.length; i++) {
+      const el = root.children[i] as HTMLElement;
+      const n = this.dmgNums[i];
+      if (!n) {
+        el.style.opacity = "0";
+        continue;
+      }
+      v.copy(n.pos);
+      v.y += (this.mt - n.t) * 0.9;
+      v.project(this.camera);
+      if (v.z > 1) {
+        el.style.opacity = "0";
+        continue;
+      }
+      el.textContent = n.text;
+      el.style.color = n.head ? "#ffd21f" : "#fff";
+      el.style.transform = `translate(${((v.x + 1) / 2) * w}px, ${((1 - v.y) / 2) * h}px) translate(-50%,-100%)`;
+      el.style.opacity = String(clamp(1.2 - (this.mt - n.t), 0, 1));
+    }
+  }
+
+  /** Name tags for team-mates only. */
+  private drawTags(mates: Actor[]) {
+    const root = this.overlay.tags;
+    if (!root) return;
+    const w = this.container.clientWidth;
+    const h = this.container.clientHeight;
+    const v = new THREE.Vector3();
+    for (const a of this.mates()) {
+      let el = this.tagEls.get(a.id);
+      if (!el || el.parentElement !== root) {
+        el?.remove();
+        el = document.createElement("span");
+        el.className = "nametag";
+        root.appendChild(el);
+        this.tagEls.set(a.id, el);
+      }
+      v.set(a.pos.x, a.pos.y + (a.stance === 2 ? 0.9 : 2.3), a.pos.z);
+      const dist = v.distanceTo(this.camera.position);
+      v.project(this.camera);
+      const show = mates.includes(a) && a.air !== PLANE && v.z < 1;
+      el.style.display = show ? "block" : "none";
+      if (!show) continue;
+      el.textContent = `▼ ${a.name} ${Math.round(dist)}m`;
+      el.style.transform = `translate(${((v.x + 1) / 2) * w}px, ${((1 - v.y) / 2) * h}px) translate(-50%,-100%)`;
+    }
+  }
+
+  private announce(title: string, sub: string, tone: Toast["tone"]) {
+    this.store.set({ toast: { id: this.uid++, title, sub, tone } });
+  }
+
+  private mark(kind: "hit" | "head" | "kill") {
+    this.store.set({ marker: { id: this.uid++, kind } });
+  }
+
+  private pushHud() {
+    this.hudTimer = 0.08;
+    const local = this.local;
+    if (!local || !this.setup) return;
+    const me = local.me;
+    this.feed = this.feed.filter((f) => this.mt - f.at < 6);
+    const s = this.store.get();
+    this.store.set({
+      mode: this.setup.mode,
+      level: this.level,
+      themeName: this.cfg.theme.name,
+      score: this.score,
+      kills: this.stats.kills,
+      alive: this.actors.reduce((n, a) => n + (a.alive ? 1 : 0), 0),
+      health: Math.ceil(Math.max(0, me.hp)),
+      armor: Math.ceil(me.armor),
+      helmet: me.helmet,
+      medkits: local.medkits,
+      frags: local.frags,
+      smokes: local.smokes,
+      lethal: this.loadout.lethal,
+      tactical: this.loadout.tactical,
+      weapon: me.weapon,
+      arsenal: local.slots.map((id) => ({ id, mag: local.mag[id], reserve: local.reserve[id] })),
+      reload: me.reload,
+      heal: local.healProgress,
+      scoped: local.scoped && me.alive && me.air === GROUND,
+      aiming: local.aimT > 0.5,
+      stance: me.stance,
+      lean: me.lean,
+      air: me.air,
+      altitude: Math.max(0, Math.round(me.pos.y - this.world.getHeight(me.pos.x, me.pos.z))),
+      canJump: local.canJump,
+      vehicle: me.veh >= 0 ? "driving" : local.nearVehicle >= 0 ? "enter" : null,
+      speed: Math.round(me.speed * 3.6),
+      sliding: local.sliding,
+      stateName: local.state.toUpperCase(),
+      plates: local.plates,
+      plating: local.plateProgress,
+      downed: me.downed ? Math.ceil(me.bleed) : -1,
+      reviving: me.downed && me.revive > 0,
+      invOpen: this.invOpen,
+      doorPrompt: (() => {
+        if (me.air !== GROUND || me.veh >= 0 || local.nearVehicle >= 0) return null;
+        const drop = this.pickups.airdrop;
+        if (drop?.state === "landed" && Math.hypot(drop.target.x - me.pos.x, drop.target.z - me.pos.z) < 2.6) return "F — Open airdrop";
+        const di = local.doorTarget();
+        return di >= 0 ? (this.world.doors[di].open ? "F — Close door" : "F — Open door") : null;
+      })(),
+      team: this.setup.mode === "team" ? this.mates().filter((a) => !a.bot).map((a) => ({ name: a.name, hp: Math.ceil(a.hp), alive: a.alive, kills: a.kills })) : [],
+      zoneLabel: this.mt > jumpWindow(this.setup.path)[1] ? this.zone.label : "",
+      zoneWarn: this.zone.shrinking,
+      outside: this.outside,
+      location: this.world.locationName(me.pos.x, me.pos.z),
+      mapOpen: this.mapOpen,
+      needsClick: !s.touch && !this.input.locked && !this.input.lockBlocked && !s.menuOpen,
+      dying: !me.alive,
+      feed: this.feed,
+    });
+  }
+}

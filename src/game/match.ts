@@ -1,0 +1,371 @@
+import * as THREE from "three";
+import { Actor, CHUTE, GROUND, PLANE } from "./actor";
+import { Bot, BOT_HEALTH, BOT_WEAPON, type BotContext } from "./bot";
+import { WEAPONS, WEAPON_ORDER, type EnemyKind, type LevelConfig } from "./config";
+import { alongFlight, jumpWindow, planeAt } from "./flight";
+import type { LootType } from "./models";
+import type { Pickups } from "./pickups";
+import type { Vehicle } from "./props";
+import type { Ev, MatchSetup, Req, Snapshot } from "./types";
+import { TAU, clamp, mulberry32, rand } from "./utils";
+import type { World } from "./world";
+import type { Zone } from "./zone";
+
+interface Deps {
+  world: World;
+  zone: Zone;
+  pickups: Pickups;
+  vehicles: Vehicle[];
+  actors: Actor[];
+  cfg: LevelConfig;
+  setup: MatchSetup;
+  emit: (e: Ev) => void;
+}
+
+/**
+ * The authoritative simulation: bots, damage, kills, loot, zone and the winner.
+ * It runs on the host (and therefore in every offline game).
+ */
+export class Match {
+  over = false;
+  private readonly d: Deps;
+  private readonly bots = new Map<number, Bot>();
+  private readonly plane = new THREE.Vector3();
+  private readonly window: [number, number];
+  private time = 0;
+  private lootId = 0;
+  private airdropAt: number;
+  private huntTimer = 8;
+  private endTimer = 0;
+  private readonly runOver = new Map<number, number>();
+
+  constructor(d: Deps) {
+    this.d = d;
+    const { setup, world, cfg, actors } = d;
+    const rng = mulberry32(setup.seed ^ 0x51ab);
+    this.window = jumpWindow(setup.path);
+    this.airdropAt = this.window[1] + 28 + rng() * 14;
+
+    const taken: THREE.Vector3[] = [];
+    for (const a of actors) {
+      if (!a.bot) continue;
+      let spot: THREE.Vector3 | null = null;
+      for (let t = 0; t < 60 && !spot; t++) {
+        const poi = rng() < 0.65 ? world.pois[Math.floor(rng() * world.pois.length)] : null;
+        const c = poi ? world.randomOpenPoint(poi.x, poi.z, 0, poi.r + 6, rng) : world.randomOpenPoint(0, 0, 8, 78, rng);
+        if (c && !taken.some((q) => q.distanceTo(c) < 14 - t * 0.2)) spot = c;
+      }
+      spot ??= new THREE.Vector3(rand(-30, 30), 0, rand(-30, 30));
+      taken.push(spot);
+      const jumpAt = clamp(alongFlight(setup.path, spot.x, spot.z) - 0.4 + rng() * 0.8, this.window[0] + rng(), this.window[1]);
+      this.bots.set(a.id, new Bot(a, cfg, spot, jumpAt));
+    }
+  }
+
+  /** Give everyone their starting health and put loot on the ground. */
+  start() {
+    const { actors, cfg, setup, world, zone } = this.d;
+    for (const a of actors) {
+      if (a.bot) {
+        a.hp = cfg.hp * BOT_HEALTH[a.kind as EnemyKind];
+      } else {
+        a.hp = 100;
+        a.armor = setup.mode === "campaign" ? Math.min(100, 50 + cfg.bonus.armor) : 30;
+      }
+    }
+    zone.reset(cfg.zonePace);
+
+    const rng = mulberry32(setup.seed ^ 0x99);
+    const kinds: LootType[] = ["ammo", "medkit", "armor", "helmet", "frag", "ammo", "smoke", "plate", "medkit", "plate"];
+    const spots = [...world.lootSpots].sort(() => rng() - 0.5);
+    const humans = actors.filter((a) => !a.bot).length;
+    for (let i = 0; i < 22 + humans * 6; i++) {
+      const p = spots[i] ?? world.randomOpenPoint(0, 0, 6, 74, rng);
+      if (p) this.dropLoot(kinds[i % kinds.length], p.x, p.z);
+    }
+  }
+
+  private dropLoot(type: LootType, x: number, z: number) {
+    this.d.emit({ k: "lootAdd", items: [[this.lootId++, type, x, z]] });
+  }
+
+  private aliveCount() {
+    return this.d.actors.reduce((n, a) => n + (a.alive ? 1 : 0), 0);
+  }
+
+  damage(target: Actor, amount: number, by: Actor | null, head: boolean, weapon: string, piercing = false) {
+    if (this.over || !target.alive || target.air === PLANE) return;
+    if (by && by !== target && by.team === target.team) return;
+    if (head && target.helmet) amount *= 0.65;
+    const absorbed = piercing ? 0 : Math.min(target.armor, amount * 0.45);
+    target.armor -= absorbed;
+    target.hp -= amount - absorbed;
+    if (by || !piercing) target.lastHurt = this.time;
+    if (by && by !== target) {
+      if (!target.bot) this.d.emit({ k: "hurt", id: target.id, x: by.pos.x, z: by.pos.z, dmg: amount });
+      this.bots.get(target.id)?.hurt(by);
+    }
+    if (target.hp > 0) return;
+    // team modes knock humans down once instead of killing them outright
+    if (!target.bot && this.d.setup.mode === "team" && !target.downedOnce) {
+      target.downed = true;
+      target.downedOnce = true;
+      target.hp = 1;
+      target.bleed = 30;
+      target.revive = 0;
+      target.veh = -1;
+      this.d.emit({ k: "downed", id: target.id });
+      return;
+    }
+    this.kill(target, by, head, weapon);
+  }
+
+  private kill(target: Actor, by: Actor | null, head: boolean, weapon: string) {
+    target.alive = false;
+    target.downed = false;
+    target.hp = 0;
+    target.speed = 0;
+    target.veh = -1;
+    if (by && by !== target) by.kills++;
+    this.d.emit({
+      k: "kill", killer: by ? by.id : -1, victim: target.id, weapon, head,
+      dist: by ? Math.round(by.pos.distanceTo(target.pos)) : 0, left: this.aliveCount(),
+    });
+    const r = Math.random();
+    this.dropLoot("ammo", target.pos.x + rand(-0.8, 0.8), target.pos.z + rand(-0.8, 0.8));
+    this.dropLoot(r < 0.4 ? "medkit" : r < 0.65 ? "armor" : r < 0.8 ? "helmet" : "frag", target.pos.x + rand(-1.2, 1.2), target.pos.z + rand(-1.2, 1.2));
+  }
+
+  explode(pos: THREE.Vector3, owner: number) {
+    const by = this.d.actors[owner] ?? null;
+    const from = pos.clone().setY(pos.y + 0.4);
+    const chest = new THREE.Vector3();
+    for (const a of this.d.actors) {
+      if (!a.alive) continue;
+      const dist = a.point(2, chest).distanceTo(pos);
+      if (dist > 8 || !this.d.world.lineOfSight(from, a.point(1, chest))) continue;
+      let dmg = 170 * clamp(1 - (dist - 1.5) / 6.5, 0, 1);
+      if (a.stance === 2) dmg *= 0.6;
+      this.damage(a, dmg, by, false, "Frag");
+    }
+  }
+
+  request(from: number, r: Req) {
+    const a = this.d.actors[from];
+    if (!a?.alive) return;
+    if (r.k === "hit") {
+      const t = this.d.actors[r.t];
+      const def = WEAPONS[WEAPON_ORDER[r.w]];
+      if (t && def && a.air === GROUND) this.damage(t, clamp(r.dmg, 0, 300), a, r.head, def.name);
+    } else if (r.k === "shot") {
+      a.lastShot = this.time;
+      this.d.emit({ k: "shot", id: from, w: r.w, m: r.m, ends: r.ends });
+      const range = WEAPON_ORDER[r.w] === "sniper" ? 65 : 45;
+      for (const b of this.bots.values()) if (b.actor.pos.distanceTo(a.pos) < range) b.hear(a.pos, 6);
+    } else if (r.k === "nade") {
+      this.d.emit({ k: "nade", id: from, kind: r.kind, p: r.p, v: r.v });
+    } else if (r.k === "heal") {
+      a.hp = Math.min(100, a.hp + 75);
+    } else if (r.k === "door") {
+      this.d.world.toggleDoor(r.i);
+    } else if (r.k === "airdrop") {
+      a.wantDrop = 2;
+    }
+  }
+
+  private canAttack = (bot: Bot, target: Actor) => {
+    let n = 0;
+    for (const o of this.bots.values()) if (o !== bot && o.target === target && o.actor.alive && this.time - o.actor.lastShot < 1.5) n++;
+    return n < this.d.cfg.maxAttackers;
+  };
+
+  private botShoot = (bot: Bot, target: Actor, hit: boolean, damage: number) => {
+    const a = bot.actor;
+    a.lastShot = this.time;
+    const weapon = BOT_WEAPON[bot.kind];
+    a.soldier.root.updateMatrixWorld(true);
+    const m = a.soldier.muzzle.getWorldPosition(new THREE.Vector3());
+    const chest = target.point(1, new THREE.Vector3());
+    const range = m.distanceTo(chest);
+    const ends: [number, number, number][] = [];
+    for (let i = 0; i < (weapon === "shotgun" ? 4 : 1); i++) {
+      const end = chest.clone();
+      if (!hit || i > 0) {
+        const miss = weapon === "shotgun" ? 0.8 : 1.3;
+        end.x += rand(-miss, miss);
+        end.y += rand(-0.5, 1.1);
+        end.z += rand(-miss, miss);
+        const dir = end.sub(m).normalize();
+        const stop = this.d.world.raycast(m, dir, range + rand(3, 12));
+        end.copy(m).addScaledVector(dir, stop);
+      }
+      ends.push([end.x, end.y, end.z]);
+    }
+    this.d.emit({ k: "shot", id: a.id, w: WEAPON_ORDER.indexOf(weapon), m: [m.x, m.y, m.z], ends });
+    if (hit) this.damage(target, damage, a, false, WEAPONS[weapon].name);
+  };
+
+  update(dt: number, mt: number) {
+    this.time = mt;
+    const { world, zone, actors, cfg, pickups, emit } = this.d;
+    const ctx: BotContext = {
+      time: mt, mt, world, actors, zone: zone.current, plane: planeAt(this.d.setup.path, mt, this.plane),
+      canAttack: this.canAttack, shoot: this.botShoot,
+    };
+    for (const bot of this.bots.values()) if (!this.over) bot.update(dt, ctx);
+    // bots open doors they walk up to
+    for (const bot of this.bots.values()) {
+      const a = bot.actor;
+      if (!a.alive || a.air !== GROUND) continue;
+      const di = world.nearDoor(a.pos.x, a.pos.z, 2.4);
+      if (di >= 0) world.setDoor(di, true);
+    }
+    this.separate();
+    if (this.over) return;
+    this.updateVehicles();
+
+    const landing = mt > this.window[1];
+    if (landing && zone.update(dt) === "shrink") {
+      emit({ k: "say", title: "THE PLAYZONE IS SHRINKING", sub: "Get inside the white circle", tone: "warn" });
+    }
+
+    for (const a of actors) {
+      if (!a.alive || a.air === PLANE) continue;
+      if (a.downed) {
+        // bleed out, or get revived by a team-mate standing close
+        a.bleed -= dt;
+        if (a.bleed <= 0) {
+          this.kill(a, null, false, "Bleed out");
+          continue;
+        }
+        const mate = actors.find((o) => o !== a && o.team === a.team && o.alive && !o.downed && o.air === GROUND && o.pos.distanceTo(a.pos) < 2.5);
+        if (mate) {
+          a.revive += dt;
+          if (a.revive >= 5) {
+            a.downed = false;
+            a.hp = 40;
+            a.bleed = 0;
+            a.revive = 0;
+            this.d.emit({ k: "revived", id: a.id });
+          }
+        } else a.revive = Math.max(0, a.revive - dt);
+        continue;
+      }
+      if (landing && (a.air === GROUND || a.air === CHUTE) && !zone.contains(a.pos.x, a.pos.z)) {
+        this.damage(a, cfg.zoneDps * dt, null, false, "Blue Zone", true);
+      }
+      if (a.bot || !a.alive) continue;
+      if (mt - a.lastHurt > 7 && a.hp < 60) a.hp = Math.min(60, a.hp + 4 * dt);
+      if (a.air !== GROUND || a.veh >= 0) continue;
+      for (const [id, item] of pickups.items) {
+        const p = item.obj.position;
+        if (Math.hypot(p.x - a.pos.x, p.z - a.pos.z) > 1.2 || Math.abs(p.y - a.pos.y) > 1.6) continue;
+        if ((item.type === "armor" && a.armor >= 100) || (item.type === "helmet" && a.helmet)) continue;
+        if (item.type === "armor") a.armor = Math.min(100, a.armor + 50);
+        if (item.type === "helmet") a.helmet = true;
+        const loot = item.type;
+        emit({ k: "lootDel", id });
+        emit({ k: "grant", id: a.id, loot });
+        break;
+      }
+      a.wantDrop = Math.max(0, a.wantDrop - dt);
+      const drop = pickups.airdrop;
+      if (drop?.state === "landed" && a.wantDrop > 0 && Math.hypot(drop.target.x - a.pos.x, drop.target.z - a.pos.z) < 2.6) {
+        a.hp = 100;
+        a.armor = 100;
+        a.helmet = true;
+        emit({ k: "airdropTaken", id: a.id });
+      }
+    }
+
+    if (!pickups.airdrop && mt > this.airdropAt) {
+      const c = zone.current;
+      const p = world.randomOpenPoint(c.x, c.z, 4, Math.min(c.r * 0.6, 45)) ?? world.randomOpenPoint(0, 0, 0, 30);
+      if (p) emit({ k: "airdrop", x: p.x, z: p.z, a: Math.random() * TAU });
+    }
+
+    // stragglers get drawn toward each other so matches always finish
+    this.huntTimer -= dt;
+    if (this.huntTimer <= 0 && landing) {
+      this.huntTimer = 6;
+      if (this.aliveCount() <= 4 || mt > this.window[1] + 100) {
+        for (const b of this.bots.values()) {
+          if (!b.actor.alive) continue;
+          let near: Actor | null = null;
+          for (const o of actors) {
+            if (o !== b.actor && o.alive && (!near || o.pos.distanceToSquared(b.actor.pos) < near.pos.distanceToSquared(b.actor.pos))) near = o;
+          }
+          if (near) b.hear(near.pos, 14);
+        }
+      }
+    }
+
+    const alive = actors.filter((a) => a.alive);
+    const teams = new Set(alive.map((a) => a.team));
+    if (teams.size <= 1 || !alive.some((a) => !a.bot)) {
+      this.endTimer += dt;
+      if (this.endTimer > 1.5) {
+        this.over = true;
+        const team = alive[0]?.team ?? -1;
+        const winners = actors.filter((a) => a.team === team && !a.bot).map((a) => a.name);
+        emit({ k: "end", team, winner: winners.join(" & ") || alive[0]?.name || "Nobody" });
+      }
+    }
+  }
+
+  private separate() {
+    const list = this.d.actors;
+    for (const a of list) {
+      if (!a.bot || !a.alive || a.air !== GROUND) continue;
+      for (const b of list) {
+        if (a === b || !b.alive || b.air !== GROUND) continue;
+        const dx = b.pos.x - a.pos.x;
+        const dz = b.pos.z - a.pos.z;
+        const d = Math.hypot(dx, dz);
+        if (d < 0.85 && d > 0.001) this.d.world.moveCircle(a.pos, (-dx / d) * (0.85 - d), (-dz / d) * (0.85 - d), 0.4, 1.8);
+      }
+    }
+  }
+
+  private updateVehicles() {
+    const { vehicles, actors } = this.d;
+    vehicles.forEach((v, i) => {
+      const driver = actors[v.driver];
+      if (driver && (!driver.alive || driver.veh !== i)) {
+        v.driver = -1;
+        v.speed = 0;
+      }
+    });
+    for (const a of actors) {
+      if (a.bot || !a.alive || a.veh < 0) continue;
+      const v = vehicles[a.veh];
+      if (!v || (v.driver >= 0 && v.driver !== a.id)) {
+        a.veh = -1;
+        continue;
+      }
+      v.driver = a.id;
+      v.pos.copy(a.pos);
+      v.yaw = a.yaw;
+      v.speed = a.speed;
+      v.sync();
+      if (v.speed < 7) continue;
+      for (const o of actors) {
+        if (o === a || !o.alive || o.air !== GROUND || o.pos.distanceTo(a.pos) > 2) continue;
+        if (this.time - (this.runOver.get(o.id) ?? -9) < 1) continue;
+        this.runOver.set(o.id, this.time);
+        this.damage(o, v.speed * 7, a, false, "Buggy");
+      }
+    }
+  }
+
+  snapshot(mt: number): Snapshot {
+    const z = this.d.zone;
+    return {
+      mt,
+      a: this.d.actors.map((a) => a.pack(mt)),
+      z: [z.current.x, z.current.z, z.current.r, z.next.x, z.next.z, z.next.r, z.shrinking ? 1 : 0, z.finished ? 1 : 0, Math.max(0, z.timer)],
+      v: this.d.vehicles.map((v) => [v.pos.x, v.pos.z, v.yaw, v.driver, v.speed]),
+      d: this.d.world.doors.map((d) => (d.open ? 1 : 0)),
+    };
+  }
+}
