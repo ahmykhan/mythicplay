@@ -1062,8 +1062,8 @@ export function createAirdropCrate() {
   return mesh;
 }
 
-export type LootType = "ammo" | "medkit" | "armor" | "helmet" | "frag" | "smoke" | "plate" | "stim" | "gasmask" | "cash" | "trophy";
-export const LOOT_COLORS: Record<LootType, number> = { ammo: 0xf2b41e, medkit: 0xff4a4a, armor: 0x48a8ff, helmet: 0x8fe06a, frag: 0xff8a1f, smoke: 0xd8d8d8, plate: 0x6fb7ff, stim: 0x35e0ff, gasmask: 0xb8e62e, cash: 0x7dff6a, trophy: 0x53d8ff };
+export type LootType = "ammo" | "medkit" | "armor" | "helmet" | "frag" | "smoke" | "molotov" | "flash" | "plate" | "stim" | "gasmask" | "cash" | "trophy";
+export const LOOT_COLORS: Record<LootType, number> = { ammo: 0xf2b41e, medkit: 0xff4a4a, armor: 0x48a8ff, helmet: 0x8fe06a, frag: 0xff8a1f, smoke: 0xd8d8d8, molotov: 0xff7a2a, flash: 0xf2f2f2, plate: 0x6fb7ff, stim: 0x35e0ff, gasmask: 0xb8e62e, cash: 0x7dff6a, trophy: 0x53d8ff };
 
 const lootCache = new Map<LootType, Geo>();
 const ringGeometry = new THREE.RingGeometry(0.46, 0.6, 28);
@@ -1146,6 +1146,22 @@ export function createLoot(type: LootType) {
       geo = merge([
         box(0.34, 0.4, 0.08, 0x3f5a78, [0, 0.22, 0]),
         box(0.2, 0.1, 0.09, 0x2a3a4e, [0, 0.3, 0]),
+      ]);
+    } else if (type === "molotov") {
+      geo = merge([
+        cyl(0.09, 0.11, 0.34, 0x8a4a1a, [-0.12, 0.17, 0]),
+        cyl(0.045, 0.06, 0.16, 0x8a4a1a, [-0.12, 0.42, 0]),
+        box(0.05, 0.12, 0.05, 0xd8cdb4, [-0.12, 0.52, 0], [0.3, 0, 0.2]),
+        cyl(0.09, 0.11, 0.34, 0x7a3f16, [0.15, 0.17, 0.05]),
+        cyl(0.045, 0.06, 0.16, 0x7a3f16, [0.15, 0.42, 0.05]),
+        box(0.05, 0.12, 0.05, 0xd8cdb4, [0.15, 0.52, 0.05], [0.3, 0, -0.2]),
+      ]);
+    } else if (type === "flash") {
+      geo = merge([
+        cyl(0.07, 0.07, 0.32, 0xb9bfc4, [-0.12, 0.16, 0]),
+        cyl(0.075, 0.075, 0.05, 0xd42b2b, [-0.12, 0.3, 0]),
+        cyl(0.07, 0.07, 0.32, 0xaab0b6, [0.15, 0.16, 0.05]),
+        cyl(0.075, 0.075, 0.05, 0xd42b2b, [0.15, 0.3, 0.05]),
       ]);
     } else if (type === "frag" || type === "smoke") {
       const body = type === "frag" ? 0x3d4a2a : 0x8d949c;

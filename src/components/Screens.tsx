@@ -800,16 +800,16 @@ function LoadoutPanel({ game, hud }: { game: Game; hud: HudState }) {
     );
   };
 
-  const nadeRow = (slot: "lethal" | "tactical") => (
+  const nadeRow = (slot: "lethal" | "tactical", options: { kind: Nade; label: string }[]) => (
     <div className="flex gap-1">
-      {(["frag", "smoke"] as Nade[]).map((n) => (
+      {options.map(({ kind: n, label }) => (
         <button
           key={n}
           type="button"
           onClick={() => set({ [slot]: n } as Partial<Loadout>)}
           className={cn("flex-1 rounded-sm border py-1 text-sm font-bold", l[slot] === n ? "border-pubg bg-pubg text-neutral-900" : "border-white/25 bg-black/45 text-white/75")}
         >
-          {n === "frag" ? "FRAG" : "SMOKE"}
+          {label}
         </button>
       ))}
     </div>
@@ -871,11 +871,11 @@ function LoadoutPanel({ game, hud }: { game: Game; hud: HudState }) {
       <div className="grid grid-cols-2 gap-2">
         <div>
           <div className="mb-1 font-cond text-[13px] font-semibold tracking-widest text-white/60">LETHAL (G)</div>
-          {nadeRow("lethal")}
+          {nadeRow("lethal", [{ kind: "frag", label: "FRAG" }, { kind: "molotov", label: "MOLOTOV" }])}
         </div>
         <div>
           <div className="mb-1 font-cond text-[13px] font-semibold tracking-widest text-white/60">TACTICAL (T)</div>
-          {nadeRow("tactical")}
+          {nadeRow("tactical", [{ kind: "smoke", label: "SMOKE" }, { kind: "flash", label: "FLASH" }])}
         </div>
       </div>
       <div>
@@ -1267,7 +1267,10 @@ export function ResultsScreen({ game, hud, results }: { game: Game; hud: HudStat
             <span className="font-display text-2xl text-pubg">#{results.rank}</span> / {results.field}
           </div>
           {!campaign && (
-            <div className="text-sm font-bold text-[#8fc4ff]">{results.winner ? `Winner: ${results.winner}` : "Match still in progress…"}</div>
+            <>
+              <div className="text-sm font-bold text-[#8fc4ff]">{results.winner ? `Winner: ${results.winner}` : "Match still in progress…"}</div>
+              {results.won && <div className="font-cond text-sm font-semibold tracking-wider text-white/70">WINNING LOADOUT: {results.loadoutName}</div>}
+            </>
           )}
         </div>
 
@@ -1278,6 +1281,9 @@ export function ResultsScreen({ game, hud, results }: { game: Game; hud: HudStat
               ["HEADSHOTS", results.headshots],
               ["ACCURACY", `${Math.round(results.accuracy * 100)}%`],
               ["SURVIVED", clock(results.time)],
+              ["DAMAGE", results.damage.toLocaleString()],
+              ["ARMOR BREAKS", results.breaks],
+              ["PLATES USED", results.platesUsed],
             ].map(([label, value]) => (
               <div key={label} className="flex flex-col justify-center border-b-2 border-pubg bg-black/55 py-2 text-center short:py-1">
                 <div className="font-display text-3xl leading-none short:text-2xl">{value}</div>

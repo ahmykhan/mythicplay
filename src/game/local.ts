@@ -1,8 +1,8 @@
 import * as THREE from "three";
 import { Actor, CHUTE, FALL, GROUND, PLANE, bodyHeight, descend, eyeHeight } from "./actor";
-import { WarzonePlateAnimation } from "./plateAnim";
+import { PlateAnimation } from "./plateAnim";
 import type { AudioEngine } from "./audio";
-import { MAX_ARMOR, MOVE, OPTICS, PLATE_ARMOR, WEAPONS, ATTACHMENT_OPTIC, OPTIC_ATTACHMENT, damageAt, effectiveDef, opticLegal, WEAPON_ORDER, type BuyItemId, type LevelConfig, type OpticId, type OpticSlot, type WeaponId } from "./config";
+import { MAX_ARMOR, MOVE, OPTICS, PLATE_ARMOR, WEAPONS, ATTACHMENT_OPTIC, OPTIC_ATTACHMENT, damageAt, effectiveDef, opticLegal, WEAPON_ORDER, type BuyItemId, type LevelConfig, type OpticId, type OpticSlot, type WeaponDef, type WeaponId } from "./config";
 import type { Effects } from "./effects";
 import { gunSkinGeometry, type OutfitDef } from "./cosmetics";
 import { box, buildOptic, createStimViewmodel, gunParts, merge, MUZZLE_Z, type GunPart } from "./models";
@@ -11,6 +11,7 @@ import type { LootType } from "./models";
 import { loadoutSlots, type Loadout } from "./loadout";
 import { raycastVehicles, seatOccupant, type Vehicle } from "./vehicles";
 import type { Pickups } from "./pickups";
+import { ARC_SEGMENTS, simulateArc } from "./props";
 import type { Nade, Perk, Req } from "./types";
 import { TAU, clamp, damp, lerp, rand, wrapAngle } from "./utils";
 import { WATER_Y, type World } from "./world";
@@ -41,7 +42,7 @@ export interface LocalDeps {
   door: (i: number, loud?: boolean, ajar?: boolean) => void;
   pickups?: Pickups;
   say: (title: string, sub: string, tone: "info" | "warn") => void;
-  stats: { shots: number; hits: number };
+  stats: { shots: number; hits: number; platesUsed: number };
 }
 
 export interface LocalFrame {
@@ -90,6 +91,89 @@ const HAND_RIG: Record<WeaponId, { right: [number, number, number]; left: [numbe
   p9x: { right: [0, -0.1, -0.05], left: [0, -0.09, 0.1] },
 };
 
+/** Seconds per shell on the M870 tube reload (its interruptible checkpoints). */
+export function shellInterval(def: WeaponDef): number {
+  return Math.max(0.3, def.tacticalReloadSec / Math.max(1, def.mag));
+}
+
+/** Throw launch velocity for a hold charge 0..1 (tap = lob, full hold = hard throw). */
+export function throwVelocity(forward: THREE.Vector3, charge: number, out: THREE.Vector3): THREE.Vector3 {
+  out.copy(forward).multiplyScalar(lerp(13, 23, clamp(charge, 0, 1)));
+  out.y += 2.2;
+  return out;
+}
+
+export interface ReloadPose {
+  magDrop: number;
+  magBack: number;
+  gunDip: number;
+  gunPitch: number;
+  gunRoll: number;
+  gunYaw: number;
+  handToMag: number;
+  handToBolt: number;
+  boltK: number;
+  slideK: number;
+}
+
+/**
+ * Archetype reload choreography as a pure function of reload progress p
+ * (0..1): magazine travel, gun cant/roll, which phase the free hand runs,
+ * and bolt/slide snaps — selected by each weapon's reloadStyle.
+ */
+export function reloadPose(style: WeaponDef["reloadStyle"], p: number): ReloadPose {
+  const ss = (a: number, b: number) => {
+    const t = clamp((p - a) / (b - a), 0, 1);
+    return t * t * (3 - 2 * t);
+  };
+  const pulse = (a: number, b: number, c: number, d: number) => ss(a, b) * (1 - ss(c, d));
+  const sin = Math.sin(p * Math.PI);
+  const base: ReloadPose = { magDrop: 0, magBack: 0, gunDip: 0, gunPitch: 0, gunRoll: 0, gunYaw: 0, handToMag: 0, handToBolt: 0, boltK: 0, slideK: 0 };
+  switch (style) {
+    case "front_mag": {
+      const out = pulse(0.08, 0.38, 0.5, 0.72);
+      return { ...base, magDrop: out * 0.13, magBack: out * 0.02, gunDip: sin * 0.09, gunPitch: sin * 0.45, gunRoll: sin * 0.32, handToMag: pulse(0.04, 0.16, 0.66, 0.8), handToBolt: pulse(0.74, 0.84, 0.94, 1), boltK: pulse(0.8, 0.88, 0.92, 1) };
+    }
+    case "drum": {
+      const out = pulse(0.08, 0.38, 0.5, 0.72);
+      return { ...base, magDrop: out * 0.09, magBack: out * 0.015, gunDip: sin * 0.08, gunPitch: sin * 0.4, gunRoll: sin * 0.2, handToMag: pulse(0.04, 0.16, 0.66, 0.8), handToBolt: pulse(0.74, 0.84, 0.94, 1), boltK: pulse(0.8, 0.88, 0.92, 1) };
+    }
+    case "bullpup_rear": {
+      const out = pulse(0.1, 0.4, 0.52, 0.74);
+      return { ...base, magDrop: out * 0.07, magBack: out * 0.1, gunDip: sin * 0.06, gunPitch: sin * 0.3, gunYaw: sin * 0.35, handToMag: pulse(0.06, 0.2, 0.68, 0.82), handToBolt: pulse(0.76, 0.86, 0.94, 1), boltK: pulse(0.82, 0.9, 0.95, 1) };
+    }
+    case "belt_box": {
+      const out = pulse(0.08, 0.36, 0.5, 0.7);
+      return { ...base, magDrop: out * 0.2, magBack: out * 0.03, gunDip: sin * 0.1, gunPitch: sin * 0.3, gunRoll: sin * 0.5, handToMag: pulse(0.04, 0.16, 0.64, 0.78), handToBolt: pulse(0.72, 0.82, 0.94, 1), boltK: pulse(0.84, 0.92, 0.97, 1) };
+    }
+    case "shell_tube": {
+      const rock = Math.sin(p * Math.PI * 12);
+      return { ...base, gunDip: 0.04 + rock * 0.02, gunPitch: 0.3 + rock * 0.12, gunRoll: rock * 0.14, handToMag: 0.85 };
+    }
+    case "bolt_clip": {
+      return { ...base, gunDip: sin * 0.05, gunPitch: -sin * 0.5, handToMag: pulse(0.08, 0.25, 0.5, 0.65), handToBolt: pulse(0.6, 0.75, 0.9, 1), boltK: pulse(0.62, 0.78, 0.86, 0.98) };
+    }
+    case "pistol_grip": {
+      const out = pulse(0.05, 0.25, 0.38, 0.55);
+      return { ...base, magDrop: out * 0.15, gunDip: sin * 0.06, gunPitch: sin * 0.3, gunRoll: sin * 0.45, handToMag: pulse(0.03, 0.14, 0.5, 0.62), handToBolt: pulse(0.66, 0.76, 0.9, 1), slideK: pulse(0.68, 0.8, 0.88, 0.98) };
+    }
+    default:
+      return base;
+  }
+}
+
+/** Throwable prop riding the left glove while a throw is held/wind-up. */
+function buildHandNade() {
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.SphereGeometry(0.032, 10, 8), new THREE.MeshLambertMaterial({ color: 0x3d4a2a }));
+  const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.013, 0.025, 8), new THREE.MeshLambertMaterial({ color: 0x222222 }));
+  cap.position.y = 0.04;
+  g.add(body, cap);
+  g.position.set(0, -0.045, -0.055);
+  g.rotation.x = 0.5;
+  return g;
+}
+
 export class LocalPlayer {
   readonly me: Actor;
   private readonly d: LocalDeps;
@@ -108,10 +192,12 @@ export class LocalPlayer {
   plates = 2;
   frags = 0;
   smokes = 0;
+  molotovs = 0;
+  flashes = 0;
   heal = -1;
   plateT = -1;
   plateFlashT = 0;
-  /** smoothed ground velocity (Warzone accel/decel model) */
+  /** smoothed ground velocity (Battle-royale accel/decel model) */
   velX = 0;
   velZ = 0;
   private diveT = 0;
@@ -138,7 +224,7 @@ export class LocalPlayer {
   private prevVehSpeed = 0;
   private crashSfxT = 0;
   private readonly stimVm = createStimViewmodel();
-  private readonly plateAnim = new WarzonePlateAnimation();
+  private readonly plateAnim = new PlateAnimation();
   aimT = 0;
   canJump = false;
   nearVehicle = -1;
@@ -166,6 +252,22 @@ export class LocalPlayer {
   private boltT = 0;
   private boltDur = 0.001;
   private slideKickT = 0;
+  /** archetype reload animation progress 0..1 (0 when idle), driven by updateWeapons */
+  private reloadP = 0;
+  private reloadSfxIn = false;
+  private reloadSfxBolt = false;
+  /** shell_tube progressive reload beat accumulator */
+  private shellTimer = 0;
+  /** sprint key was already held when the current reload began (rising-edge sprint cancel) */
+  private reloadSprintHeld = false;
+  /** throwable hold-to-aim state (null when not holding the throw key) */
+  private throwHold: { kind: Nade; action: Action; t: number } | null = null;
+  private throwHoldK = 0;
+  private throwArc: THREE.Line | null = null;
+  private readonly throwArcPoints: THREE.Vector3[] = [];
+  private handNade: THREE.Group | null = null;
+  private readonly tmpThrowVel = new THREE.Vector3();
+  private readonly tmpHand = new THREE.Vector3();
   private throwT = 0;
   private meleeT = 0;
   private inspectT = 0;
@@ -293,10 +395,14 @@ export class LocalPlayer {
       this.mag[id] = Math.min(cap, Math.max(this.mag[id], WEAPONS[id].mag));
     }
     this.medkits = campaign ? cfg.bonus.medkits : 2;
-    if (loadout.lethal === "frag") this.frags = 2;
-    else this.smokes = 2;
-    if (loadout.tactical === "frag") this.frags += 1;
-    else this.smokes += 1;
+    const grantNade = (kind: Nade, base: number) => {
+      if (kind === "frag") this.frags += base;
+      else if (kind === "smoke") this.smokes += base;
+      else if (kind === "molotov") this.molotovs += base;
+      else this.flashes += base;
+    };
+    grantNade(loadout.lethal, 2);
+    grantNade(loadout.tactical, 1);
 
     // cosmetics: outfit on the third-person soldier, gun skin on both gun models
     if (cosmetics) {
@@ -312,6 +418,18 @@ export class LocalPlayer {
     this.sandboxGuns = sandboxGuns;
     this.applyViewWeapon(me.weapon);
     this.syncAttachmentState(me.weapon);
+    // throwable aim preview: 28-segment dashed ballistic arc (world space)
+    const arcGeo = new THREE.BufferGeometry();
+    arcGeo.setAttribute("position", new THREE.BufferAttribute(new Float32Array((ARC_SEGMENTS + 1) * 3), 3));
+    this.throwArc = new THREE.Line(arcGeo, new THREE.LineDashedMaterial({ color: 0xffd23a, dashSize: 0.35, gapSize: 0.22, transparent: true, opacity: 0.95, depthWrite: false }));
+    this.throwArc.frustumCulled = false;
+    this.throwArc.visible = false;
+    this.throwArc.renderOrder = 20;
+    deps.camera.add(this.throwArc);
+    // held throwable riding the left glove (shown while aiming a throw)
+    this.handNade = buildHandNade();
+    this.handNade.visible = false;
+    this.handL.add(this.handNade);
     this.view.visible = false;
     deps.camera.add(this.view, this.armR, this.armL);
     deps.camera.add(this.plateAnim.group);
@@ -517,6 +635,14 @@ export class LocalPlayer {
       this.smokes = Math.min(5, this.smokes + 2);
       return "+2 SMOKE GRENADES";
     }
+    if (loot === "molotov") {
+      this.molotovs = Math.min(5, this.molotovs + 2);
+      return "+2 MOLOTOVS";
+    }
+    if (loot === "flash") {
+      this.flashes = Math.min(5, this.flashes + 2);
+      return "+2 FLASHBANGS";
+    }
     if (loot === "stim") {
       this.stims = Math.min(3, this.stims + 1);
       return "+1 STIM";
@@ -548,6 +674,8 @@ export class LocalPlayer {
     this.plates = Math.min(8, this.plates + 3);
     this.frags = 5;
     this.smokes = 3;
+    this.molotovs = 3;
+    this.flashes = 3;
     this.reloadT = 0;
     this.d.audio.heal();
   }
@@ -648,7 +776,7 @@ export class LocalPlayer {
     else if (this.mantleT > 0) this.state = "mantle";
     else if (this.slideT > 0) this.state = "slide";
     else if (!this.grounded) this.state = this.vy > 0 ? "jump" : "fall";
-    else if (this.throwT > 0) this.state = "grenade";
+    else if (this.throwHold || this.throwT > 0) this.state = "grenade";
     else if (this.meleeT > 0) this.state = "melee";
     else if (this.reloadT > 0) this.state = "reload";
     else if (this.aimT > 0.5) this.state = "ads";
@@ -694,7 +822,7 @@ export class LocalPlayer {
       this.d.audio.swap();
     }
     if (this.d.input.consume("crouch") && !f.blocked && me.air === CHUTE) {
-      // C cuts the chute away and freefalls; Space reopens (Warzone-style)
+      // C cuts the chute away and freefalls; Space reopens (Battle-royale-style)
       me.air = FALL;
       this.chuteLock = 0.9;
       this.d.audio.swap();
@@ -1180,7 +1308,7 @@ export class LocalPlayer {
     if (input.takeDoubleTapSprint() && this.sprinting) this.sprintTime = Math.max(this.sprintTime, MOVE.tacEngageTime);
     // auto tactical sprint: sprinting engages tac right away (setting, default on)
     if (input.autoTacEnabled && this.sprinting) this.sprintTime = Math.max(this.sprintTime, MOVE.tacEngageTime);
-    this.tacSprint = this.sprinting && this.sprintTime >= MOVE.tacEngageTime && !this.tacExhausted && this.stamina > 0.01 && this.plateT < 0;
+    this.tacSprint = this.sprinting && this.sprintTime >= MOVE.tacEngageTime && !this.tacExhausted && this.stamina > 0.01; // plating no longer breaks tac-sprint (plate-chaining while sprinting)
     // stamina: tac-sprint drains it; it refills after a short delay, and an emptied bar
     // must recover to tacResumeAt before tac-sprint works again
     this.stamDelay = Math.max(0, this.stamDelay - dt);
@@ -1412,8 +1540,19 @@ export class LocalPlayer {
     const id = this.me.weapon;
     const rdef = this.effDef(id);
     if (this.reloadT > 0 || this.mag[id] >= rdef.mag || this.reserve[id] <= 0) return;
-    this.reloadDur = (this.mag[id] <= 0 ? rdef.reloadSec : rdef.tacticalReloadSec) * (this.perk === "fastHands" ? 0.75 : 1);
+    const fastK = this.perk === "fastHands" ? 0.75 : 1;
+    if (rdef.reloadStyle === "shell_tube") {
+      // progressive shell-by-shell load: each shell lands (and counts) at its own beat
+      this.reloadDur = Math.min(rdef.mag - this.mag[id], this.reserve[id]) * shellInterval(rdef) * fastK;
+      this.shellTimer = 0;
+    } else {
+      this.reloadDur = (this.mag[id] <= 0 ? rdef.reloadSec : rdef.tacticalReloadSec) * fastK;
+    }
     this.reloadT = this.reloadDur;
+    this.reloadP = 0;
+    this.reloadSfxIn = false;
+    this.reloadSfxBolt = false;
+    this.reloadSprintHeld = this.d.input.sprintHeld();
     // Reloading breaks sprint: drop straight to a normal walk until the reload
     // finishes (and release a shift-locked sprint so W stays a walk afterwards).
     if (this.sprinting || this.tacSprint) {
@@ -1484,13 +1623,44 @@ export class LocalPlayer {
     const id = me.weapon;
     const def = this.effDef(id);
     if (this.reloadT > 0) {
-      this.reloadT -= dt;
-      if (this.reloadT <= 0) {
-        const take = Math.min(this.effDef(id).mag - this.mag[id], this.reserve[id]);
-        this.mag[id] += take;
-        this.reserve[id] -= take;
+      const rfull = this.effDef(id);
+      // instant sprint-cancel on a FRESH sprint press (loaded shells / partial mag kept; swap cancels too)
+      const sprintNow = input.sprintHeld();
+      if (sprintNow && !this.reloadSprintHeld && this.grounded) {
         this.reloadT = 0;
-        audio.reloadDone();
+        this.reloadP = 0;
+      } else {
+        this.reloadSprintHeld = sprintNow;
+        this.reloadT -= dt;
+        this.reloadP = clamp(1 - this.reloadT / Math.max(0.01, this.reloadDur), 0, 1);
+        if (rfull.reloadStyle === "shell_tube") {
+          this.shellTimer += dt;
+          const perShell = shellInterval(rfull) * (this.perk === "fastHands" ? 0.75 : 1);
+          while (this.shellTimer >= perShell && this.mag[id] < rfull.mag && this.reserve[id] > 0) {
+            this.shellTimer -= perShell;
+            this.mag[id]++;
+            this.reserve[id]--;
+            audio.reloadMagIn();
+          }
+          if (this.mag[id] >= rfull.mag || this.reserve[id] <= 0 || this.reloadT <= 0) this.reloadT = 0;
+        } else {
+          // archetype SFX beats: magazine seats at ~62%, bolt/charging handle snaps at ~86%
+          if (this.reloadP >= 0.62 && !this.reloadSfxIn) {
+            this.reloadSfxIn = true;
+            audio.reloadMagIn();
+          }
+          if (this.reloadP >= 0.86 && !this.reloadSfxBolt) {
+            this.reloadSfxBolt = true;
+            audio.reloadBoltSfx();
+          }
+          if (this.reloadT <= 0) {
+            const take = Math.min(rfull.mag - this.mag[id], this.reserve[id]);
+            this.mag[id] += take;
+            this.reserve[id] -= take;
+            this.reloadT = 0;
+          }
+        }
+        if (this.reloadT <= 0) this.reloadP = 0;
       }
     }
     if (input.consume("reload")) this.startReload();
@@ -1508,8 +1678,7 @@ export class LocalPlayer {
       audio.swap();
       this.d.say(OPTICS[ATTACHMENT_OPTIC[nextSlot]].name, "optic fitted", "info");
     }
-    if (input.consume("lethal") && !f.blocked) this.throwGrenade(this.loadout.lethal);
-    if (input.consume("tactical") && !f.blocked) this.throwGrenade(this.loadout.tactical);
+    this.updateThrowInput(dt, f);
     if (input.consume("melee") && !f.blocked && this.meleeT <= 0) this.melee();
 
     // firing or aiming while sprinting cancels the sprint and raises the weapon first
@@ -1528,7 +1697,13 @@ export class LocalPlayer {
     if (this.firing) {
       this.heal = -1;
       this.stopPlating();
-      if (this.reloadT <= 0 && this.switchT <= 0 && this.cooldown <= 0 && this.throwT <= 0 && this.meleeT <= 0 && !(def.fireMode === "burst3" && this.burstLeft <= 0)) {
+      // shell_tube reloads interrupt-commit: fire instantly with whatever shells are loaded
+      const tubeInterrupt = def.reloadStyle === "shell_tube" && this.reloadT > 0 && this.mag[id] > 0;
+      if ((this.reloadT <= 0 || tubeInterrupt) && this.switchT <= 0 && this.cooldown <= 0 && this.throwT <= 0 && this.meleeT <= 0 && !(def.fireMode === "burst3" && this.burstLeft <= 0)) {
+        if (tubeInterrupt) {
+          this.reloadT = 0;
+          this.reloadP = 0;
+        }
         if (this.mag[id] > 0) this.fire();
         else if (this.reserve[id] > 0) this.startReload();
         else {
@@ -1546,7 +1721,7 @@ export class LocalPlayer {
     if (me.veh < 0) me.aiming = this.aimT > 0.4 || this.firing;
   }
 
-  /** Warzone-style ping: single tap marks what you're looking at; double-tap (within 350ms) on an enemy pins a 4s red danger tracker. */
+  /** Battle-royale-style ping: single tap marks what you're looking at; double-tap (within 350ms) on an enemy pins a 4s red danger tracker. */
   private placePing() {
     const me = this.me;
     const { world, audio } = this.d;
@@ -1655,21 +1830,91 @@ export class LocalPlayer {
     }
   }
 
-  private throwGrenade(kind: Nade) {
-    const left = kind === "frag" ? this.frags : this.smokes;
-    if (this.throwT > 0 || left <= 0) return;
+  private nadeCount(kind: Nade) {
+    return kind === "frag" ? this.frags : kind === "smoke" ? this.smokes : kind === "molotov" ? this.molotovs : this.flashes;
+  }
+
+  private spendNade(kind: Nade) {
     if (kind === "frag") this.frags--;
-    else this.smokes--;
-    this.throwT = 0.9;
+    else if (kind === "smoke") this.smokes--;
+    else if (kind === "molotov") this.molotovs--;
+    else this.flashes--;
+  }
+
+  /**
+   * Hold-to-aim throwables: holding G/T raises the grenade and previews the
+   * 28-segment ballistic arc (glass passes at 85% velocity, exactly like the
+   * real flight); releasing throws with charge-scaled power. Touch taps
+   * (queued press without a held key) throw instantly at medium charge.
+   * Firing or getting blocked cancels the hold without spending the item.
+   */
+  private updateThrowInput(dt: number, f: LocalFrame) {
+    const input = this.d.input;
+    const pairs: [Action, Nade][] = [["lethal", this.loadout.lethal], ["tactical", this.loadout.tactical]];
+    for (const [action, kind] of pairs) {
+      const queued = input.consume(action);
+      const held = input.actionDown(action);
+      if (f.blocked || this.throwHold || this.throwT > 0) continue;
+      if (held && this.nadeCount(kind) > 0) {
+        this.throwHold = { kind, action, t: 0 };
+        const body = this.handNade?.children[0] as THREE.Mesh | undefined;
+        if (body) {
+          (body.material as THREE.MeshLambertMaterial).color.setHex(kind === "molotov" ? 0x9a5a1e : kind === "flash" ? 0xb9bfc4 : kind === "smoke" ? 0x8d949c : 0x3d4a2a);
+        }
+      } else if (queued && this.nadeCount(kind) > 0 && this.throwT <= 0) {
+        this.releaseThrow(kind, 0.5);
+        return;
+      }
+    }
+    const hold = this.throwHold;
+    if (!hold) {
+      this.throwHoldK = damp(this.throwHoldK, 0, 10, dt);
+      if (this.throwArc) this.throwArc.visible = false;
+      return;
+    }
+    if (f.blocked || input.firing()) {
+      this.throwHold = null; // cancelled: nothing spent
+      if (this.throwArc) this.throwArc.visible = false;
+      return;
+    }
+    hold.t += dt;
+    this.throwHoldK = damp(this.throwHoldK, 1, 12, dt);
+    if (!input.actionDown(hold.action) || hold.t > 1.8) {
+      this.throwHold = null;
+      if (this.throwArc) this.throwArc.visible = false;
+      this.releaseThrow(hold.kind, clamp(hold.t / 1.1, 0, 1));
+      return;
+    }
+    // refresh the aim preview from the live crosshair ray
+    this.aimBasis();
+    const p = this.me.pos;
+    const from: [number, number, number] = [p.x + this.forward.x * 0.4, p.y + eyeHeight(this.me.stanceT) + 0.1, p.z + this.forward.z * 0.4];
+    const v = throwVelocity(this.forward, clamp(hold.t / 1.1, 0, 1), this.tmpThrowVel);
+    const n = simulateArc(this.d.world, from, [v.x, v.y, v.z], this.throwArcPoints);
+    if (this.throwArc && n > 1) {
+      const attr = this.throwArc.geometry.getAttribute("position") as THREE.BufferAttribute;
+      for (let i = 0; i < n; i++) attr.setXYZ(i, this.throwArcPoints[i].x, this.throwArcPoints[i].y, this.throwArcPoints[i].z);
+      attr.needsUpdate = true;
+      this.throwArc.geometry.setDrawRange(0, n);
+      this.throwArc.computeLineDistances();
+      (this.throwArc.material as THREE.LineDashedMaterial).color.setHex(hold.kind === "molotov" ? 0xff8a2a : hold.kind === "flash" ? 0xffffff : hold.kind === "smoke" ? 0xd8d8d8 : 0xffd23a);
+      this.throwArc.visible = true;
+    }
+  }
+
+  private releaseThrow(kind: Nade, charge: number) {
+    if (this.nadeCount(kind) <= 0) return;
+    this.spendNade(kind);
+    this.throwT = 0.55;
     this.reloadT = 0;
+    this.reloadP = 0;
     this.heal = -1;
     this.stopPlating();
     this.inspectT = 0;
     this.aimBasis();
     const p = this.me.pos;
     const from: [number, number, number] = [p.x + this.forward.x * 0.4, p.y + eyeHeight(this.me.stanceT) + 0.1, p.z + this.forward.z * 0.4];
-    const v = this.forward.clone().multiplyScalar(15);
-    v.y += 3.5;
+    const v = throwVelocity(this.forward, charge, this.tmpThrowVel);
     this.d.audio.swap();
     this.d.req({ k: "nade", kind, p: from, v: [v.x, v.y, v.z] });
   }
@@ -2049,11 +2294,12 @@ export class LocalPlayer {
             this.plates--;
             me.armor = Math.min(MAX_ARMOR, me.armor + PLATE_ARMOR);
             this.plateFlashT = 1;
+            this.d.stats.platesUsed++;
             this.d.audio.plateSfx("plateInserted");
           }
           if (this.plates <= 0 || me.armor >= MAX_ARMOR) this.stopPlating();
         }
-      } else if (this.d.input.aiming()) this.stopPlating(); // ADS cancels instantly, like Warzone
+      } else if (this.d.input.aiming()) this.stopPlating(); // ADS cancels instantly, like Battle-royale
       else {
         // plates chain seamlessly (weapon stays dropped) until armor is full or plates run out
         const ev = this.plateAnim.update(dt, this.plates > 0 && me.armor < MAX_ARMOR, clamp(me.speed / 8, 0, 1), this.t);
@@ -2063,6 +2309,7 @@ export class LocalPlayer {
           this.plates--;
           me.armor = Math.min(MAX_ARMOR, me.armor + PLATE_ARMOR);
           this.plateFlashT = 1;
+          this.d.stats.platesUsed++;
           this.d.audio.plateSfx("plateInserted");
         } else if (ev === "finished") this.stopPlating();
       }
@@ -2196,6 +2443,8 @@ export class LocalPlayer {
     const wantsAim = (onFoot || atvRear) && !f.blocked && input.aiming() && this.switchT <= 0 && this.sprintOut <= 0 && this.adsBlockT <= 0 && this.mantleT <= 0; // ADS allowed mid-reload; firing stays gated
     // heavier weapons take longer to bring up to the eye
     this.aimT = damp(this.aimT, wantsAim ? 1 : 0, 2.6 / def.adsTime, dt);
+    // bolt-action: cycling the bolt drops the scope briefly (chamber kick), then it re-raises
+    if (def.fireMode === "bolt" && this.boltT > this.boltDur * 0.35) this.aimT = damp(this.aimT, 0, 11, dt);
     const scoped = onFoot && this.scoped;
     const eyeAim = me.alive && me.air === GROUND && me.veh < 0;
     // third person only while dropping in; ease back to first person after touchdown
@@ -2349,7 +2598,7 @@ export class LocalPlayer {
   }
 
   /**
-   * Warzone-style weapon poses, blended every frame:
+   * Battle-royale-style weapon poses, blended every frame:
    * hip-fire stance, ADS sight alignment, sprint lowering, reload dip,
    * weapon-switch raise, inspect turn, melee punch, slide roll, wall pullback.
    */
@@ -2377,13 +2626,12 @@ export class LocalPlayer {
     this.armR.visible = this.armL.visible = true;
     this.wallK = damp(this.wallK, this.gunBlocked() ? 1 : 0, 10, dt);
 
-    const rel = Math.max(0.01, this.reloadDur);
-    const reloadK = this.reloadT > 0 ? Math.sin((1 - this.reloadT / rel) * Math.PI) : 0;
-    const switchK = this.switchT > 0 ? Math.sin((1 - this.switchT / this.switchDur) * Math.PI * 0.5) : 0;
-    // articulated parts: mag drops during reload, pump/bolt cycle after shots, pistol slide kicks
+    const rStyle = WEAPONS[me.weapon].reloadStyle;
+    const rPose = reloadPose(rStyle, this.reloadT > 0 ? this.reloadP : 0);
+    // articulated parts: archetype reload travel, pump/bolt cycle after shots, pistol slide kicks
     if (this.magMesh) {
       const b = this.magMesh.userData.base as THREE.Vector3;
-      this.magMesh.position.set(b.x, b.y - reloadK * 0.12, b.z - reloadK * 0.015);
+      this.magMesh.position.set(b.x, b.y - rPose.magDrop, b.z - rPose.magBack);
     }
     if (this.pumpMesh) {
       const b = this.pumpMesh.userData.base as THREE.Vector3;
@@ -2392,11 +2640,11 @@ export class LocalPlayer {
     }
     if (this.slideMesh) {
       const b = this.slideMesh.userData.base as THREE.Vector3;
-      this.slideMesh.position.set(b.x, b.y, b.z - this.slideKickT * 0.045);
+      this.slideMesh.position.set(b.x, b.y, b.z - Math.max(this.slideKickT, rPose.slideK) * 0.045);
     }
     if (this.boltMesh) {
       const b = this.boltMesh.userData.base as THREE.Vector3;
-      const ph = this.boltT > 0 ? Math.sin((1 - this.boltT / this.boltDur) * Math.PI) : 0;
+      const ph = this.boltT > 0 ? Math.sin((1 - this.boltT / this.boltDur) * Math.PI) : rPose.boltK;
       this.boltMesh.position.set(b.x + ph * 0.018, b.y + ph * 0.012, b.z - ph * 0.05);
     }
     const inspectK = this.inspectT > 0 ? Math.sin((1 - this.inspectT / INSPECT_TIME) * Math.PI) : 0;
@@ -2429,14 +2677,35 @@ export class LocalPlayer {
     rx -= this.tacK * 0.77;
     ry -= this.tacK * 0.18;
     rz -= this.tacK * 0.22;
-    // reload dip and tilt
-    py -= reloadK * 0.1;
-    rx += reloadK * 0.6;
-    rz += reloadK * 0.3;
-    px -= reloadK * 0.05;
-    // weapon-switch raise
-    py -= switchK * 0.14;
-    rx += switchK * 0.45;
+    // archetype reload pose: cant/roll/dip per reloadStyle (front mag, rear bullpup, belt box, bolt clip, grip mag, tube rock)
+    if (this.reloadT > 0) {
+      py -= rPose.gunDip;
+      rx += rPose.gunPitch;
+      rz += rPose.gunRoll;
+      ry += rPose.gunYaw;
+      px -= rPose.gunDip * 0.5;
+    }
+    // throwable wind-up: gun dips while aiming the throw, whips forward on release
+    if (this.throwHoldK > 0.001) {
+      py -= this.throwHoldK * 0.14;
+      rx += this.throwHoldK * 0.4;
+      rz += this.throwHoldK * 0.18;
+    }
+    if (this.throwT > 0) {
+      const whip0 = Math.sin(clamp(1 - this.throwT / 0.55, 0, 1) * Math.PI);
+      rx -= whip0 * 0.35;
+      py -= whip0 * 0.05;
+    }
+    // weapon swap: old gun dips down-right, new one whips up with a wrist settle
+    if (this.switchT > 0) {
+      const sp = clamp(1 - this.switchT / Math.max(0.01, this.switchDur), 0, 1);
+      const dipCurve = Math.sin(sp * Math.PI);
+      const settle = sp > 0.6 ? Math.sin(((sp - 0.6) / 0.4) * Math.PI * 2) * (1 - sp) * 0.03 : 0;
+      py -= dipCurve * 0.2 - settle;
+      px += dipCurve * 0.09;
+      rx += dipCurve * 0.5;
+      rz += dipCurve * 0.3;
+    }
     // inspect: turn the gun so you can look at it
     px = lerp(px, 0.02, inspectK);
     py = lerp(py, -0.12, inspectK);
@@ -2491,8 +2760,37 @@ export class LocalPlayer {
     // ---- stopping, firing (leftGripT) or aiming.
     const gripR = this.v1.copy(this.gripR).applyEuler(v.rotation).add(v.position);
     const gripL = this.v2.copy(this.gripL).applyEuler(v.rotation).add(v.position);
+    // left-hand target: the forend grip, overridden by reload choreography / throwable raise
+    let hx = gripL.x;
+    let hy = gripL.y;
+    let hz = gripL.z;
+    if (this.reloadT > 0 && (rPose.handToMag > 0.01 || rPose.handToBolt > 0.01)) {
+      if (rPose.handToMag > 0.01 && this.magMesh) {
+        // the gloved hand physically rides the magazine out of and back into the well
+        this.magMesh.getWorldPosition(this.tmpHand);
+        this.d.camera.worldToLocal(this.tmpHand);
+        hx = lerp(hx, this.tmpHand.x, rPose.handToMag);
+        hy = lerp(hy, this.tmpHand.y, rPose.handToMag);
+        hz = lerp(hz, this.tmpHand.z, rPose.handToMag);
+      }
+      if (rPose.handToBolt > 0.01) {
+        // then slaps the charging handle / bolt at the receiver line
+        hx = lerp(hx, gripL.x + 0.02, rPose.handToBolt);
+        hy = lerp(hy, gripL.y + 0.1, rPose.handToBolt);
+        hz = lerp(hz, gripL.z - 0.24, rPose.handToBolt);
+      }
+    }
+    if (this.throwHold || this.throwT > 0) {
+      // grenade raised in the left hand; the release whips it forward
+      const throwWhip = this.throwT > 0 ? Math.sin(clamp(1 - this.throwT / 0.55, 0, 1) * Math.PI) : 0;
+      const rk = Math.max(this.throwHoldK, throwWhip);
+      hx = lerp(hx, 0.02 + throwWhip * 0.1, rk);
+      hy = lerp(hy, -0.02 + throwWhip * 0.22, rk);
+      hz = lerp(hz, -0.38 - throwWhip * 0.3, rk);
+    }
+    if (this.handNade) this.handNade.visible = this.throwHold !== null || this.throwT > 0.25;
     this.leftGripT = Math.max(0, this.leftGripT - dt);
-    const wantGrip = !this.tacSprint || this.aimT >= 0.35 || this.leftGripT > 0 || this.slideT > 0;
+    const wantGrip = !this.tacSprint || this.aimT >= 0.35 || this.leftGripT > 0 || this.slideT > 0 || this.throwHold !== null || this.throwT > 0 || (this.reloadT > 0 && (rPose.handToMag > 0.05 || rPose.handToBolt > 0.05));
     this.leftGrip = damp(this.leftGrip, wantGrip ? 1 : 0, wantGrip ? 30 : 8, dt);
     const swing = Math.sin(this.armPhase);
     const drop = Math.abs(Math.cos(this.armPhase));
@@ -2505,9 +2803,9 @@ export class LocalPlayer {
       rx * 0.8 - this.viewKick * 0.3, ry * 0.85, rz * 0.85 + swing * 0.05 * moving01);
     const free = 1 - this.leftGrip;
     this.posHand(this.handL, this.foreL, this.armRootL,
-      lerp(gripL.x, -0.26 + Math.cos(this.armPhase) * 0.045, free),
-      lerp(gripL.y - drop * bobAmp * 0.6 - settle * 0.05, -0.34 + Math.max(0, swing) * 0.09, free),
-      lerp(gripL.z, -0.26, free),
+      lerp(hx, -0.26 + Math.cos(this.armPhase) * 0.045, free),
+      lerp(hy - drop * bobAmp * 0.6 - settle * 0.05, -0.34 + Math.max(0, swing) * 0.09, free),
+      lerp(hz, -0.26, free),
       rx * 0.85 - this.viewKick * 0.22 + free * 0.5, ry * 0.85, rz * 0.85 - swing * 0.06 * moving01);
   }
 

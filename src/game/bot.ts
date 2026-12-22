@@ -172,6 +172,7 @@ export class Bot {
 
   private canSee(t: Actor, ctx: BotContext) {
     const a = this.actor;
+    if (ctx.time < a.blindedUntil) return null; // flashbanged: functionally blind
     const dx = t.pos.x - a.pos.x;
     const dz = t.pos.z - a.pos.z;
     const dist = Math.hypot(dx, dz);
@@ -182,7 +183,9 @@ export class Bot {
     const facing = Math.abs(wrapAngle(Math.atan2(dx, dz) - a.yaw));
     if (this.state === "patrol" && facing >= 1.3 && dist >= 8) return null;
     this.eye.set(a.pos.x, a.pos.y + eyeHeight(a.stanceT), a.pos.z);
-    if (ctx.world.lineOfSight(this.eye, t.point(1, this.aim))) return { partial: false, dist };
+    // smoke spheres genuinely block AI vision — bots never shoot through clouds
+    if (segmentBlockedBySmoke(this.eye.x, this.eye.y, this.eye.z, t.point(1, this.aim).x, this.aim.y, this.aim.z, ctx.world.smokes)) return null;
+    if (ctx.world.lineOfSight(this.eye, this.aim)) return { partial: false, dist };
     if (ctx.world.lineOfSight(this.eye, t.point(0, this.aim))) return { partial: true, dist };
     return null;
   }
@@ -455,4 +458,21 @@ export class Bot {
     }
     ctx.shoot(this, t, Math.random() < Math.min(chance, 0.9), damage);
   }
+}
+
+/** True when the eye→target segment passes through any live smoke sphere (shrunk 8% for a readable edge). */
+export function segmentBlockedBySmoke(ax: number, ay: number, az: number, bx: number, by: number, bz: number, smokes: readonly { x: number; y: number; z: number; r: number }[]): boolean {
+  const abx = bx - ax;
+  const aby = by - ay;
+  const abz = bz - az;
+  const len2 = abx * abx + aby * aby + abz * abz;
+  for (const s of smokes) {
+    const r = s.r * 0.92;
+    const t = len2 > 0 ? clamp(((s.x - ax) * abx + (s.y - ay) * aby + (s.z - az) * abz) / len2, 0, 1) : 0;
+    const px = ax + abx * t - s.x;
+    const py = ay + aby * t - s.y;
+    const pz = az + abz * t - s.z;
+    if (px * px + py * py + pz * pz < r * r) return true;
+  }
+  return false;
 }

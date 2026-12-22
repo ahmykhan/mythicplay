@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import type { Effects } from "./effects";
-import { ball, gunMaterial, merge } from "./models";
+import { ball, box, cyl, gunMaterial, merge } from "./models";
 import type { Nade, V3 } from "./types";
 import { rand } from "./utils";
 import type { World } from "./world";
@@ -19,6 +19,15 @@ export class Grenades {
   private list: Grenade[] = [];
   private clouds: { x: number; y: number; z: number; r: number; until: number; next: number; born: number; driftX: number; driftZ: number }[] = [];
   private readonly geo = merge([ball(0.11, 0x35442a, [0, 0, 0])]);
+  private readonly molotovGeo = merge([
+    cyl(0.05, 0.056, 0.24, 0x9a5a1e, [0, 0, 0]),
+    cyl(0.02, 0.032, 0.1, 0x9a5a1e, [0, 0.16, 0]),
+    box(0.03, 0.09, 0.03, 0xd8cdb4, [0.012, 0.23, 0], [0, 0, 0.3]),
+  ]);
+  private readonly flashGeo = merge([
+    cyl(0.045, 0.045, 0.18, 0xb9bfc4, [0, 0, 0]),
+    cyl(0.049, 0.049, 0.035, 0xd42b2b, [0, 0.05, 0]),
+  ]);
   private readonly scene: THREE.Scene;
   private readonly world: World;
   private readonly effects: Effects;
@@ -40,10 +49,12 @@ export class Grenades {
   }
 
   add(owner: number, kind: Nade, p: V3, v: V3) {
-    const mesh = new THREE.Mesh(this.geo, gunMaterial);
+    const geo = kind === "molotov" ? this.molotovGeo : kind === "flash" ? this.flashGeo : this.geo;
+    const mesh = new THREE.Mesh(geo, gunMaterial);
     mesh.position.set(...p);
     this.scene.add(mesh);
-    this.list.push({ kind, owner, pos: new THREE.Vector3(...p), vel: new THREE.Vector3(...v), fuse: kind === "frag" ? 3 : 2, mesh });
+    const fuse = kind === "frag" ? 3 : kind === "smoke" ? 2 : 1.4; // molotov/flash: impact/airburst, fuse is only a safety
+    this.list.push({ kind, owner, pos: new THREE.Vector3(...p), vel: new THREE.Vector3(...v), fuse, mesh });
   }
 
   clear() {
@@ -58,18 +69,20 @@ export class Grenades {
     for (let i = this.list.length - 1; i >= 0; i--) {
       const g = this.list[i];
       // a Trophy System sphere eats explosive throwables mid-flight
-      if (g.kind === "frag" && this.trophyHook?.(g.kind, g.pos, g.owner)) {
+      if (g.kind !== "smoke" && this.trophyHook?.(g.kind, g.pos, g.owner)) {
         this.scene.remove(g.mesh);
         this.list.splice(i, 1);
         continue;
       }
       g.fuse -= dt;
       g.vel.y -= 16 * dt;
+      let impacted = false; // molotov bottles shatter on first contact (ground/wall/glass)
       const step = g.vel.length() * dt;
       if (step > 0.001) {
         dir.copy(g.vel).normalize();
         const gh = this.world.raycastGlass(g.pos, dir, step);
         if (gh) {
+          if (g.kind === "molotov") impacted = true;
           // shatter straight through at 85% velocity
           g.pos.addScaledVector(dir, gh.t + 0.03);
           g.vel.multiplyScalar(0.85);
@@ -81,6 +94,7 @@ export class Grenades {
             this.onGlass?.(hp);
           }
         } else if (this.world.raycast(g.pos, dir, step) < step - 0.001) {
+          if (g.kind === "molotov") impacted = true;
           // slide along the wall: keep whichever axis moves are still free
           const mx = g.vel.x * dt;
           const my = g.vel.y * dt;
@@ -102,6 +116,8 @@ export class Grenades {
         }
       }
       const floor = this.world.getHeight(g.pos.x, g.pos.z) + 0.11;
+      if (g.kind === "molotov" && g.pos.y <= floor && g.vel.y <= 0) impacted = true;
+      if (impacted) g.fuse = Math.min(g.fuse, 0);
       if (g.pos.y < floor) {
         g.pos.y = floor;
         g.vel.y = Math.abs(g.vel.y) > 2 ? -g.vel.y * 0.35 : 0;
@@ -121,6 +137,13 @@ export class Grenades {
           const at = g.pos.clone().add(new THREE.Vector3(rand(-1.5, 1.5), rand(0, 1.5), rand(-1.5, 1.5)));
           this.effects.puff(at, 0x5a5248, 1.6, rand(0.8, 1.6), 1.2, 0.7, 2);
         }
+      } else if (g.kind === "molotov") {
+        this.effects.burst(g.pos, 0xff8a2a, 30, 5, 0.15);
+        this.effects.burst(g.pos, 0xffd23a, 16, 3.5, 0.18);
+        this.effects.muzzle(g.pos, 2.2, true);
+      } else if (g.kind === "flash") {
+        this.effects.muzzle(g.pos, 3.2, true);
+        this.effects.burst(g.pos, 0xffffff, 14, 4, 0.1);
       } else {
         // tactical smoke: a cloud that bills out fast (~0.8s), keeps a dark
         // occluding core under sunlit tops, and creeps gently downwind
@@ -166,3 +189,46 @@ export class Grenades {
 }
 
 
+
+/** Segments in the throw-aim preview arc (landing-arc polyline). */
+export const ARC_SEGMENTS = 28;
+
+/**
+ * Simulates a throwable flight with the exact Grenades physics (gravity,
+ * world collision, breakable glass at 85% velocity) without mutating the
+ * world, sampling up to ARC_SEGMENTS+1 points for the aim preview. Returns
+ * the number of points written into `points`.
+ */
+export function simulateArc(world: World, from: V3, vel: V3, points: THREE.Vector3[]): number {
+  const p = new THREE.Vector3(...from);
+  const v = new THREE.Vector3(...vel);
+  const dir = new THREE.Vector3();
+  points.length = 0;
+  points.push(p.clone());
+  const dt = 1 / 60;
+  for (let i = 0; i < 180 && points.length < ARC_SEGMENTS + 1; i++) {
+    v.y -= 16 * dt;
+    const step = v.length() * dt;
+    if (step > 0.001) {
+      dir.copy(v).normalize();
+      const gh = world.raycastGlass(p, dir, step);
+      if (gh) {
+        p.addScaledVector(dir, gh.t + 0.03);
+        v.multiplyScalar(0.85);
+      } else if (world.raycast(p, dir, step) < step - 0.001) {
+        points.push(p.clone());
+        break;
+      } else {
+        p.addScaledVector(v, dt);
+      }
+    }
+    const floor = world.getHeight(p.x, p.z) + 0.11;
+    if (p.y < floor) {
+      p.y = floor;
+      points.push(p.clone());
+      break;
+    }
+    if (i % 6 === 5) points.push(p.clone());
+  }
+  return points.length;
+}

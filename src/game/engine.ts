@@ -12,7 +12,7 @@ import { drawCompass, drawGasHaze, drawGasMask, drawMinimap, drawVehicleHud, typ
 import { Input, type Action } from "./input";
 import { loadLoadout, saveLoadout, type Loadout } from "./loadout";
 import { LocalPlayer, type LocalFrame } from "./local";
-import { Match } from "./match";
+import { Match, flashDuration } from "./match";
 import { createPlane, LOOT_COLORS } from "./models";
 import { ClientSession, HostSession } from "./net";
 import { VoiceChat, type VoiceRosterPeer, type VoiceSnap } from "./voice";
@@ -22,7 +22,7 @@ import { Grenades } from "./props";
 import { DISABLED_FRAC, VEHICLE_SPOTS, spawnVehicle, type Vehicle } from "./vehicles";
 import { Soldier } from "./soldier";
 import { createStore, type FeedEntry, type FriendStatus, type HudState, type Phase, type PopItem, type PopKind, type Results, type Settings, type Store, type Toast } from "./store";
-import type { ActorSeed, Ev, FriendPresenceState, LobbyPlayer, MatchMode, MatchSetup, NetMsg, Req, Snapshot } from "./types";
+import type { ActorSeed, Ev, FriendPresenceState, LobbyPlayer, MatchMode, Nade, MatchSetup, NetMsg, Req, Snapshot } from "./types";
 import { damp, clamp, lerp, mulberry32, wrapAngle } from "./utils";
 import { SHOWCASE, World } from "./world";
 import { Zone } from "./zone";
@@ -66,7 +66,7 @@ function loadSettings(fallback: Settings): Settings {
   }
 }
 
-const freshStats = () => ({ kills: 0, headshots: 0, shots: 0, hits: 0, time: 0, streak: 0, lastKill: -10 });
+const freshStats = () => ({ kills: 0, headshots: 0, shots: 0, hits: 0, time: 0, streak: 0, lastKill: -10, damage: 0, breaks: 0, platesUsed: 0 });
 
 /** Room code carried by an invite link (`?room=ABCD`), if the page was opened from one. */
 function roomCodeFromUrl() {
@@ -133,6 +133,9 @@ export class Game {
   private damageFrom: { x: number; z: number; t: number }[] = [];
   private shotBlips: { x: number; z: number; y: number; t: number }[] = [];
   private resultsIn = -1;
+  private flashEnd = -1;
+  private flashDur = 0;
+  private flashShown = 0;
   private resultsDone = false;
   private placement = 1;
   private won = false;
@@ -189,7 +192,7 @@ export class Game {
       voiceOn: false, voiceError: null, voiceChannel: "all", voiceTalking: false, voicePeers: [],
       friends: [], friendsBusy: false, friendInvite: null, joinCode: roomCodeFromUrl(),
       mode: "campaign", level: 1, themeName: "", score: 0, kills: 0, alive: 0, teamsAlive: 0, health: 100, armor: 0, armorAbs: 0, plateFlash: 0, uavActive: false, stimActive: false, stims: 0, uavCharges: 0, cash: 0, gasMask: 0, hasSelfRevive: false, counterActive: false, advancedUav: false, uavStack: 0, trophies: 1, buyOpen: false, buyStation: "", duos: false, redeployReady: false, respawnIn: -1, stamina: 1, armorBreakAt: 0, inGas: false, helmet: false,
-      medkits: 0, frags: 0, smokes: 0, lethal: "frag", tactical: "smoke", weapon: "rifle", arsenal: [], reload: -1, heal: -1, scoped: false, optic: "reddot", scopeK: 0, scopeSwayX: 0, scopeSwayY: 0, aimK: 0,
+      medkits: 0, frags: 0, smokes: 0, molotovs: 0, flashes: 0, flash: 0, lethal: "frag", tactical: "smoke", weapon: "rifle", arsenal: [], reload: -1, heal: -1, scoped: false, optic: "reddot", scopeK: 0, scopeSwayX: 0, scopeSwayY: 0, aimK: 0,
       aiming: false, stance: 0, lean: 0, air: GROUND, altitude: 0, canJump: false, vehicle: null, speed: 0,
       sliding: false, sprintLock: false, buyPrompt: false,
       doorPrompt: null, loadout: this.loadout, stateName: "idle",
@@ -208,6 +211,7 @@ export class Game {
     this.world = new World(this.scene);
     this.effects = new Effects(this.scene, (x, z) => this.world.getHeight(x, z));
     this.zone = new Zone(this.scene);
+    this.zone.setPois(this.world.pois);
     this.pickups = new Pickups(this.scene, this.world, this.effects);
     this.grenades = new Grenades(this.scene, this.world, this.effects, (kind, pos, owner) => this.onBoom(kind, pos, owner), (pos) => {
       const d = pos.distanceTo(this.camera.position);
@@ -1088,8 +1092,8 @@ export class Game {
   }
 
   /** Trophy hook: an enemy frag inside a friendly sphere is eaten mid-flight. */
-  private tryTrophyIntercept(kind: "frag" | "smoke", pos: THREE.Vector3, owner: number) {
-    if (kind !== "frag") return false;
+  private tryTrophyIntercept(kind: Nade, pos: THREE.Vector3, owner: number) {
+    if (kind === "smoke") return false; // trophies eat every explosive throwable
     const gOwner = this.actors[owner];
     const center = new THREE.Vector3();
     for (const t of this.pickups.trophies.values()) {
@@ -1110,10 +1114,21 @@ export class Game {
     return false;
   }
 
-  private onBoom(kind: "frag" | "smoke", pos: THREE.Vector3, owner: number) {
+  private onBoom(kind: Nade, pos: THREE.Vector3, owner: number) {
     const d = pos.distanceTo(this.camera.position);
     if (kind === "smoke") {
       this.audio.smokeHiss(clamp(1 - d / 45, 0.08, 1), this.panTo(pos.x, pos.z));
+      return;
+    }
+    if (kind === "molotov") {
+      this.audio.molotovShatter(clamp(1 - d / 55, 0.12, 1), this.panTo(pos.x, pos.z), d);
+      this.effects.startFire(pos);
+      this.match?.molotov(pos, owner); // host registers the burn zone (every client shows the flames)
+      return;
+    }
+    if (kind === "flash") {
+      this.audio.flashBang(clamp(1 - d / 70, 0.1, 1), this.panTo(pos.x, pos.z), d);
+      this.match?.flash(pos, owner); // host blinds bots + broadcasts flashfx for the whiteout
       return;
     }
     this.audio.boom(clamp(1 - d / 110, 0.12, 1), this.panTo(pos.x, pos.z));
@@ -1210,6 +1225,31 @@ export class Game {
         }
         break;
       }
+      case "hitfx": {
+        const t = this.actors[e.id];
+        if (!t) break;
+        t.soldier.flinch(e.dx, e.dz, t.yaw, e.head ? 1.6 : e.broke ? 1.45 : 1);
+        if (t !== me) {
+          const at = new THREE.Vector3(e.x, e.y, e.z);
+          this.effects.burst(at, e.broke ? 0xffc46b : 0x9e1b1b, e.head ? 14 : 9, 2.4, 0.09);
+        }
+        if (me && e.by === me.id) this.stats.damage += e.amt;
+        break;
+      }
+      case "flashfx": {
+        if (!me || !me.alive) break;
+        const eye = me.point(1, new THREE.Vector3());
+        const clear = this.world.lineOfSight(new THREE.Vector3(e.x, e.y, e.z), eye);
+        const dur = flashDuration(eye.x, eye.y, eye.z, me.yaw, e.x, e.y, e.z, clear);
+        if (dur > 0) {
+          // Whiteout + muffle only: the bang itself plays once via onBoom
+          // (every client sims the grenade), so don't double-trigger here.
+          this.flashEnd = this.mt + dur;
+          this.flashDur = dur;
+          this.audio.setMuffled(true);
+        }
+        break;
+      }
       case "hurt":
         if (!me || e.id !== me.id) return;
         this.damageFrom = [...this.damageFrom, { x: e.x, z: e.z, t: this.mt }].slice(-6);
@@ -1226,10 +1266,12 @@ export class Game {
         if (me && e.by === me.id && e.id !== me.id) {
           this.pushPop("ARMOR BROKEN", "armor");
           this.audio.armorBreak();
+          this.stats.breaks++;
         }
         if (me && e.id === me.id) {
           this.store.set({ armorBreakAt: this.mt });
           this.audio.armorBreak();
+          this.announce("ARMOR BROKEN", "Press 4 to plate up", "gold");
         } else if (victim && me) {
           const d = victim.pos.distanceTo(me.pos);
           if (d < 35) this.audio.armorBreak(Math.max(0.15, 1 - d / 35) * 0.8, this.panTo(victim.pos.x, victim.pos.z));
@@ -1396,6 +1438,9 @@ export class Game {
     if (!victim) return;
     victim.alive = false;
     victim.lifeState = "eliminated";
+    victim.deathDirX = e.dx;
+    victim.deathDirZ = e.dz;
+    this.effects.puff(new THREE.Vector3(victim.pos.x, victim.pos.y + 0.4, victim.pos.z), 0xb8a888, 1.7, 0.9, 0.5, 0.55, 2.2);
     const label = (a: Actor) => (a === me ? "You" : a.name);
     this.feed = [
       ...this.feed,
@@ -1519,6 +1564,8 @@ export class Game {
 
     const results: Results = {
       won: this.won, mode: setup.mode, level: this.level, rank: this.placement, field, kills: s.kills, headshots: s.headshots,
+      damage: Math.round(s.damage), breaks: s.breaks, platesUsed: s.platesUsed,
+      loadoutName: `${WEAPONS[this.loadout.primary].name} + ${WEAPONS[this.loadout.secondary].name}`,
       accuracy, time: s.time, lines, total: this.score, xp, coins: coinGain, newBest, winner: this.winner, isHost: !this.client,
     };
     this.input.active = false;
@@ -1841,8 +1888,29 @@ export class Game {
           fireV = v;
         }
       }
-      if (fireV) this.audio.fireLoop(clamp(1 - fireD / 20, 0, 1), this.panTo(fireV.pos.x, fireV.pos.z));
+      let fireX = fireV ? fireV.pos.x : Number.NaN;
+      let fireZ = fireV ? fireV.pos.z : Number.NaN;
+      for (const fz of this.effects.fires) {
+        const d = Math.hypot(fz.x - local.me.pos.x, fz.z - local.me.pos.z);
+        if (d < fireD) {
+          fireD = d;
+          fireX = fz.x;
+          fireZ = fz.z;
+        }
+      }
+      if (Number.isFinite(fireX)) this.audio.fireLoop(clamp(1 - fireD / 20, 0, 1), this.panTo(fireX, fireZ));
       else this.audio.fireLoop(0);
+      // flashbang whiteout decay + master muffle lifecycle
+      const flashLeft = this.flashEnd - this.mt;
+      const flashA = flashLeft > 0 && this.flashDur > 0 ? clamp(Math.pow(flashLeft / this.flashDur, 0.5), 0, 1) : 0;
+      if (Math.abs(flashA - this.flashShown) > 0.02) {
+        this.flashShown = flashA;
+        this.store.set({ flash: flashA });
+      }
+      if (flashLeft <= 0 && this.flashDur > 0) {
+        this.flashDur = 0;
+        this.audio.setMuffled(false);
+      }
       let crateD = 15;
       let crateHit: { x: number; z: number } | null = null;
       for (const c of this.pickups.crates) {
@@ -2162,6 +2230,8 @@ export class Game {
       helmet: me.helmet,
       medkits: local.medkits,
       frags: local.frags,
+      molotovs: local.molotovs,
+      flashes: local.flashes,
       stims: local.stims,
       uavCharges: local.uavCharges,
       cash: Math.max(0, Math.floor(me.cash)),

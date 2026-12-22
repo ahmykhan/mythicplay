@@ -50,6 +50,9 @@ export class Match {
   private trophySeq = 1;
   private readonly tmpV = new THREE.Vector3();
   private readonly tmpV2 = new THREE.Vector3();
+  /** landed molotov burn zones (flat cylinders; damage ticks every 0.25s) */
+  private readonly fireZones: { x: number; y: number; hitY: number; z: number; until: number; next: number; owner: number }[] = [];
+  private finalCircleSaid = false;
 
   constructor(d: Deps) {
     this.d = d;
@@ -100,6 +103,8 @@ export class Match {
 
   /** Give everyone their starting health and put loot on the ground. */
   start() {
+    this.fireZones.length = 0;
+    this.finalCircleSaid = false;
     const { actors, cfg, setup, world, zone } = this.d;
     for (const a of actors) {
       if (a.bot) {
@@ -114,7 +119,7 @@ export class Match {
     zone.reset(cfg.zonePace);
 
     const rng = mulberry32(setup.seed ^ 0x99);
-    const kinds: LootType[] = ["ammo", "medkit", "armor", "helmet", "frag", "ammo", "smoke", "plate", "medkit", "plate", "stim", "gasmask", "cash"];
+    const kinds: LootType[] = ["ammo", "medkit", "armor", "helmet", "frag", "ammo", "smoke", "plate", "medkit", "plate", "stim", "gasmask", "cash", "molotov", "flash"];
     const spots = [...world.lootSpots].sort(() => rng() - 0.5);
     const humans = actors.filter((a) => !a.bot).length;
     for (let i = 0; i < 22 + humans * 6; i++) {
@@ -168,6 +173,15 @@ export class Match {
     if (by && by !== target) {
       if (!target.bot) this.d.emit({ k: "hurt", id: target.id, x: by.pos.x, z: by.pos.z, dmg: amount });
       this.bots.get(target.id)?.hurt(by);
+      // hit-reaction FX for every client: directional flinch + blood/armor sparks
+      const at = target.point(head ? 2 : 1, this.tmpV);
+      const inv = 1 / Math.max(0.5, Math.hypot(target.pos.x - by.pos.x, target.pos.z - by.pos.z));
+      this.d.emit({
+        k: "hitfx", id: target.id, by: by.id, amt: Math.round(amount),
+        x: at.x, y: at.y, z: at.z,
+        dx: (target.pos.x - by.pos.x) * inv, dz: (target.pos.z - by.pos.z) * inv,
+        head, broke: armorBefore > 0 && target.armor <= 0,
+      });
     }
     if (target.hp > 0) return;
     // Last Stand: knock down only if a living (non-downed) team-mate can revive you,
@@ -201,10 +215,19 @@ export class Match {
     target.veh = -1;
     if (by && by !== target) by.kills++;
     if (by?.bot) this.bots.get(by.id)?.addPlate(); // kill reward: a spare plate
+    if (by && by !== target) {
+      const inv = 1 / Math.max(0.5, Math.hypot(target.pos.x - by.pos.x, target.pos.z - by.pos.z));
+      target.deathDirX = (target.pos.x - by.pos.x) * inv;
+      target.deathDirZ = (target.pos.z - by.pos.z) * inv;
+    }
     this.d.emit({
       k: "kill", killer: by ? by.id : -1, victim: target.id, weapon, head,
       dist: by ? Math.round(by.pos.distanceTo(target.pos)) : 0, left: this.aliveCount(),
+      dx: target.deathDirX, dz: target.deathDirZ,
     });
+    if (this.aliveCount() === 5 && !this.over) {
+      this.d.emit({ k: "say", title: "5 REMAINING", sub: "Hold a building — circle is nearly closed", tone: "warn" });
+    }
     // death loot fountain: plates, ammo and supplies eject in hot arcs with rarity beams
     const px = target.pos.x;
     const pz = target.pos.z;
@@ -254,6 +277,34 @@ export class Match {
         dx: (cxp - pos.x) * inv, dy: (cyp - pos.y) * inv, dz: (czp - pos.z) * inv,
         frac: res.frac, broke: res.broke, lock: false,
       });
+    }
+  }
+
+  /** Host registers a landed molotov: 20 shatter impact, then 44 DPS infantry (65 vehicles) ticks in a flat cylinder. */
+  molotov(pos: THREE.Vector3, owner: number) {
+    const by = this.d.actors[owner] ?? null;
+    const zone = { x: pos.x, y: pos.y, hitY: pos.y, z: pos.z, until: this.time + 6.5, next: this.time + 0.25, owner };
+    this.fireZones.push(zone);
+    for (const a of this.d.actors) {
+      if (!a.alive || !inFireCylinder(a.pos.x, a.pos.y, a.pos.z, zone.x, zone.hitY, zone.z)) continue;
+      this.damage(a, 20, by, false, "Molotov");
+    }
+    for (let i = 0; i < this.d.vehicles.length; i++) {
+      const v = this.d.vehicles[i];
+      if (v.exploded || !inFireCylinder(v.pos.x, v.pos.y, v.pos.z, zone.x, zone.hitY, zone.z)) continue;
+      if (v.applyDamage(20)) this.explodeVehicle(i, by);
+    }
+  }
+
+  /** Host resolves a flashbang airburst: bots are blinded; human clients compute their own whiteout from flashfx. */
+  flash(pos: THREE.Vector3, owner: number) {
+    this.d.emit({ k: "flashfx", x: pos.x, y: pos.y, z: pos.z, owner });
+    for (const a of this.d.actors) {
+      if (!a.bot || !a.alive) continue;
+      const eye = a.point(1, this.tmpV);
+      const clear = this.d.world.lineOfSight(this.tmpV2.set(pos.x, pos.y, pos.z), eye);
+      const dur = flashDuration(eye.x, eye.y, eye.z, a.yaw, pos.x, pos.y, pos.z, clear);
+      if (dur > 0) a.blindedUntil = Math.max(a.blindedUntil, this.time + dur * 0.85);
     }
   }
 
@@ -577,7 +628,32 @@ export class Match {
     this.applyAirstrikes(mt);
     const landing = mt > this.window[1];
     if (landing && zone.update(dt) === "shrink") {
-      emit({ k: "say", title: "THE PLAYZONE IS SHRINKING", sub: "Get inside the white circle", tone: "warn" });
+      emit({ k: "say", title: "GAS CLOSING", sub: "Get inside the white circle", tone: "warn" });
+    }
+    if (landing && zone.phaseIndex >= 4 && !this.finalCircleSaid) {
+      this.finalCircleSaid = true;
+      emit({ k: "say", title: "FINAL CIRCLE", sub: "Last buildings — rotate smart", tone: "gold" });
+    }
+    // molotov burn ticks (0.25s cadence, flat cylinders)
+    for (let i = this.fireZones.length - 1; i >= 0; i--) {
+      const fz = this.fireZones[i];
+      if (mt >= fz.until) {
+        this.fireZones.splice(i, 1);
+        continue;
+      }
+      if (mt < fz.next) continue;
+      fz.next = mt + 0.25;
+      const by = this.d.actors[fz.owner] ?? null;
+      for (const a of actors) {
+        if (!a.alive || a.air === PLANE) continue;
+        if (!inFireCylinder(a.pos.x, a.pos.y, a.pos.z, fz.x, fz.hitY, fz.z)) continue;
+        this.damage(a, 11, by, false, "Molotov");
+      }
+      for (let vi = 0; vi < this.d.vehicles.length; vi++) {
+        const v = this.d.vehicles[vi];
+        if (v.exploded || !inFireCylinder(v.pos.x, v.pos.y, v.pos.z, fz.x, fz.hitY, fz.z)) continue;
+        if (v.applyDamage(16.25)) this.explodeVehicle(vi, by);
+      }
     }
 
     for (const a of actors) {
@@ -639,7 +715,8 @@ export class Match {
       if (crateOpened) continue;
       for (const [id, item] of pickups.items) {
         const p = item.obj.position;
-        if (Math.hypot(p.x - a.pos.x, p.z - a.pos.z) > 1.2 || Math.abs(p.y - a.pos.y) > 1.6) continue;
+        const magnet = a.speed > 6 ? 1.8 : 1.2; // sprinting magnet-pickup for back-to-back plate-ups
+        if (Math.hypot(p.x - a.pos.x, p.z - a.pos.z) > magnet || Math.abs(p.y - a.pos.y) > 1.6) continue;
         if ((item.type === "armor" && a.armor >= MAX_ARMOR) || (item.type === "helmet" && a.helmet) || (item.type === "gasmask" && a.gasMask >= 12)) continue;
         if (item.type === "armor") a.armor = Math.min(MAX_ARMOR, a.armor + PLATE_ARMOR);
         if (item.type === "helmet") a.helmet = true;
@@ -865,4 +942,31 @@ export class Match {
       d: this.d.world.doors.map((d) => this.d.world.doorFlag(d)),
     };
   }
+}
+
+/** Flat-cylinder fire test: floors below the burn (hitY-0.2) and air above it (hitY+1.85) are safe. */
+export function inFireCylinder(x: number, y: number, z: number, cx: number, hitY: number, cz: number): boolean {
+  const dx = x - cx;
+  const dz = z - cz;
+  return dx * dx + dz * dz <= 3.4 * 3.4 && y >= hitY - 0.2 && y <= hitY + 1.85;
+}
+
+/**
+ * Flashbang whiteout seconds for one combatant: line-of-sight gated, facing
+ * factor 0.35 (looking away) .. 1.0 (staring at it), distance falloff to 28m.
+ * Duration maps the factor onto 2.4–3.0s.
+ */
+export function flashDuration(ex: number, ey: number, ez: number, yaw: number, fx: number, fy: number, fz: number, losClear: boolean): number {
+  if (!losClear) return 0;
+  const dx = fx - ex;
+  const dy = fy - ey;
+  const dz = fz - ez;
+  const dist = Math.hypot(dx, dy, dz);
+  if (dist > 28) return 0;
+  const falloff = clamp(1 - Math.max(0, dist - 6) / 22, 0, 1);
+  if (falloff <= 0) return 0;
+  const inv = dist > 0.001 ? 1 / dist : 0;
+  const dot = dx * inv * Math.sin(yaw) + dz * inv * Math.cos(yaw);
+  const f = 0.35 + 0.65 * Math.max(0, dot);
+  return (2.4 + 0.6 * f) * falloff;
 }

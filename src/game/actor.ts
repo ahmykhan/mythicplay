@@ -5,7 +5,7 @@ import { BOT_VARIANTS } from "./cosmetics";
 import { createParachute, type SoldierKind } from "./models";
 import { Soldier } from "./soldier";
 import type { ActorSeed } from "./types";
-import { damp, lerp } from "./utils";
+import { clamp, damp, lerp } from "./utils";
 import { PLAY_RADIUS, WATER_Y, type World } from "./world";
 
 export const GROUND = 0;
@@ -67,6 +67,11 @@ export class Actor {
   weapon: WeaponId;
   aiming = false;
   suppressed = false;
+  /** bot perception: flashbang blind-until match time (0 = unaffected) */
+  blindedUntil = 0;
+  /** world-space push direction of the killing blow (corpse collapse axis) */
+  deathDirX = 0;
+  deathDirZ = 1;
   /** animation-only state flags written by the owning brain (bot/local) each frame */
   poseSlide = false;
   poseTac = false;
@@ -174,13 +179,15 @@ export class Actor {
     }
     if (!this.alive) {
       this.deadFor += dt;
-      const t = Math.min(1, this.deadFor / 0.55);
-      const sink = Math.max(0, this.deadFor - 14) * 0.25;
-      s.die(t, this.stanceT);
-      root.position.set(this.pos.x, this.pos.y + t * 0.22 - sink, this.pos.z);
-      root.visible = sink < 1;
+      const t = Math.min(1, this.deadFor / 0.45);
+      s.die(t, this.stanceT, this.deathDirX, this.deathDirZ, this.yaw);
+      const fade = clamp((this.deadFor - 4) / 0.7, 0, 1);
+      if (fade > 0) s.setFade(1 - fade);
+      root.position.set(this.pos.x, this.pos.y + t * 0.22, this.pos.z);
+      root.visible = fade < 1;
       return;
     }
+    s.setFade(1);
     root.visible = this.air !== PLANE;
     root.position.copy(this.pos);
     const driving = this.veh >= 0;

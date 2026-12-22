@@ -710,7 +710,7 @@ export function reticleTexture(kind: "dot" | "holo" | "2x" | "mil"): THREE.Canva
         line(m - 92, m, m - 64, m, 7);
         line(m + 64, m, m + 92, m, 7);
       } else if (kind === "2x") {
-        // Warzone-style illuminated chevron over a fine cross with mil ticks
+        // Battle-royale-style illuminated chevron over a fine cross with mil ticks
         g.lineWidth = 7;
         g.beginPath();
         g.moveTo(m - 30, m - 66);

@@ -155,6 +155,7 @@ const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
 export class AudioEngine {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null; // user master gain
+  private muffle: BiquadFilterNode | null = null; // flashbang lowpass riding the whole mix
   private busIn: GainNode | null = null; // everything sums here, pre-master
   private sfxBus: GainNode | null = null;
   private vehBus: GainNode | null = null;
@@ -216,7 +217,12 @@ export class AudioEngine {
       this.highShelf.type = "highshelf";
       this.highShelf.frequency.value = 3600;
       this.comp = ctx.createDynamicsCompressor();
-      this.busIn.connect(this.master);
+      this.muffle = ctx.createBiquadFilter();
+      this.muffle.type = "lowpass";
+      this.muffle.frequency.value = 18000;
+      this.muffle.Q.value = 0.4;
+      this.busIn.connect(this.muffle);
+      this.muffle.connect(this.master);
       this.master.connect(this.lowShelf);
       this.lowShelf.connect(this.highShelf);
       this.highShelf.connect(this.comp);
@@ -355,6 +361,7 @@ export class AudioEngine {
     this.loadingStarted = false;
     this.combatVoices.clear();
     this.master = null;
+    this.muffle = null;
     this.busIn = null;
     this.sfxBus = null;
     this.vehBus = null;
@@ -601,7 +608,7 @@ export class AudioEngine {
 
   /* ------------------------------------------------------------- actions */
 
-  /** Warzone plate sequence: velcro rip (pull), ceramic thud (shove), metallic lock tick. */
+  /** Battle-royale plate sequence: velcro rip (pull), ceramic thud (shove), metallic lock tick. */
   plateSfx(phase: "pull" | "shove" | "plateInserted") {
     if (phase === "pull") {
       if (!this.play("plate_pull", 0.7, 0, {})) this.burst({ dur: 0.16, gain: 0.18, freq: 1900, sweep: 3400, type: "bandpass", q: 1.4 });
@@ -697,6 +704,41 @@ export class AudioEngine {
       this.burst({ dur: 0.05, gain: 0.24, freq: 2600, type: "highpass" });
       this.burst({ dur: 0.07, gain: 0.2, freq: 1400, type: "bandpass", delay: 0.28 });
     }
+  }
+
+  /** Magazine seats home (reload FSM phase trigger). */
+  reloadMagIn() {
+    if (!this.play("reload_mag_in", 0.8, 0, {})) {
+      this.burst({ dur: 0.04, gain: 0.26, freq: 3200, type: "highpass" });
+      this.tone({ freq: 300, dur: 0.06, gain: 0.13, type: "square", delay: 0.05 });
+    }
+  }
+
+  /** Bolt/charging-handle snap (reload FSM phase trigger). */
+  reloadBoltSfx() {
+    if (!this.play("reload_bolt", 0.75, 0, {})) {
+      this.burst({ dur: 0.05, gain: 0.24, freq: 2400, type: "highpass" });
+    }
+  }
+
+  /** Molotov bottle shatter at the impact point (distance/pan attenuated). */
+  molotovShatter(vol = 1, pan = 0, dist = 0) {
+    if (!this.play("molotov_shatter", vol, pan, { dist, combat: true, lpMul: 0.9 })) {
+      this.burst({ dur: 0.18, gain: 0.5 * vol, freq: 900, sweep: 300, type: "bandpass", pan });
+    }
+  }
+
+  /** Flashbang pop (distance/pan attenuated). */
+  flashBang(vol = 1, pan = 0, dist = 0) {
+    if (!this.play("flash_bang", vol, pan, { dist, combat: true })) {
+      this.burst({ dur: 0.12, gain: 0.6 * vol, freq: 4000, type: "highpass", pan });
+    }
+  }
+
+  /** Temporary master lowpass muffle while flashbanged (rides the whole mix, recovers smoothly). */
+  setMuffled(on: boolean) {
+    if (!this.ctx || !this.muffle) return;
+    this.muffle.frequency.setTargetAtTime(on ? 620 : 18000, this.ctx.currentTime, on ? 0.03 : 0.5);
   }
 
   reloadDone() {

@@ -53,6 +53,13 @@ export class Effects {
   private readonly chunks: Chunk[] = [];
   private readonly shards: Shard[] = [];
   private readonly beams: { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; t: number }[] = [];
+  private readonly flames: THREE.Sprite[] = [];
+  private readonly scorches: { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; fadeAt: number }[] = [];
+  private nextScorch = 0;
+  /** live molotov fire zones (read by the audio fire-loop driver) */
+  readonly fires: { x: number; y: number; z: number; until: number; born: number }[] = [];
+  private readonly fireTimers: { nextSmoke: number }[] = [];
+  private readonly tmpV = new THREE.Vector3();
   private readonly chunkMesh: THREE.InstancedMesh;
   private readonly shardMesh: THREE.InstancedMesh;
   private readonly glitterMesh: THREE.InstancedMesh;
@@ -108,6 +115,28 @@ export class Effects {
       mesh.frustumCulled = false;
       scene.add(mesh);
       this.beams.push({ mesh, mat, t: 0 });
+    }
+
+    // molotov flame beds: pooled additive sprites (5 zones x 10 tongues)
+    for (let i = 0; i < 50; i++) {
+      const mat = new THREE.SpriteMaterial({ map: flashMap, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false });
+      mat.color.setHex(i % 3 === 0 ? 0xffb03a : i % 3 === 1 ? 0xff7a1e : 0xff4d00);
+      const sp = new THREE.Sprite(mat);
+      sp.visible = false;
+      scene.add(sp);
+      this.flames.push(sp);
+    }
+
+    // molotov scorch decals: pooled flat discs hugging the ground
+    const scorchGeo = new THREE.CircleGeometry(3.4, 24);
+    scorchGeo.rotateX(-Math.PI / 2);
+    for (let i = 0; i < 6; i++) {
+      const mat = new THREE.MeshBasicMaterial({ color: 0x0a0a0a, transparent: true, opacity: 0, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+      const mesh = new THREE.Mesh(scorchGeo, mat);
+      mesh.visible = false;
+      mesh.renderOrder = 2;
+      scene.add(mesh);
+      this.scorches.push({ mesh, mat, fadeAt: 0 });
     }
 
     this.chunkMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial(), CHUNKS);
@@ -331,6 +360,21 @@ export class Effects {
     p.sprite.material.opacity = opacity;
   }
 
+  /** Ignite a molotov fire zone: pooled flame tongues, dark smoke wisps and a ground scorch (default 6.5s burn). */
+  startFire(pos: THREE.Vector3, dur = 6.5) {
+    const scorch = this.scorches[this.nextScorch++ % this.scorches.length];
+    scorch.mesh.position.set(pos.x, this.ground(pos.x, pos.z) + 0.04, pos.z);
+    scorch.mat.opacity = 0.55;
+    scorch.mesh.visible = true;
+    scorch.fadeAt = this.time + dur + 16;
+    this.fires.push({ x: pos.x, y: pos.y, z: pos.z, until: this.time + dur, born: this.time });
+    this.fireTimers.push({ nextSmoke: 0 });
+    if (this.fires.length > 5) {
+      this.fires.shift();
+      this.fireTimers.shift();
+    }
+  }
+
   update(dt: number, camPos?: THREE.Vector3) {
     this.time += dt;
     for (const tr of this.tracers) {
@@ -382,6 +426,61 @@ export class Effects {
         if (d < 1.5) clip = 0.55 + 0.45 * Math.max(0, Math.min(1, (d - 0.3) / 1.2));
       }
       p.sprite.material.opacity = p.opacity * Math.min(1, k * 1.8) * clip;
+    }
+    // molotov fire zones: flame tongues + rising dark smoke + flickering light
+    let nearFire = -1;
+    let nearFireD = Infinity;
+    if (camPos) {
+      for (let i = 0; i < this.fires.length; i++) {
+        const fz = this.fires[i];
+        const d = (fz.x - camPos.x) * (fz.x - camPos.x) + (fz.z - camPos.z) * (fz.z - camPos.z);
+        if (d < nearFireD) { nearFireD = d; nearFire = i; }
+      }
+    }
+    for (let zi = this.fires.length - 1; zi >= 0; zi--) {
+      const fz = this.fires[zi];
+      const remain = fz.until - this.time;
+      if (remain <= 0) {
+        this.fires.splice(zi, 1);
+        this.fireTimers.splice(zi, 1);
+        continue;
+      }
+      const ent = Math.min(1, remain / 1.2) * Math.min(1, (this.time - fz.born) / 0.25 + 0.15);
+      const ft = this.fireTimers[zi];
+      ft.nextSmoke -= dt;
+      if (ft.nextSmoke <= 0) {
+        ft.nextSmoke = 0.22;
+        this.tmpV.set(fz.x + Math.sin(this.time * 7.3 + zi * 9.1) * 1.6, fz.y + 0.5, fz.z + Math.cos(this.time * 6.1 + zi * 5.7) * 1.6);
+        this.puff(this.tmpV, 0x232323, 1.5, 1.9, 1.5, 0.5, 1.7);
+      }
+      for (let k = 0; k < 10; k++) {
+        const sp = this.flames[zi * 10 + k];
+        if (!sp) continue;
+        const seed = zi * 37.7 + k * 13.13;
+        const wob = Math.sin(this.time * 9 + seed) * 0.5 + Math.sin(this.time * 23 + seed * 2) * 0.3;
+        const ang = seed + Math.sin(this.time * 0.9 + seed) * 0.8;
+        const rad = 0.4 + 2.4 * Math.abs(Math.sin(seed * 3.3));
+        sp.position.set(fz.x + Math.cos(ang) * rad, fz.y + 0.55 + Math.abs(wob) * 0.5, fz.z + Math.sin(ang) * rad);
+        sp.scale.set(1.3 + Math.abs(wob) * 0.5, (1.5 + Math.abs(wob) * 1.3) * ent, 1);
+        (sp.material as THREE.SpriteMaterial).opacity = 0.75 * ent;
+        sp.visible = ent > 0.02;
+      }
+      if (zi === nearFire || (!camPos && zi === 0)) {
+        this.light.position.set(fz.x, fz.y + 1.2, fz.z);
+        this.light.intensity = (10 + Math.sin(this.time * 31 + zi) * 2.5 + Math.sin(this.time * 47) * 1.8) * ent;
+        this.lightTime = Math.max(this.lightTime, 0.1);
+      }
+    }
+    for (let i = this.fires.length * 10; i < this.flames.length; i++) this.flames[i].visible = false;
+    for (const sc of this.scorches) {
+      if (!sc.mesh.visible) continue;
+      const left = sc.fadeAt - this.time;
+      if (left <= 0) {
+        sc.mesh.visible = false;
+        sc.mat.opacity = 0;
+      } else if (left < 6) {
+        sc.mat.opacity = 0.55 * (left / 6);
+      }
     }
     let dirty = false;
     for (let i = 0; i < CHUNKS; i++) {
@@ -442,6 +541,14 @@ export class Effects {
   }
 
   clear() {
+    this.fires.length = 0;
+    this.fireTimers.length = 0;
+    this.flames.forEach((f) => (f.visible = false));
+    this.scorches.forEach((s) => {
+      s.mesh.visible = false;
+      s.mat.opacity = 0;
+      s.fadeAt = 0;
+    });
     this.tracers.forEach((t) => (t.mesh.visible = false));
     this.flashes.forEach((f) => (f.sprite.visible = false));
     this.puffs.forEach((p) => (p.sprite.visible = false));

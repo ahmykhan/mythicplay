@@ -216,7 +216,7 @@ export function loadLoadout(): Loadout {
     if (!raw) return { ...DEFAULT_LOADOUT, attachments: defaultAttachmentRecord(), customSlots: [] };
     const parsed = JSON.parse(raw) as Partial<Loadout>;
     const ok = (w: unknown): w is WeaponId => WEAPON_ORDER.includes(w as WeaponId);
-    const nade = (n: unknown): n is Nade => n === "frag" || n === "smoke";
+    const nade = (n: unknown): n is Nade => n === "frag" || n === "smoke" || n === "molotov" || n === "flash";
     const perk = (p: unknown): p is Perk => p === "fastHands" || p === "lightweight" || p === "tracker";
     const attachments = defaultAttachmentRecord();
     if (parsed.attachments) {

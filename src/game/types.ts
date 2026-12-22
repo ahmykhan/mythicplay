@@ -4,7 +4,7 @@ import type { LootType, SoldierKind } from "./models";
 export type V3 = [number, number, number];
 /** campaign = offline levels, ffa = online every player for themselves, team = online humans vs bots */
 export type MatchMode = "campaign" | "ffa" | "team";
-export type Nade = "frag" | "smoke";
+export type Nade = "frag" | "smoke" | "molotov" | "flash";
 export type Perk = "fastHands" | "lightweight" | "tracker";
 
 export interface ActorSeed {
@@ -40,7 +40,9 @@ export interface MatchSetup {
 export type Ev =
   | { k: "shot"; id: number; w: number; m: V3; ends: V3[] }
   | { k: "hurt"; id: number; x: number; z: number; dmg: number }
-  | { k: "kill"; killer: number; victim: number; weapon: string; head: boolean; dist: number; left: number }
+  | { k: "kill"; killer: number; victim: number; weapon: string; head: boolean; dist: number; left: number; dx: number; dz: number }
+  | { k: "hitfx"; id: number; by: number; amt: number; x: number; y: number; z: number; dx: number; dz: number; head: boolean; broke: boolean }
+  | { k: "flashfx"; x: number; y: number; z: number; owner: number }
   | { k: "grant"; id: number; loot: LootType; amt?: number }
   | { k: "lootAdd"; items: [number, LootType, number, number, (boolean | undefined)?, (number | undefined)?][] }
   | { k: "lootDel"; id: number }

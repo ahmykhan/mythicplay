@@ -293,6 +293,14 @@ export class Input {
     return this.queue.delete(action);
   }
 
+  /** Is any physical key bound to this action held right now (throw hold-to-aim)? */
+  actionDown(action: Action) {
+    for (const code in KEY_ACTIONS) {
+      if (KEY_ACTIONS[code] === action && this.keys.has(code)) return true;
+    }
+    return false;
+  }
+
   endFrame() {
     this.queue.clear();
   }

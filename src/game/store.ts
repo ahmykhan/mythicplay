@@ -30,6 +30,10 @@ export interface Results {
   field: number;
   kills: number;
   headshots: number;
+  damage: number;
+  breaks: number;
+  platesUsed: number;
+  loadoutName: string;
   accuracy: number;
   time: number;
   lines: [string, number][];
@@ -69,7 +73,7 @@ export interface Settings {
   autoFire: boolean;
   /** tap Shift to toggle sprint lock instead of always holding Shift */
   sprintLock: boolean;
-  /** sprinting forward engages tactical sprint automatically (Warzone-style) */
+  /** sprinting forward engages tactical sprint automatically (Battle-royale-style) */
   autoTac: boolean;
   /** voice chat: keep the mic live instead of push-to-talk (hold V) */
   openMic: boolean;
@@ -164,6 +168,10 @@ export interface HudState {
   medkits: number;
   frags: number;
   smokes: number;
+  molotovs: number;
+  flashes: number;
+  /** flashbang whiteout 0..1 (decaying) */
+  flash: number;
   lethal: Nade;
   tactical: Nade;
   weapon: WeaponId;
