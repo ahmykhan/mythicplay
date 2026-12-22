@@ -50,6 +50,8 @@ export class AudioEngine {
   private enabled = true;
   private engOwn: EngineVoice | null = null;
   private engFar: EngineVoice | null = null;
+  private gasGain: GainNode | null = null;
+  private gasLevel = 0;
   private stepSide = 1;
 
   /** Must be called from a user gesture. */
@@ -83,6 +85,8 @@ export class AudioEngine {
   dispose() {
     this.engOwn = null;
     this.engFar = null;
+    this.gasGain = null;
+    this.gasLevel = 0;
     void this.ctx?.close();
     this.ctx = null;
   }
@@ -295,16 +299,81 @@ export class AudioEngine {
     }
   }
 
-  /** Staggered glass shards: bright initial crash, then tinkling fragments settling. */
+  /**
+   * Layered shatter: impact snap, then 7 crystalline shard pings
+   * (2.8–6.8 kHz) staggering out over ~0.35s, plus a 200ms highpass
+   * dust sprinkle as fragments settle.
+   */
   glass(vol = 1, pan = 0) {
     if (vol < 0.03) return;
-    this.burst({ dur: 0.11, gain: 0.4 * vol, freq: 4200, sweep: 1200, type: "highpass", pan });
+    this.burst({ dur: 0.11, gain: 0.42 * vol, freq: 4200, sweep: 1200, type: "highpass", pan });
     this.tone({ freq: 2900, to: 1900, dur: 0.09, gain: 0.16 * vol, type: "triangle", pan });
-    for (let i = 0; i < 5; i++) {
-      const d = 0.03 + i * 0.045 + Math.random() * 0.03;
-      this.burst({ dur: 0.05, gain: (0.16 - i * 0.02) * vol, freq: 3400 + Math.random() * 2600, type: "bandpass", q: 6, delay: d, pan });
-      this.tone({ freq: 2400 + Math.random() * 1800, dur: 0.04, gain: 0.07 * vol, type: "sine", delay: d, pan });
+    for (let i = 0; i < 7; i++) {
+      const d = 0.025 + i * 0.042 + Math.random() * 0.03;
+      this.burst({ dur: 0.05, gain: (0.17 - i * 0.015) * vol, freq: 2800 + Math.random() * 4000, type: "bandpass", q: 6, delay: d, pan });
+      this.tone({ freq: 2600 + Math.random() * 2200, dur: 0.04, gain: 0.07 * vol, type: "sine", delay: d, pan });
     }
+    this.burst({ dur: 0.2, gain: 0.06 * vol, freq: 6200, type: "highpass", delay: 0.03, pan });
+  }
+
+  /** Stage-1 crack "tink": one sharp tick + a bright ringing partial. */
+  glassCrack(vol = 1, pan = 0) {
+    if (vol < 0.03) return;
+    this.burst({ dur: 0.045, gain: 0.28 * vol, freq: 4600, type: "highpass", pan });
+    this.tone({ freq: 3800, to: 2700, dur: 0.07, gain: 0.14 * vol, type: "sine", pan });
+    this.tone({ freq: 5600, to: 4300, dur: 0.05, gain: 0.08 * vol, type: "sine", delay: 0.015, pan });
+    this.burst({ dur: 0.03, gain: 0.08 * vol, freq: 3200, type: "bandpass", q: 5, delay: 0.02, pan });
+  }
+
+  /** Tiny crunch tick when a boot lands on shattered floor flakes. */
+  glassTick(vol = 1, pan = 0) {
+    if (vol < 0.03) return;
+    this.burst({ dur: 0.03, gain: 0.13 * vol, freq: 5200, type: "bandpass", q: 7, pan });
+    this.tone({ freq: 3400 + Math.random() * 1600, dur: 0.025, gain: 0.05 * vol, type: "sine", pan });
+  }
+
+  /**
+   * Looped toxic-gas hiss/wind: band-passed noise whose gain follows the
+   * caller's 0..1 gas proximity (0 = silent). Created lazily after unlock.
+   */
+  gasHiss(level: number) {
+    if (!this.ctx || !this.master || !this.noise) return;
+    if (!this.gasGain) {
+      const ctx = this.ctx;
+      const src = ctx.createBufferSource();
+      src.buffer = this.noise;
+      src.loop = true;
+      const bp = ctx.createBiquadFilter();
+      bp.type = "bandpass";
+      bp.frequency.value = 720;
+      bp.Q.value = 0.55;
+      const hp = ctx.createBiquadFilter();
+      hp.type = "highpass";
+      hp.frequency.value = 1400;
+      const hpGain = ctx.createGain();
+      hpGain.gain.value = 0.35;
+      const lp = ctx.createBiquadFilter();
+      lp.type = "lowpass";
+      lp.frequency.value = 320;
+      const lpGain = ctx.createGain();
+      lpGain.gain.value = 0.5;
+      this.gasGain = ctx.createGain();
+      this.gasGain.gain.value = 0;
+      src.connect(bp);
+      bp.connect(this.gasGain);
+      src.connect(hp);
+      hp.connect(hpGain);
+      hpGain.connect(this.gasGain);
+      src.connect(lp);
+      lp.connect(lpGain);
+      lpGain.connect(this.gasGain);
+      this.gasGain.connect(this.master);
+      src.start(0, 0.7);
+    }
+    const v = Math.max(0, Math.min(1, level)) * 0.13;
+    if (Math.abs(v - this.gasLevel) < 0.008) return;
+    this.gasGain.gain.setTargetAtTime(v, this.ctx.currentTime, 0.45);
+    this.gasLevel = v;
   }
 
   /** Sprint-burst door: wood crack + latch snap. */

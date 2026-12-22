@@ -27,7 +27,18 @@ interface Puff {
   opacity: number;
 }
 
+interface Shard {
+  p: THREE.Vector3;
+  v: THREE.Vector3;
+  ang: THREE.Vector3;
+  spin: THREE.Vector3;
+  life: number;
+  size: number;
+}
+
 const CHUNKS = 420;
+const SHARDS = 160;
+const GLITTER = 240;
 const TRACER_SPEED = 260;
 
 export class Effects {
@@ -36,8 +47,15 @@ export class Effects {
   private readonly flashes: { sprite: THREE.Sprite; t: number }[] = [];
   private readonly puffs: Puff[] = [];
   private readonly chunks: Chunk[] = [];
+  private readonly shards: Shard[] = [];
   private readonly beams: { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; t: number }[] = [];
   private readonly chunkMesh: THREE.InstancedMesh;
+  private readonly shardMesh: THREE.InstancedMesh;
+  private readonly glitterMesh: THREE.InstancedMesh;
+  private readonly glitterMat: THREE.MeshBasicMaterial;
+  private nextShard = 0;
+  private nextGlitter = 0;
+  private time = 0;
   private readonly dummy = new THREE.Object3D();
   private nextTracer = 0;
   private nextFlash = 0;
@@ -98,6 +116,88 @@ export class Effects {
       this.chunkMesh.setColorAt(i, new THREE.Color(1, 1, 1));
     }
     scene.add(this.chunkMesh, this.light);
+
+    // glass shards: pooled tumbling triangles for stage-2 pane bursts (zero
+    // per-frame allocation — a ring buffer the burst() API writes into)
+    const tri = new THREE.BufferGeometry();
+    tri.setAttribute("position", new THREE.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0.35, 1, 0], 3));
+    this.shardMesh = new THREE.InstancedMesh(
+      tri,
+      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.92, side: THREE.DoubleSide }),
+      SHARDS,
+    );
+    this.shardMesh.frustumCulled = false;
+    this.shardMesh.renderOrder = 4;
+    this.glitterMat = new THREE.MeshBasicMaterial({ color: 0xcfe4ff, transparent: true, opacity: 0.8, side: THREE.DoubleSide, depthWrite: false });
+    this.glitterMesh = new THREE.InstancedMesh(tri, this.glitterMat, GLITTER);
+    this.glitterMesh.frustumCulled = false;
+    this.glitterMesh.renderOrder = 2;
+    this.dummy.scale.setScalar(0);
+    this.dummy.updateMatrix();
+    for (let i = 0; i < SHARDS; i++) {
+      this.shards.push({
+        p: new THREE.Vector3(), v: new THREE.Vector3(),
+        ang: new THREE.Vector3(), spin: new THREE.Vector3(), life: 0, size: 0.1,
+      });
+      this.shardMesh.setMatrixAt(i, this.dummy.matrix);
+      this.shardMesh.setColorAt(i, new THREE.Color(0.85, 0.93, 1));
+    }
+    for (let i = 0; i < GLITTER; i++) this.glitterMesh.setMatrixAt(i, this.dummy.matrix);
+    scene.add(this.shardMesh, this.glitterMesh);
+  }
+
+  /** Live shard count (tests/diagnostics). */
+  get activeShards() {
+    let n = 0;
+    for (const s of this.shards) if (s.life > 0) n++;
+    return n;
+  }
+
+  /**
+   * Burst 20-28 tumbling shards outward along an impact direction (bullet,
+   * body crash, grenade). Shards glint, fall under gravity, and bounce
+   * damped on the terrain.
+   */
+  shardBurst(pos: THREE.Vector3, dir: THREE.Vector3, count = 24) {
+    const d = dir.clone();
+    if (d.lengthSq() < 1e-6) d.set(0, 0, 1);
+    d.normalize();
+    const c = new THREE.Color();
+    for (let i = 0; i < count; i++) {
+      const idx = this.nextShard++ % SHARDS;
+      const sh = this.shards[idx];
+      sh.p.set(pos.x + rand(-0.3, 0.3), pos.y + rand(-0.3, 0.3), pos.z + rand(-0.3, 0.3));
+      sh.v.copy(d).multiplyScalar(rand(2.2, 5.4));
+      sh.v.x += rand(-1.7, 1.7);
+      sh.v.z += rand(-1.7, 1.7);
+      sh.v.y += rand(-0.6, 2.3);
+      sh.ang.set(rand(0, 6.3), rand(0, 6.3), rand(0, 6.3));
+      sh.spin.set(rand(-13, 13), rand(-13, 13), rand(-13, 13));
+      sh.life = rand(0.7, 1.35);
+      sh.size = rand(0.05, 0.17);
+      if (Math.random() < 0.18) c.setRGB(1.5, 1.65, 1.8); // sunlit glint flash
+      else c.setHSL(0.55, rand(0.18, 0.4), rand(0.72, 0.94));
+      this.shardMesh.setColorAt(idx, c);
+    }
+    if (this.shardMesh.instanceColor) this.shardMesh.instanceColor.needsUpdate = true;
+  }
+
+  /** Scatter leftover glass flakes on the floor below a shattered pane (+ a few on the sill). */
+  dropGlitter(center: THREE.Vector3, sillY?: number, count = 26) {
+    for (let i = 0; i < count; i++) {
+      const idx = this.nextGlitter++ % GLITTER;
+      const a = rand(0, Math.PI * 2);
+      const r = Math.pow(Math.random(), 1.5) * 1.6;
+      const x = center.x + Math.cos(a) * r;
+      const z = center.z + Math.sin(a) * r;
+      const onSill = sillY !== undefined && Math.random() < 0.3;
+      this.dummy.position.set(onSill ? center.x + rand(-0.7, 0.7) : x, onSill ? sillY + 0.02 : this.ground(x, z) + 0.02, onSill ? center.z + rand(-0.25, 0.25) : z);
+      this.dummy.rotation.set(-Math.PI / 2, 0, rand(0, Math.PI * 2));
+      this.dummy.scale.setScalar(rand(0.06, 0.17));
+      this.dummy.updateMatrix();
+      this.glitterMesh.setMatrixAt(idx, this.dummy.matrix);
+    }
+    this.glitterMesh.instanceMatrix.needsUpdate = true;
   }
 
   tracer(from: THREE.Vector3, to: THREE.Vector3, color = 0xffd27a) {
@@ -181,7 +281,8 @@ export class Effects {
     p.sprite.material.opacity = opacity;
   }
 
-  update(dt: number) {
+  update(dt: number, camPos?: THREE.Vector3) {
+    this.time += dt;
     for (const tr of this.tracers) {
       if (!tr.mesh.visible) continue;
       tr.t += dt;
@@ -223,7 +324,14 @@ export class Effects {
       const k = p.life / p.max;
       p.sprite.position.y += p.vy * dt;
       p.sprite.scale.setScalar(p.size * (1 + (1 - k) * p.grow));
-      p.sprite.material.opacity = p.opacity * Math.min(1, k * 1.8);
+      // camera-clip softening: a puff the camera is inside (<1.5m) fades a
+      // little so near-plane slicing never pops, while distance stays opaque
+      let clip = 1;
+      if (camPos) {
+        const d = p.sprite.position.distanceTo(camPos);
+        if (d < 1.5) clip = 0.55 + 0.45 * Math.max(0, Math.min(1, (d - 0.3) / 1.2));
+      }
+      p.sprite.material.opacity = p.opacity * Math.min(1, k * 1.8) * clip;
     }
     let dirty = false;
     for (let i = 0; i < CHUNKS; i++) {
@@ -245,6 +353,33 @@ export class Effects {
       dirty = true;
     }
     if (dirty) this.chunkMesh.instanceMatrix.needsUpdate = true;
+    // tumbling glass shards with gravity + damped floor bounce
+    let shardDirty = false;
+    for (let i = 0; i < SHARDS; i++) {
+      const sh = this.shards[i];
+      if (sh.life <= 0) continue;
+      sh.life -= dt;
+      sh.v.y -= 8.6 * dt;
+      sh.p.addScaledVector(sh.v, dt);
+      const floor = this.ground(sh.p.x, sh.p.z) + 0.02;
+      if (sh.p.y < floor) {
+        sh.p.y = floor;
+        sh.v.y = Math.abs(sh.v.y) > 0.5 ? -sh.v.y * 0.38 : 0;
+        sh.v.x *= 0.55;
+        sh.v.z *= 0.55;
+        sh.spin.multiplyScalar(0.5);
+      }
+      sh.ang.addScaledVector(sh.spin, dt);
+      this.dummy.position.copy(sh.p);
+      this.dummy.rotation.set(sh.ang.x, sh.ang.y, sh.ang.z);
+      this.dummy.scale.setScalar(sh.life <= 0 ? 0 : sh.size * Math.min(1, sh.life * 5));
+      this.dummy.updateMatrix();
+      this.shardMesh.setMatrixAt(i, this.dummy.matrix);
+      shardDirty = true;
+    }
+    if (shardDirty) this.shardMesh.instanceMatrix.needsUpdate = true;
+    // floor glitter shimmers in place until the match clears it
+    this.glitterMat.opacity = 0.62 + 0.28 * Math.sin(this.time * 2.7);
   }
 
   clear() {
@@ -259,5 +394,15 @@ export class Effects {
       this.chunkMesh.setMatrixAt(i, this.dummy.matrix);
     });
     this.chunkMesh.instanceMatrix.needsUpdate = true;
+    this.dummy.scale.setScalar(0);
+    this.dummy.updateMatrix();
+    this.shards.forEach((s, i) => {
+      s.life = 0;
+      this.shardMesh.setMatrixAt(i, this.dummy.matrix);
+    });
+    this.shardMesh.instanceMatrix.needsUpdate = true;
+    this.nextGlitter = 0;
+    for (let i = 0; i < GLITTER; i++) this.glitterMesh.setMatrixAt(i, this.dummy.matrix);
+    this.glitterMesh.instanceMatrix.needsUpdate = true;
   }
 }

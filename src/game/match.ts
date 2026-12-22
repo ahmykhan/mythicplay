@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { Actor, CHUTE, GROUND, PLANE } from "./actor";
+import { Actor, CHUTE, FALL, GROUND, PLANE, bodyHeight } from "./actor";
 import { Bot, BOT_HEALTH, BOT_WEAPON, type BotContext } from "./bot";
 import { MAX_ARMOR, PLATE_ARMOR, WEAPONS, WEAPON_ORDER, type EnemyKind, type LevelConfig } from "./config";
 import { alongFlight, jumpWindow, planeAt } from "./flight";
@@ -30,6 +30,8 @@ export class Match {
   over = false;
   private readonly d: Deps;
   private readonly bots = new Map<number, Bot>();
+  /** bot body position at the previous tick (swept glass checks) */
+  private readonly botGlassPrev = new Map<number, THREE.Vector3>();
   private readonly plane = new THREE.Vector3();
   private readonly window: [number, number];
   private time = 0;
@@ -223,10 +225,14 @@ export class Match {
         }
       } else this.d.world.toggleDoor(r.i);
     } else if (r.k === "glass") {
+      // host-authoritative stage transition (bullet crack/break, grenade, body crash);
+      // the shooter's client predicted the same result locally
       const pane = this.d.world.glass[r.i];
       if (pane) {
-        this.d.world.breakGlass(r.i); // may already be broken on the shooter's client
-        this.d.emit({ k: "glassBreak", i: r.i, x: pane.x, y: pane.y, z: pane.z });
+        const stage = this.d.world.hitGlassPane(r.i, { u: r.u, v: r.v, heavy: r.heavy, body: r.body });
+        if (stage) {
+          this.d.emit({ k: "glassBreak", i: r.i, x: pane.x, y: pane.y, z: pane.z, stage: stage === "cracked" ? "cracked" : "broken", u: r.u, v: r.v, dir: r.dir });
+        }
       }
     } else if (r.k === "airdrop") {
       a.wantDrop = 2;
@@ -248,12 +254,20 @@ export class Match {
     const chest = target.point(1, new THREE.Vector3());
     const range = m.distanceTo(chest);
     let dmgMult = 1;
-    const gh = this.d.world.raycastGlass(m, chest.clone().sub(m).normalize(), range);
+    const bdir = chest.clone().sub(m).normalize();
+    const gh = this.d.world.raycastGlass(m, bdir, range);
     if (gh) {
+      dmgMult = 0.85; // through the pane at 85% velocity
       const gi = this.d.world.glass.indexOf(gh.pane);
-      if (gi >= 0 && this.d.world.breakGlass(gi)) {
-        dmgMult = 0.85; // through the pane at 85% velocity
-        this.d.emit({ k: "glassBreak", i: gi, x: gh.pane.x, y: gh.pane.y, z: gh.pane.z });
+      if (gi >= 0) {
+        const gp = m.clone().addScaledVector(bdir, gh.t);
+        const u = clamp((gh.pane.axis === "x" ? gp.x - gh.pane.x : gp.z - gh.pane.z) / gh.pane.w + 0.5, 0, 1);
+        const v = clamp(0.5 + (gp.y - gh.pane.y) / gh.pane.h, 0, 1);
+        const heavy = weapon === "sniper" || WEAPONS[weapon].pellets > 1;
+        const stage = this.d.world.hitGlassPane(gi, { u, v, heavy });
+        if (stage) {
+          this.d.emit({ k: "glassBreak", i: gi, x: gh.pane.x, y: gh.pane.y, z: gh.pane.z, stage: stage === "cracked" ? "cracked" : "broken", u, v, dir: [bdir.x, bdir.y, bdir.z] });
+        }
       }
     }
     // far fights skip tracer geometry entirely (>110m): cheaper frames, same fight
@@ -288,6 +302,37 @@ export class Match {
       canAttack: this.canAttack, shoot: this.botShoot,
     };
     for (const bot of this.bots.values()) if (!this.over) bot.update(dt, ctx);
+    // swept body-vs-glass for bots (host authoritative): sprinting/jumping/
+    // falling through a window shatters the pane along the bot's travel dir
+    for (const bot of this.bots.values()) {
+      const a = bot.actor;
+      let pp = this.botGlassPrev.get(a.id);
+      if (!pp) {
+        pp = a.pos.clone();
+        this.botGlassPrev.set(a.id, pp);
+        continue;
+      }
+      if (a.alive && a.veh < 0 && (a.air === GROUND || a.air === FALL)) {
+        const hits = world.sweepBodyGlass(pp.x, pp.y, pp.z, a.pos.x, a.pos.y, a.pos.z, 0.45, bodyHeight(a.stanceT));
+        if (hits.length) {
+          const dx = a.pos.x - pp.x;
+          const dy = a.pos.y - pp.y;
+          const dz = a.pos.z - pp.z;
+          const len = Math.hypot(dx, dy, dz);
+          const dir: [number, number, number] = len > 1e-4
+            ? [dx / len, dy / len, dz / len]
+            : [Math.sin(a.yaw), 0, Math.cos(a.yaw)];
+          for (const hit of hits) {
+            if (world.hitGlassPane(hit.i, { u: hit.u, v: hit.v, body: true }) === "broken") {
+              const pane = world.glass[hit.i];
+              emit({ k: "glassBreak", i: hit.i, x: pane.x, y: pane.y, z: pane.z, stage: "broken", u: hit.u, v: hit.v, dir });
+              break;
+            }
+          }
+        }
+      }
+      pp.copy(a.pos);
+    }
     // bots open doors they walk up to
     for (const bot of this.bots.values()) {
       const a = bot.actor;

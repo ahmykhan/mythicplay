@@ -55,12 +55,19 @@ export interface Door {
   collider: Extract<Collider, { t: "box" }>;
 }
 
+export type GlassStage = "intact" | "cracked" | "broken";
+
 /** A breakable glass pane set into a window opening. `axis` is the wall run direction. */
 export interface GlassPane {
   x: number; y: number; z: number; w: number; h: number; axis: "x" | "z";
-  broken: boolean;
+  /** intact → cracked (spiderweb, still blocks at 85%) → broken (jagged teeth rim only) */
+  stage: GlassStage;
+  mat: THREE.MeshBasicMaterial;
   mesh: THREE.Mesh;
 }
+
+/** tinted fog colour deep inside the gas (kept readable to ~15m by the near/far squeeze) */
+const GAS_FOG_COLOR = new THREE.Color(0x6d7a22);
 
 export interface Poi {
   name: string;
@@ -180,7 +187,7 @@ export class World {
   readonly group = new THREE.Group();
   readonly colliders: Collider[] = [];
   readonly doors: Door[] = [];
-  /** breakable window panes (bullet/throwable logic only — no movement collider, so mantle/jump-through stays intact) */
+  /** breakable window panes: no movement collider (body/bullet/throwable checks shatter them) */
   readonly glass: GlassPane[] = [];
   /** stair endpoints for bot floor routing: bottom and top of every flight, in build order */
   readonly stairNodes: { x: number; y: number; z: number }[] = [];
@@ -195,7 +202,16 @@ export class World {
   private readonly mask = new Uint8Array(MASK * MASK);
   private readonly buckets = new Map<string, THREE.BufferGeometry[]>();
   private readonly glassGeo = new THREE.PlaneGeometry(1, 1);
-  private readonly glassMat = new THREE.MeshBasicMaterial({ color: 0x9fc8d8, transparent: true, opacity: 0.3, side: THREE.DoubleSide, depthWrite: false });
+  private readonly glassIntactTex = Tex.glassIntactTexture();
+  private readonly glassTeethTex = Tex.glassTeethTexture();
+  private readonly glassCrackTexs: THREE.Texture[] = [
+    Tex.glassCrackTexture(0.5, 0.5, 1337),
+    Tex.glassCrackTexture(0.5, 0.5, 4242),
+    Tex.glassCrackTexture(0.3, 0.75, 777),
+    Tex.glassCrackTexture(0.7, 0.3, 31337),
+    Tex.glassCrackTexture(0.25, 0.5, 2026),
+    Tex.glassCrackTexture(0.75, 0.5, 555),
+  ];
   private readonly footprints: Footprint[] = [];
   private readonly treeDots: [number, number][] = [];
   private grass!: THREE.InstancedMesh;
@@ -208,6 +224,9 @@ export class World {
   private readonly hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 1);
   private readonly sunDir = new THREE.Vector3(0.4, 0.8, 0.3).normalize();
   private readonly fog = new THREE.Fog(0xbbccdd, 170, 640);
+  private readonly fogColorBase = new THREE.Color(0xbbccdd);
+  private gasFogTarget = 0;
+  private gasFogCur = 0;
   private readonly skyUniforms = {
     top: { value: new THREE.Color(0x3d7ccc) },
     horizon: { value: new THREE.Color(0xbdd6ea) },
@@ -444,13 +463,15 @@ export class World {
 
   /** Register a window pane: translucent plane in the opening, tracked for breakage. */
   private addGlass(cx: number, cy: number, cz: number, w: number, h: number, along: "x" | "z") {
-    const mesh = new THREE.Mesh(this.glassGeo, this.glassMat);
+    // per-pane material so stages can swap textures independently
+    const mat = new THREE.MeshBasicMaterial({ map: this.glassIntactTex, color: 0xbfd9e2, transparent: true, opacity: 0.28, side: THREE.DoubleSide, depthWrite: false });
+    const mesh = new THREE.Mesh(this.glassGeo, mat);
     mesh.position.set(cx, cy, cz);
     mesh.scale.set(w, h, 1);
     if (along === "z") mesh.rotation.y = Math.PI / 2;
     mesh.renderOrder = 3;
     this.group.add(mesh);
-    this.glass.push({ x: cx, y: cy, z: cz, w, h, axis: along, broken: false, mesh });
+    this.glass.push({ x: cx, y: cy, z: cz, w, h, axis: along, stage: "intact", mat, mesh });
   }
 
   /**
@@ -2147,6 +2168,7 @@ export class World {
     this.sunDir.set(...t.sunDir).normalize();
     this.skyUniforms.sunDir.value.copy(this.sunDir);
     this.fog.color.setHex(t.fog);
+    this.fogColorBase.setHex(t.fog);
     this.fogNear = t.fogNear;
     this.fogFar = t.fogFar;
     this.sun.color.setHex(t.sunColor);
@@ -2180,6 +2202,14 @@ export class World {
     const lift = Math.max(0, camera.y - 12);
     this.fog.near = this.fogNear + lift;
     this.fog.far = this.fogFar + lift * 2.4;
+    // inside-gas atmosphere: olive tint + squeezed range (combat stays readable ~15m)
+    this.gasFogCur = damp(this.gasFogCur, this.gasFogTarget, 3, dt);
+    if (this.gasFogCur > 0.002) {
+      const k = this.gasFogCur;
+      this.fog.color.copy(this.fogColorBase).lerp(GAS_FOG_COLOR, k * 0.85);
+      this.fog.near = lerp(this.fog.near, 4, k);
+      this.fog.far = lerp(this.fog.far, 36, k);
+    } else this.fog.color.copy(this.fogColorBase);
     for (const c of this.clouds) {
       c.position.x += dt * 1.1;
       if (c.position.x > 320) c.position.x = -320;
@@ -2299,11 +2329,11 @@ export class World {
     return best;
   }
 
-  /** Nearest intact pane crossed by a ray (bullets / thrown grenades), or null. */
+  /** Nearest unbroken pane crossed by a ray (bullets / thrown grenades), or null. */
   raycastGlass(origin: THREE.Vector3, dir: THREE.Vector3, maxDist: number) {
     let best: { pane: GlassPane; t: number } | null = null;
     for (const pane of this.glass) {
-      if (pane.broken) continue;
+      if (pane.stage === "broken") continue;
       const denom = pane.axis === "x" ? dir.z : dir.x;
       if (Math.abs(denom) < 1e-9) continue;
       const t = ((pane.axis === "x" ? pane.z - origin.z : pane.x - origin.x) / denom);
@@ -2318,18 +2348,148 @@ export class World {
     return best;
   }
 
-  /** Shatter a pane (visual + raycast state). Returns true only the first time. */
-  breakGlass(i: number) {
+  private crackTextureFor(paneIdx: number, u: number, v: number) {
+    const idx = u < 0.35 ? 4 : u > 0.65 ? 5 : v > 0.66 ? 2 : v < 0.34 ? 3 : paneIdx % 2;
+    return this.glassCrackTexs[idx];
+  }
+
+  private applyPaneStage(pane: GlassPane, stage: GlassStage, crackTex?: THREE.Texture) {
+    const m = pane.mat;
+    if (stage === "intact") {
+      m.map = this.glassIntactTex;
+      m.color.setHex(0xbfd9e2);
+      m.opacity = 0.28;
+    } else if (stage === "cracked") {
+      m.map = crackTex ?? this.glassCrackTexs[0];
+      m.color.setHex(0xffffff);
+      m.opacity = 0.95;
+    } else {
+      m.map = this.glassTeethTex;
+      m.color.setHex(0xffffff);
+      m.opacity = 0.95;
+    }
+    pane.mesh.visible = true; // the broken stage keeps its jagged teeth rim in the frame
+  }
+
+  /**
+   * Advance a pane's destruction stage. A light bullet hit on intact glass
+   * only cracks it (stage 1, still blocks at 85%); a second hit, a heavy
+   * round, a throwable, or a body crash goes straight to shattered (stage 2).
+   * Returns the new stage, or null when nothing changed.
+   */
+  hitGlassPane(i: number, opts: { u?: number; v?: number; heavy?: boolean; body?: boolean } = {}): GlassStage | null {
     const pane = this.glass[i];
-    if (!pane || pane.broken) return false;
-    pane.broken = true;
-    pane.mesh.visible = false;
+    if (!pane || pane.stage === "broken") return null;
+    if (pane.stage === "intact" && !opts.heavy && !opts.body) {
+      pane.stage = "cracked";
+      this.applyPaneStage(pane, "cracked", this.crackTextureFor(i, opts.u ?? 0.5, opts.v ?? 0.5));
+      return "cracked";
+    }
+    pane.stage = "broken";
+    this.applyPaneStage(pane, "broken");
+    return "broken";
+  }
+
+  /** Set a pane's stage absolutely (remote host event). Returns true when it changed. */
+  applyGlassStage(i: number, stage: GlassStage, u?: number, v?: number) {
+    const pane = this.glass[i];
+    if (!pane || pane.stage === stage) return false;
+    pane.stage = stage;
+    this.applyPaneStage(pane, stage, stage === "cracked" ? this.crackTextureFor(i, u ?? 0.5, v ?? 0.5) : undefined);
     return true;
+  }
+
+  /** Shatter a pane outright (legacy helper). Returns true only on the transition to broken. */
+  breakGlass(i: number) {
+    return this.hitGlassPane(i, { heavy: true, body: true }) === "broken";
+  }
+
+  /** Unit normal of a pane's plane (shard-burst fallback direction). */
+  paneNormal(i: number, out = new THREE.Vector3()) {
+    const pane = this.glass[i];
+    return pane?.axis === "x" ? out.set(0, 0, 1) : out.set(1, 0, 0);
+  }
+
+  /**
+   * Swept body-vs-glass test for one physics tick: the body capsule travels
+   * from (px,py,pz) to (cx,cy,cz) with the given radius/height. A pane is hit
+   * when the segment actually crosses its plane within the inflated opening
+   * and the body's vertical span at the crossing overlaps the pane band —
+   * catches sprint-throughs, jumps out of 2nd-floor windows, slides and
+   * mantle arcs, at any tick rate. Returns hits sorted by travel t.
+   */
+  sweepBodyGlass(
+    px: number, py: number, pz: number,
+    cx: number, cy: number, cz: number,
+    radius: number, height: number,
+  ) {
+    const hits: { i: number; t: number; point: THREE.Vector3; u: number; v: number }[] = [];
+    const pad = radius + 0.14;
+    const minX = Math.min(px, cx) - pad;
+    const maxX = Math.max(px, cx) + pad;
+    const minZ = Math.min(pz, cz) - pad;
+    const maxZ = Math.max(pz, cz) + pad;
+    const footMin = Math.min(py, cy) + 0.12;
+    const footMax = Math.max(py, cy) + height + 0.15;
+    for (let i = 0; i < this.glass.length; i++) {
+      const pane = this.glass[i];
+      if (pane.stage === "broken") continue;
+      const pMinX = pane.axis === "x" ? pane.x - pane.w / 2 : pane.x - 0.12;
+      const pMaxX = pane.axis === "x" ? pane.x + pane.w / 2 : pane.x + 0.12;
+      const pMinZ = pane.axis === "x" ? pane.z - 0.12 : pane.z - pane.w / 2;
+      const pMaxZ = pane.axis === "x" ? pane.z + 0.12 : pane.z + pane.w / 2;
+      if (maxX < pMinX || minX > pMaxX || maxZ < pMinZ || minZ > pMaxZ) continue;
+      const pMinY = pane.y - pane.h / 2;
+      const pMaxY = pane.y + pane.h / 2;
+      if (footMax < pMinY || footMin > pMaxY) continue;
+      // the segment must cross the pane plane this tick (no parallel grazes)
+      const d0 = pane.axis === "x" ? pz - pane.z : px - pane.x;
+      const d1 = pane.axis === "x" ? cz - pane.z : cx - pane.x;
+      if (d0 === 0 || Math.sign(d0) === Math.sign(d1)) continue;
+      const t = d0 / (d0 - d1);
+      const hx = px + (cx - px) * t;
+      const hy = py + (cy - py) * t;
+      const hz = pz + (cz - pz) * t;
+      const lat = pane.axis === "x" ? hx - pane.x : hz - pane.z;
+      if (Math.abs(lat) > pane.w / 2 + radius * 0.75) continue;
+      if (hy + height + 0.15 < pMinY || hy + 0.12 > pMaxY) continue;
+      hits.push({
+        i, t,
+        point: new THREE.Vector3(hx, hy + height * 0.55, hz),
+        u: clamp(0.5 + lat / pane.w, 0, 1),
+        v: clamp(0.5 + (hy - pane.y) / pane.h, 0, 1),
+      });
+    }
+    hits.sort((a, b) => a.t - b.t);
+    return hits;
+  }
+
+  /** Horizontal distance to the nearest shattered pane (glass-crunch footsteps), Infinity if none. */
+  nearestShatteredGlass(x: number, z: number) {
+    let best = Infinity;
+    for (const pane of this.glass) {
+      if (pane.stage !== "broken") continue;
+      const d = Math.hypot(x - pane.x, z - pane.z);
+      if (d < best) best = d;
+    }
+    return best;
+  }
+
+  /** Inside-gas fog driver (0 = clear island air, 1 = deep in the gas). */
+  setGasFog(k: number) {
+    this.gasFogTarget = Math.max(0, Math.min(1, k));
+  }
+
+  get gasFogK() {
+    return this.gasFogCur;
   }
 
   /** Restore every pane and shut every door (called when a match starts). */
   resetDynamics() {
-    for (const pane of this.glass) { pane.broken = false; pane.mesh.visible = true; }
+    for (const pane of this.glass) {
+      pane.stage = "intact";
+      this.applyPaneStage(pane, "intact");
+    }
     this.doors.forEach((d, i) => { this.setDoor(i, false); d.amount = 0; d.group.rotation.y = 0; });
   }
 

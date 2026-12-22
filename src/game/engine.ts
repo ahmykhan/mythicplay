@@ -8,7 +8,7 @@ import { gunSkinById, isGunSkinOwned, isOutfitOwned, outfitById } from "./cosmet
 import { Effects } from "./effects";
 import { flightYaw, jumpWindow, makeFlight, planeAt } from "./flight";
 import { friendKey, friendTag, PresenceService, roomInviteLink, type FriendEntry } from "./friends";
-import { drawCompass, drawGasMask, drawMinimap, type MapData } from "./hudDraw";
+import { drawCompass, drawGasHaze, drawGasMask, drawMinimap, type MapData } from "./hudDraw";
 import { Input, type Action } from "./input";
 import { loadLoadout, saveLoadout, type Loadout } from "./loadout";
 import { LocalPlayer, type LocalFrame } from "./local";
@@ -22,7 +22,7 @@ import { Grenades, VEHICLE_SPOTS, Vehicle } from "./props";
 import { Soldier } from "./soldier";
 import { createStore, type FeedEntry, type FriendStatus, type HudState, type Phase, type PopItem, type PopKind, type Results, type Settings, type Store, type Toast } from "./store";
 import type { ActorSeed, Ev, FriendPresenceState, LobbyPlayer, MatchMode, MatchSetup, NetMsg, Req, Snapshot } from "./types";
-import { clamp, lerp, mulberry32, wrapAngle } from "./utils";
+import { damp, clamp, lerp, mulberry32, wrapAngle } from "./utils";
 import { SHOWCASE, World } from "./world";
 import { Zone } from "./zone";
 
@@ -37,6 +37,7 @@ export interface Overlay {
   dmgnums: HTMLDivElement | null;
   pings: HTMLDivElement | null;
   gasmask: HTMLCanvasElement | null;
+  gasHaze: HTMLCanvasElement | null;
 }
 
 interface Snap {
@@ -78,7 +79,7 @@ function roomCodeFromUrl() {
 export class Game {
   readonly store: Store<HudState>;
   readonly input = new Input();
-  readonly overlay: Overlay = { compass: null, minimap: null, bigmap: null, crosshair: null, damage: null, tags: null, dmgnums: null, pings: null, gasmask: null };
+  readonly overlay: Overlay = { compass: null, minimap: null, bigmap: null, crosshair: null, damage: null, tags: null, dmgnums: null, pings: null, gasmask: null, gasHaze: null };
   readonly accounts = new Accounts();
 
   private readonly audio = new AudioEngine();
@@ -104,6 +105,8 @@ export class Game {
   private last = performance.now();
   private wall = 0;
   private hudTimer = 0;
+  /** smoothed inside-gas proximity 0..1 (fog/HUD haze/hiss driver) */
+  private gasK = 0;
   private uid = 1;
   private pixelRatio = 1;
   private frameTime = 0;
@@ -1024,12 +1027,32 @@ export class Game {
         break;
       }
       case "glassBreak": {
-        // shooter's client already broke + sounded it locally; others do it here
-        if (this.world.breakGlass(e.i)) {
+        // shooter's client already staged + sounded it locally; others apply here
+        const pane = this.world.glass[e.i];
+        if (pane) {
+          const stage = e.stage ?? "broken";
+          const changed = this.world.applyGlassStage(e.i, stage, e.u, e.v);
           const p = new THREE.Vector3(e.x, e.y, e.z);
           const d = p.distanceTo(this.camera.position);
-          this.audio.glass(clamp(1 - d / 70, 0.08, 1), this.panTo(e.x, e.z));
-          this.effects.burst(p, 0xbfe3f2, 10, 2.4, 0.06);
+          const vol = clamp(1 - d / 70, 0.08, 1);
+          const pan = this.panTo(e.x, e.z);
+          if (stage === "cracked") {
+            if (changed) {
+              this.audio.glassCrack(vol, pan);
+              this.effects.puff(p, 0xe8f4ff, 0.55, 0.4, 0.15, 0.5, 1.4);
+            }
+          } else if (changed) {
+            let dir: THREE.Vector3;
+            if (e.dir) {
+              dir = new THREE.Vector3(e.dir[0], e.dir[1], e.dir[2]);
+            } else {
+              dir = this.world.paneNormal(e.i);
+              if (this.camera.position.clone().sub(p).dot(dir) < 0) dir.negate();
+            }
+            this.effects.shardBurst(p, dir);
+            this.effects.dropGlitter(p, pane.y - pane.h / 2);
+            this.audio.glass(vol, pan);
+          }
         }
         break;
       }
@@ -1393,7 +1416,7 @@ export class Game {
       this.camera.fov = fov;
       this.camera.updateProjectionMatrix();
     }
-    this.effects.update(dt);
+    this.effects.update(dt, this.camera.position);
     this.world.update(dt, hero, this.camera.position);
   }
 
@@ -1508,9 +1531,23 @@ export class Game {
     } else if (local) this.audio.engine(0, 0, 0, 1);
     this.grenades.update(dt, this.mt);
     this.pickups.update(dt);
-    this.effects.update(dt);
+    this.effects.update(dt, this.camera.position);
     this.footsteps(dt);
     this.world.update(dt, local?.me.pos ?? this.planePos, this.camera.position);
+    this.zone.updateVisuals(dt, this.camera.position.x, this.camera.position.y, this.camera.position.z, (x, z) => this.world.getHeight(x, z));
+    // inside-gas atmosphere: fog tint/squeeze, HUD haze, and the toxic hiss
+    // loop all follow proximity to the border (0 inside-safe … 1 deep in gas)
+    if (local && local.me.alive && !this.zone.finished && local.me.air !== PLANE) {
+      const edge = this.zone.edgeDistance(local.me.pos.x, local.me.pos.z);
+      const fogTarget = edge > 0 ? clamp(0.35 + edge / 10, 0, 1) : clamp(1 + edge / 25, 0, 1) * 0.35;
+      this.gasK = damp(this.gasK, fogTarget, 3, dt);
+      this.world.setGasFog(this.gasK);
+      this.audio.gasHiss(edge > 0 ? 1 : this.gasK * 0.7);
+    } else {
+      this.gasK = damp(this.gasK, 0, 3, dt);
+      this.world.setGasFog(this.gasK);
+      this.audio.gasHiss(0);
+    }
 
     if (this.resultsIn > 0) {
       this.resultsIn -= dt;
@@ -1535,6 +1572,9 @@ export class Game {
       if (walked > 1.9) {
         walked = 0;
         this.audio.step((1 - d / 26) * (a.stance === 1 ? 0.5 : 1.7), this.panTo(a.pos.x, a.pos.z));
+        if (this.world.nearestShatteredGlass(a.pos.x, a.pos.z) < 1.4) {
+          this.audio.glassTick(clamp(1 - d / 26, 0, 1), this.panTo(a.pos.x, a.pos.z));
+        }
       }
       this.stepDist.set(a.id, walked);
     }
@@ -1614,6 +1654,7 @@ export class Game {
     this.drawTags(mates);
     this.drawDmgNums();
     this.drawPing();
+    if (o.gasHaze) drawGasHaze(o.gasHaze, this.gasK, this.mt);
     if (o.gasmask) drawGasMask(o.gasmask, clamp(me.gasMask / 12, 0, 1));
   }
 

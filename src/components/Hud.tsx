@@ -60,6 +60,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
   const damageRef = useCallback((el: HTMLDivElement | null) => { game.overlay.damage = el; }, [game]);
   const pingsRef = useCallback((el: HTMLDivElement | null) => { game.overlay.pings = el; }, [game]);
   const gasmaskRef = useCallback((el: HTMLCanvasElement | null) => { game.overlay.gasmask = el; }, [game]);
+  const gasHazeRef = useCallback((el: HTMLCanvasElement | null) => { game.overlay.gasHaze = el; }, [game]);
 
   const minimap = (
     <button
@@ -142,6 +143,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
 
       <div ref={tagsRef} className="absolute inset-0" />
       <div ref={pingsRef} className="absolute inset-0 overflow-hidden" />
+      <canvas ref={gasHazeRef} className="absolute inset-0 h-full w-full" />
       <canvas ref={gasmaskRef} className="absolute inset-0 h-full w-full" />
       <div ref={dmgRef} className="absolute inset-0">
         {Array.from({ length: 14 }, (_, i) => (

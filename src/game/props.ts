@@ -17,7 +17,7 @@ interface Grenade {
 /** Thrown grenades. Every client simulates the same arc; only the host applies damage. */
 export class Grenades {
   private list: Grenade[] = [];
-  private clouds: { x: number; y: number; z: number; r: number; until: number; next: number }[] = [];
+  private clouds: { x: number; y: number; z: number; r: number; until: number; next: number; born: number; driftX: number; driftZ: number }[] = [];
   private readonly geo = merge([ball(0.11, 0x35442a, [0, 0, 0])]);
   private readonly scene: THREE.Scene;
   private readonly world: World;
@@ -62,7 +62,12 @@ export class Grenades {
           g.pos.addScaledVector(dir, gh.t + 0.03);
           g.vel.multiplyScalar(0.85);
           const idx = this.world.glass.indexOf(gh.pane);
-          if (idx >= 0 && this.world.breakGlass(idx)) this.onGlass?.(g.pos.clone());
+          if (idx >= 0 && this.world.hitGlassPane(idx, { heavy: true }) === "broken") {
+            const hp = g.pos.clone().addScaledVector(dir, gh.t);
+            this.effects.shardBurst(hp, dir);
+            this.effects.dropGlitter(hp, gh.pane.y - gh.pane.h / 2);
+            this.onGlass?.(hp);
+          }
         } else if (this.world.raycast(g.pos, dir, step) < step - 0.001) {
           // slide along the wall: keep whichever axis moves are still free
           const mx = g.vel.x * dt;
@@ -105,7 +110,12 @@ export class Grenades {
           this.effects.puff(at, 0x5a5248, 1.6, rand(0.8, 1.6), 1.2, 0.7, 2);
         }
       } else {
-        const cloud = { x: g.pos.x, y: g.pos.y + 1.2, z: g.pos.z, r: 3.6, until: time + 14, next: 0 };
+        // tactical smoke: a cloud that bills out fast (~0.8s), keeps a dark
+        // occluding core under sunlit tops, and creeps gently downwind
+        const cloud = {
+          x: g.pos.x, y: g.pos.y + 1.2, z: g.pos.z, r: 3.6, until: time + 14, next: 0,
+          born: time, driftX: 0.35 + rand(-0.25, 0.25), driftZ: rand(-0.25, 0.25),
+        };
         this.clouds.push(cloud);
         this.world.smokes.push(cloud);
       }
@@ -123,8 +133,21 @@ export class Grenades {
       c.next -= dt;
       if (c.next <= 0) {
         c.next = 0.12;
-        const at = new THREE.Vector3(c.x + rand(-2.4, 2.4), c.y + rand(-0.9, 0.8), c.z + rand(-2.4, 2.4));
-        this.effects.puff(at, 0xc9ced3, rand(2.2, 3.2), 2.6, 0.15, 0.85, 0.7);
+        const age = time - c.born;
+        const expand = Math.min(1, age / 2.6); // the wall builds over the first seconds
+        const drift = age;
+        const cxp = c.x + c.driftX * drift;
+        const czp = c.z + c.driftZ * drift;
+        // darken with age as the cloud thickens; sunlit puffs sit up high and
+        // lighter, the core stays dark enough to genuinely occlude
+        const sunlit = Math.random() < 0.4;
+        const at = new THREE.Vector3(
+          cxp + rand(-2.4, 2.4) * (0.35 + 0.65 * expand),
+          c.y + (sunlit ? rand(0.4, 1.5) : rand(-0.9, 0.8)),
+          czp + rand(-2.4, 2.4) * (0.35 + 0.65 * expand),
+        );
+        if (sunlit) this.effects.puff(at, 0xdfe8ee, rand(2.2, 3.2), 2.6, 0.15, 0.8, 0.7);
+        else this.effects.puff(at, 0x6d7a84, rand(2.2, 3.2), 2.6, 0.15, 0.85, 0.7);
       }
     }
   }

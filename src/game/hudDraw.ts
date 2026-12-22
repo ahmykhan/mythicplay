@@ -352,6 +352,34 @@ export function drawGasMask(canvas: HTMLCanvasElement, frac: number) {
   g.globalAlpha = 1;
 }
 
+/**
+ * Inside-gas atmosphere on the HUD: olive fog creeping in from the edges with
+ * slow counter-rotating vapor tendrils. Deliberately soft (no cracks/lines
+ * like the damage visor) — this is the air itself, not your mask.
+ */
+export function drawGasHaze(canvas: HTMLCanvasElement, k: number, timeSec: number) {
+  const { g, w, h } = prepare(canvas);
+  if (!w || k <= 0.01) return;
+  const grad = g.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.26, w / 2, h / 2, Math.max(w, h) * 0.72);
+  grad.addColorStop(0, "rgba(122,138,32,0)");
+  grad.addColorStop(0.68, `rgba(122,138,32,${0.1 * k})`);
+  grad.addColorStop(1, `rgba(96,112,24,${0.3 * k})`);
+  g.fillStyle = grad;
+  g.fillRect(0, 0, w, h);
+  const R = Math.min(w, h);
+  g.lineCap = "round";
+  for (let i = 0; i < 5; i++) {
+    const radius = R * (0.3 + 0.07 * i);
+    const start = timeSec * (i % 2 ? -0.11 : 0.13) + i * 1.93;
+    g.strokeStyle = `rgba(166,196,64,${(0.045 + i * 0.012) * k})`;
+    g.lineWidth = 9 + i * 3;
+    g.beginPath();
+    g.arc(w / 2, h / 2, radius, start, start + 1.1 + i * 0.16);
+    g.stroke();
+  }
+  g.globalAlpha = 1;
+}
+
 function clamp01(v: number) {
   return Math.max(0, Math.min(1, v));
 }

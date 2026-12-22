@@ -198,6 +198,8 @@ export class LocalPlayer {
   private readonly right = new THREE.Vector3();
   private readonly v1 = new THREE.Vector3();
   private readonly v2 = new THREE.Vector3();
+  /** body position at the start of this tick's movement (glass sweep segment) */
+  private readonly prevBodyPos = new THREE.Vector3();
 
   private readonly gunSkinId: string;
 
@@ -453,6 +455,7 @@ export class LocalPlayer {
 
   private updateSkydive(dt: number, f: LocalFrame) {
     const me = this.me;
+    this.prevBodyPos.copy(me.pos);
     this.d.input.sprintLocked = false;
     const move = f.blocked ? { x: 0, y: 0 } : this.d.input.move();
     const fx = Math.sin(this.yaw);
@@ -478,6 +481,7 @@ export class LocalPlayer {
     const sinkNow = Number.isNaN(this.fallY) || dt <= 0 ? 0 : Math.max(0, (this.fallY - me.pos.y) / dt);
     this.fallY = me.pos.y;
     const landed = descend(me, this.d.world, dt, fx * move.y - fz * move.x, fz * move.y + fx * move.x, dive, this.chuteLock > 0);
+    this.checkBodyGlass(this.prevBodyPos, dt); // falling through a window shatters it on the way down
     if (wasFalling && me.air === CHUTE) this.d.audio.land();
     if (landed) {
       me.landedAt = f.mt;
@@ -670,8 +674,46 @@ export class LocalPlayer {
     this.d.audio.slide();
   }
 
+  /**
+   * Swept body-vs-glass check for this tick's movement segment: sprinting,
+   * jumping, falling, sliding or mantling through a window shatters intact
+   * panes on contact (never waits for a bullet), keeps ~88% momentum, kicks
+   * the camera, and reports the break to the host like crateOpen. The pane
+   * has no movement collider, so the opening is freely passable afterwards.
+   */
+  private checkBodyGlass(prev: THREE.Vector3, dt: number) {
+    void dt;
+    const me = this.me;
+    if (!me.alive || me.downed || me.veh >= 0) return;
+    const hits = this.d.world.sweepBodyGlass(prev.x, prev.y, prev.z, me.pos.x, me.pos.y, me.pos.z, 0.45, bodyHeight(me.stanceT));
+    if (!hits.length) return;
+    const dx = me.pos.x - prev.x;
+    const dy = me.pos.y - prev.y;
+    const dz = me.pos.z - prev.z;
+    const len = Math.hypot(dx, dy, dz);
+    const dir = len > 1e-4
+      ? new THREE.Vector3(dx / len, dy / len, dz / len)
+      : new THREE.Vector3(Math.sin(this.yaw), 0, Math.cos(this.yaw));
+    for (const hit of hits) {
+      const stage = this.d.world.hitGlassPane(hit.i, { u: hit.u, v: hit.v, body: true });
+      if (stage !== "broken") continue;
+      const pane = this.d.world.glass[hit.i];
+      this.d.effects.shardBurst(hit.point, dir);
+      this.d.effects.dropGlitter(hit.point, pane.y - pane.h / 2);
+      this.d.effects.puff(hit.point, 0xe8f4ff, 0.8, 0.45, 0.2, 0.55, 1.5);
+      this.velX *= 0.88;
+      this.velZ *= 0.88;
+      this.vy *= 0.92;
+      this.shake = Math.max(this.shake, 0.16); // micro camera punch
+      this.d.audio.glass(1, 0);
+      this.d.req({ k: "glass", i: hit.i, u: hit.u, v: hit.v, body: true, dir: [dir.x, dir.y, dir.z] });
+      break; // one pane per tick; a second pane in the path goes next tick
+    }
+  }
+
   private updateMovement(dt: number, f: LocalFrame) {
     const me = this.me;
+    this.prevBodyPos.copy(me.pos);
     const { input, world, audio, vehicles } = this.d;
     const move = f.blocked ? { x: 0, y: 0, sprint: false } : input.move();
     const moving = Math.hypot(move.x, move.y);
@@ -746,6 +788,7 @@ export class LocalPlayer {
         this.grounded = true;
         this.vy = 0;
       }
+      this.checkBodyGlass(this.prevBodyPos, dt); // vaulting through a closed window still shatters it
       return;
     }
 
@@ -895,6 +938,7 @@ export class LocalPlayer {
       if (this.step > (this.tacSprint ? 2.7 : this.sprinting ? 2.4 : 1.9)) {
         this.step = 0;
         audio.step(me.stance === 1 ? 0.4 : 1, 0, this.tacSprint ? 1.25 : this.sprinting ? 1.08 : 0.92);
+        if (world.nearestShatteredGlass(me.pos.x, me.pos.z) < 1.4) audio.glassTick(0.8, 0);
       }
     }
 
@@ -933,6 +977,7 @@ export class LocalPlayer {
         }
       }
     }
+    this.checkBodyGlass(this.prevBodyPos, dt);
   }
 
   /* -------------------------------------------------------------- weapons */
@@ -1313,12 +1358,24 @@ export class LocalPlayer {
           glassDone = true;
           glassMult = 0.85;
           const paneIdx = world.glass.indexOf(glassHit.pane);
-          if (paneIdx >= 0 && world.breakGlass(paneIdx)) {
+          if (paneIdx >= 0) {
             const gp = start.clone().addScaledVector(dir, glassHit.t);
-            effects.burst(gp, 0xbfe3f2, 12, 2.6, 0.06);
+            const u = clamp((glassHit.pane.axis === "x" ? gp.x - glassHit.pane.x : gp.z - glassHit.pane.z) / glassHit.pane.w + 0.5, 0, 1);
+            const v = clamp(0.5 + (gp.y - glassHit.pane.y) / glassHit.pane.h, 0, 1);
+            // snipers and multi-pellet guns shatter outright; rifles/SMGs crack first, break on the next hit
+            const heavy = me.weapon === "sniper" || def.pellets > 1;
+            const stage = world.hitGlassPane(paneIdx, { u, v, heavy });
             const gd = gp.distanceTo(camera.position);
-            audio.glass(clamp(1 - gd / 70, 0.12, 1), -Math.sin(wrapAngle(Math.atan2(gp.x - me.pos.x, gp.z - me.pos.z) - this.yaw)) * 0.8);
-            this.d.req({ k: "glass", i: paneIdx });
+            const gpan = -Math.sin(wrapAngle(Math.atan2(gp.x - me.pos.x, gp.z - me.pos.z) - this.yaw)) * 0.8;
+            if (stage === "cracked") {
+              effects.puff(gp, 0xe8f4ff, 0.55, 0.4, 0.15, 0.5, 1.4);
+              audio.glassCrack(clamp(1 - gd / 70, 0.12, 1), gpan);
+            } else if (stage === "broken") {
+              effects.shardBurst(gp, dir);
+              effects.dropGlitter(gp, glassHit.pane.y - glassHit.pane.h / 2);
+              audio.glass(clamp(1 - gd / 70, 0.12, 1), gpan);
+            }
+            this.d.req({ k: "glass", i: paneIdx, u, v, heavy, dir: [dir.x, dir.y, dir.z] });
           }
         }
         if (target) {
