@@ -952,6 +952,9 @@ export class World {
     this.crateStack(cx - 24, cz - 24);
     this.lootCrate(cx - 30, cz + 8);
     this.lootCrate(gx + 1, gz + 4, true, fy(0));
+    // larger classroom wings so the Academy rivals Downtown on foot and on the minimap
+    this.twoStoryHouse(cx - 23, cz + 23, 14, 10, "S", "brick", 0xbd8a68);
+    this.house(cx + 33, cz + 21, 12, 9, "W", 0xd8cfb8, 0x55606e, "brick");
   }
 
   private apartBlock(cx: number, cz: number, W: number, D: number, floors: number, mat: string, tint: number, facade: Side, bridgeDoor?: { side: Side; floor: number }) {
@@ -1216,6 +1219,9 @@ export class World {
     this.crateStack(p.x - 18, p.z + 18);
     this.lootCrate(p.x + 13, p.z - 6, false, base + 0.15);
     this.lootCrate(p.x + 9, p.z + 12, true, this.getHeight(p.x + 14, p.z + 16) + 0.15);
+    // two larger enterable buildings to rival Downtown's mass
+    this.twoStoryHouse(p.x - 31, p.z + 2, 14, 10, "S", "brick", 0xa8553d);
+    this.shed(p.x + 27, p.z - 14, 11, 8, "W", "brick", 0xb05a3e, 0x6e6a62);
   }
 
   private buildFarm(p: { x: number; z: number }) {
@@ -1276,6 +1282,9 @@ export class World {
     this.hayBale(p.x + 18, p.z - 6, true);
     this.lootCrate(bx - 5, bz - 2, false, bb + 0.15);
     this.lootCrate(p.x - 8, p.z - 2, true, this.getHeight(p.x - 6, p.z) + 0.15);
+    // a north-west two-storey farmhouse and a larger south barn-house
+    this.twoStoryHouse(p.x - 14, p.z + 20, 12, 9, "S", "wood", 0xa8553d);
+    this.house(p.x + 5, p.z - 19, 11, 8, "S", 0xe2dac8, 0x74482f, "wood");
   }
 
   private buildVillas(p: { x: number; z: number }) {
@@ -1300,6 +1309,9 @@ export class World {
     this.crateStack(p.x + 14, p.z - 12);
     this.lootCrate(p.x + 6, p.z - 4, false, this.getHeight(p.x + 10, p.z - 6) + 0.15);
     this.lootCrate(p.x + 6, p.z + 6, true);
+    // two larger enterable villas on the quiet north/east edges
+    this.twoStoryHouse(p.x + 10, p.z - 19, 12, 9, "N", "plaster", 0xdccdb2);
+    this.house(p.x + 21, p.z - 8, 10, 8, "W", 0xe3c382, 0x8c3526, "brick");
   }
 
   private buildCrossroads(p: { x: number; z: number }) {
@@ -1633,6 +1645,9 @@ export class World {
    * Roadside cover clusters every ~26-34 m along the ring/spoke roads:
    * instanced jersey barriers, rock clusters and sandbag lines with exact
    * axis-aligned colliders (barriers/sandbags snap to X/Z, rocks use cylinders).
+   * Every instance registers its collider in the same setup callback that
+   * places the mesh, and none sets `bullet: false` — so each cluster blocks
+   * movement (moveCircle) and bullet raycasts alike, never visual-only.
    */
   private buildRoadsideCover() {
     interface Spot { x: number; y: number; z: number; rot: number; s: number }
@@ -1731,7 +1746,8 @@ export class World {
     build(rockGeo, rockMat, rocks, (p) => {
       dummy.rotation.set(0, p.rot + p.s, 0);
       dummy.scale.setScalar(p.s);
-      this.colliders.push({ t: "cyl", x: p.x, z: p.z, r: 1.25 * p.s, minY: p.y - 0.5, maxY: p.y + 1.25 * p.s });
+      // bounding cylinder for the whole 3-rock cluster (side rocks reach ~1.58*s)
+      this.colliders.push({ t: "cyl", x: p.x, z: p.z, r: 1.58 * p.s, minY: p.y - 0.5, maxY: p.y + 1.25 * p.s });
     });
     build(sandGeo, concreteMat, sandbags, (p) => {
       const longX = p.rot === 0;

@@ -88,6 +88,8 @@ export interface MapData {
   pois: Poi[];
   /** building/container footprints drawn over the baked map so new structures read clearly */
   footprints?: readonly Footprint[];
+  /** unopened supply crates, drawn as subtle blue/gold dots */
+  crates?: readonly { x: number; z: number; gold: boolean; open?: boolean }[];
 }
 
 /**
@@ -142,6 +144,24 @@ export function drawMinimap(canvas: HTMLCanvasElement, d: MapData, full: boolean
       g.strokeStyle = "rgba(15,15,15,0.85)";
       g.strokeRect(x, y, fw, fh);
     }
+  }
+
+  if (d.crates) {
+    g.lineWidth = 1;
+    g.strokeStyle = "rgba(10,10,10,0.55)";
+    for (const c of d.crates) {
+      if (c.open) continue;
+      const x = sx(c.x);
+      const y = sy(c.z);
+      if (x < -6 || y < -6 || x > w + 6 || y > h + 6) continue;
+      g.globalAlpha = 0.82;
+      g.fillStyle = c.gold ? "#ffc233" : "#35a7ff";
+      g.beginPath();
+      g.arc(x, y, full ? 2.6 : 3.2, 0, Math.PI * 2);
+      g.fill();
+      g.stroke();
+    }
+    g.globalAlpha = 1;
   }
 
   if (d.path) {
@@ -235,6 +255,12 @@ export function drawMinimap(canvas: HTMLCanvasElement, d: MapData, full: boolean
     g.fillStyle = "#fff";
     g.shadowColor = "#000";
     g.shadowBlur = 4;
+    // DOWNTOWN and OLD FARM labels sit on almost the same latitude — stagger
+    // them apart horizontally and vertically so the text can never collide.
+    const labelShift: Record<string, [number, number]> = {
+      DOWNTOWN: [-36, -8],
+      "OLD FARM": [36, 10],
+    };
     for (const p of d.pois) {
       g.beginPath();
       g.arc(sx(p.x), sy(p.z), 3.5, 0, Math.PI * 2);
@@ -243,8 +269,9 @@ export function drawMinimap(canvas: HTMLCanvasElement, d: MapData, full: boolean
       g.strokeStyle = "#111";
       g.lineWidth = 1.5;
       g.stroke();
+      const [lx, ly] = labelShift[p.name] ?? [0, 0];
       g.fillStyle = "#fff";
-      g.fillText(p.name, sx(p.x), sy(p.z) - p.r * s * 0.55);
+      g.fillText(p.name, sx(p.x) + lx, sy(p.z) - p.r * s * 0.55 + ly);
     }
     g.shadowBlur = 0;
   }

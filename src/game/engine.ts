@@ -1528,6 +1528,7 @@ export class Game {
       path: airborne ? this.setup!.path : null,
       pois: this.world.pois,
       footprints: this.world.buildingFootprints(),
+      crates: this.pickups.crates.filter((c) => !c.open).map((c) => ({ x: c.x, z: c.z, gold: c.gold, open: c.open })),
       shots: this.shotBlips.map((b) => ({ x: b.x, z: b.z, a: Math.max(0, 1.2 - (this.mt - b.t)) })),
       uavPhase: local.uavActive ? (this.mt % 2.5) / 2.5 : -1,
       foes: local.uavActive
