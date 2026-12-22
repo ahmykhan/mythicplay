@@ -81,6 +81,10 @@ export interface MapData {
   path: Flight | null;
   /** recent nearby gunfire, for red blips */
   shots: { x: number; z: number; a: number }[];
+  /** UAV sweep phase 0..1 (2.5s cycle), -1 when the UAV is offline */
+  uavPhase: number;
+  /** hostile positions revealed by the UAV, with height offset vs the player */
+  foes: { x: number; z: number; dy: number }[];
   pois: Poi[];
 }
 
@@ -161,6 +165,42 @@ export function drawMinimap(canvas: HTMLCanvasElement, d: MapData, full: boolean
     g.fill();
   }
   g.globalAlpha = 1;
+
+  if (d.uavPhase >= 0) {
+    // UAV: green radar sweep (full rotation every 2.5s); hostiles show as red dots,
+    // with ▲/▼ chevrons when they're above or below your elevation
+    const a = d.uavPhase * Math.PI * 2 - Math.PI / 2;
+    const R = range * s;
+    g.beginPath();
+    g.moveTo(w / 2, h / 2);
+    g.arc(w / 2, h / 2, R, a - 0.65, a);
+    g.closePath();
+    g.fillStyle = "rgba(80,255,140,0.13)";
+    g.fill();
+    g.strokeStyle = "rgba(80,255,140,0.5)";
+    g.lineWidth = 1;
+    g.beginPath();
+    g.arc(w / 2, h / 2, R, 0, Math.PI * 2);
+    g.stroke();
+    for (const f of d.foes) {
+      const x = sx(f.x);
+      const y = sy(f.z);
+      if (x < -8 || x > w + 8 || y < -8 || y > h + 8) continue;
+      g.fillStyle = "#ff3b30";
+      g.beginPath();
+      g.arc(x, y, 3.4, 0, Math.PI * 2);
+      g.fill();
+      g.strokeStyle = "#fff";
+      g.stroke();
+      if (Math.abs(f.dy) > 1.5) {
+        g.fillStyle = "#ffd21f";
+        g.font = `700 ${full ? 13 : 11}px sans-serif`;
+        g.textAlign = "center";
+        g.fillText(f.dy > 0 ? "▲" : "▼", x, y - 7);
+      }
+    }
+  }
+
   g.strokeStyle = "#fff";
   g.fillStyle = "#4db2ff";
   for (const m of d.mates) {

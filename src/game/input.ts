@@ -1,6 +1,6 @@
 export type Action =
   | "reload" | "jump" | "crouch" | "prone" | "heal" | "lethal" | "tactical" | "use" | "plate" | "melee" | "inventory"
-  | "slot1" | "slot2" | "slot3" | "slot4" | "next" | "prev" | "pause" | "map" | "inspect";
+  | "slot1" | "slot2" | "slot3" | "slot4" | "next" | "prev" | "pause" | "map" | "inspect" | "stim" | "uav";
 
 const KEY_ACTIONS: Record<string, Action> = {
   KeyR: "reload",
@@ -8,7 +8,10 @@ const KEY_ACTIONS: Record<string, Action> = {
   KeyC: "crouch",
   KeyH: "heal",
   KeyZ: "prone",
+  KeyE: "lethal",
   KeyG: "lethal",
+  KeyQ: "stim",
+  KeyU: "uav",
   KeyT: "tactical",
   KeyF: "use",
   Digit4: "plate",
@@ -20,12 +23,12 @@ const KEY_ACTIONS: Record<string, Action> = {
   KeyP: "pause",
   Escape: "pause",
   KeyM: "map",
-  KeyV: "inspect",
+  KeyI: "inspect",
 };
 
 const HELD_KEYS = new Set([
   "KeyW", "KeyA", "KeyS", "KeyD", "ShiftLeft", "ShiftRight", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
-  "KeyJ", "KeyK", "Enter", "NumpadEnter", "KeyE", "KeyX", "KeyQ",
+  "KeyJ", "KeyK", "Enter", "NumpadEnter", "KeyX", "KeyV",
 ]);
 
 /**
@@ -52,6 +55,8 @@ export class Input {
   private sprintEdge = false;
   /** Whether tapping Shift toggles the sprint lock (setting; holding Shift always sprints). */
   sprintLockEnabled = true;
+  /** W-forward sprint engages tactical sprint immediately */
+  autoTacEnabled = true;
   locked = false;
   lockBlocked = false;
   lookSource: "mouse" | "touch" | "keys" = "mouse";
@@ -127,6 +132,15 @@ export class Input {
     // A failure after a successful lock is just the browser's cool-down, so keep trying.
     if (!this.everLocked) this.lockBlocked = true;
   };
+
+  setAutoTacEnabled(enabled: boolean) {
+    this.autoTacEnabled = enabled;
+  }
+
+  /** Is the crouch key (C) currently held? Used for hold-C dolphin dives. */
+  crouchHeld() {
+    return this.has("KeyC");
+  }
 
   setSprintLockEnabled(enabled: boolean) {
     this.sprintLockEnabled = enabled;
@@ -268,7 +282,7 @@ export class Input {
 
   /** -1 peek left (X), +1 peek right (E) */
   lean() {
-    return (this.has("KeyE") ? 1 : 0) - (this.has("KeyX", "KeyQ") ? 1 : 0) || this.touch.lean;
+    return (this.has("KeyV") ? 1 : 0) - (this.has("KeyX") ? 1 : 0) || this.touch.lean;
   }
 
   /** Shift physically held right now (ignores the sprint lock) — for hold-breath while scoped. */

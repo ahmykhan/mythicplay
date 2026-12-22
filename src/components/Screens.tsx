@@ -92,6 +92,7 @@ function SettingsPanel({ game, hud }: { game: Game; hud: HudState }) {
       <Toggle label="Sound" value={s.sound} on="ON" off="OFF" onChange={(v) => game.updateSettings({ sound: v })} />
       <Toggle label="Touch auto-fire" value={s.autoFire} on="ON" off="OFF" onChange={(v) => game.updateSettings({ autoFire: v })} />
       <Toggle label="Shift-lock sprint" value={s.sprintLock} on="ON" off="OFF" onChange={(v) => game.updateSettings({ sprintLock: v })} />
+      <Toggle label="Auto tactical sprint" value={s.autoTac} on="ON" off="OFF" onChange={(v) => game.updateSettings({ autoTac: v })} />
       <Toggle label="Graphics" value={s.quality === "high"} on="HIGH" off="LOW" onChange={(v) => game.updateSettings({ quality: v ? "high" : "low" })} />
     </div>
   );
@@ -109,7 +110,7 @@ const KEYBOARD: [string, string][] = [
   ["Right click  /  K", "Aim down sights / scope"],
   ["Q  /  E", "Peek left / right"],
   ["Space", "Jump from plane · open chute · mantle low walls"],
-  ["V", "Inspect weapon"],
+  ["I", "Inspect weapon"],
   ["Shift + C", "Slide"],
   ["F", "Open / close doors · drive · open airdrop"],
   ["4", "Use armor plate"],

@@ -65,6 +65,7 @@ export class Actor {
   poseSlide = false;
   poseTac = false;
   posePlating = false;
+  plateProg = -1;
   reload = -1;
   veh = -1;
   hp = 100;

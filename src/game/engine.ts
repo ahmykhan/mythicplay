@@ -13,12 +13,12 @@ import { Input, type Action } from "./input";
 import { loadLoadout, saveLoadout, type Loadout } from "./loadout";
 import { LocalPlayer, type LocalFrame } from "./local";
 import { Match } from "./match";
-import { createPlane } from "./models";
+import { createPlane, LOOT_COLORS } from "./models";
 import { ClientSession, HostSession } from "./net";
 import { Pickups } from "./pickups";
 import { Grenades, VEHICLE_SPOTS, Vehicle } from "./props";
 import { Soldier } from "./soldier";
-import { createStore, type FeedEntry, type FriendStatus, type HudState, type Phase, type Results, type Settings, type Store, type Toast } from "./store";
+import { createStore, type FeedEntry, type FriendStatus, type HudState, type Phase, type PopItem, type PopKind, type Results, type Settings, type Store, type Toast } from "./store";
 import type { ActorSeed, Ev, FriendPresenceState, LobbyPlayer, MatchMode, MatchSetup, NetMsg, Req, Snapshot } from "./types";
 import { clamp, lerp, mulberry32, wrapAngle } from "./utils";
 import { SHOWCASE, World } from "./world";
@@ -117,6 +117,7 @@ export class Game {
   private runScore = 0;
   private level = 1;
   private feed: (FeedEntry & { at: number })[] = [];
+  private pops: PopItem[] = [];
   private damageFrom: { x: number; z: number; t: number }[] = [];
   private shotBlips: { x: number; z: number; t: number }[] = [];
   private resultsIn = -1;
@@ -153,19 +154,19 @@ export class Game {
   constructor(container: HTMLElement) {
     this.container = container;
     const touch = window.matchMedia?.("(pointer: coarse)").matches ?? false;
-    const settings = loadSettings({ sensitivity: 1, sound: true, autoFire: false, sprintLock: true, quality: touch ? "low" : "high" });
+    const settings = loadSettings({ sensitivity: 1, sound: true, autoFire: false, sprintLock: true, autoTac: true, quality: touch ? "low" : "high" });
     const profile = this.accounts.restore();
     this.store = createStore<HudState>({
       phase: profile ? "menu" : "auth", touch, settings, profile, persistent: this.accounts.persistent,
       online: "off", busy: false, roomCode: "", lobby: [], myId: 0, lobbyMode: "ffa", botCount: 10, ping: 0,
       friends: [], friendsBusy: false, friendInvite: null, joinCode: roomCodeFromUrl(),
-      mode: "campaign", level: 1, themeName: "", score: 0, kills: 0, alive: 0, health: 100, armor: 0, armorAbs: 0, stamina: 1, armorBreakAt: 0, inGas: false, helmet: false,
+      mode: "campaign", level: 1, themeName: "", score: 0, kills: 0, alive: 0, health: 100, armor: 0, armorAbs: 0, plateFlash: 0, uavActive: false, stimActive: false, stims: 0, uavCharges: 0, stamina: 1, armorBreakAt: 0, inGas: false, helmet: false,
       medkits: 0, frags: 0, smokes: 0, lethal: "frag", tactical: "smoke", weapon: "rifle", arsenal: [], reload: -1, heal: -1, scoped: false,
       aiming: false, stance: 0, lean: 0, air: GROUND, altitude: 0, canJump: false, vehicle: null, speed: 0,
       sliding: false, sprintLock: false, doorPrompt: null, loadout: this.loadout, stateName: "idle",
       plates: 0, plating: -1, downed: -1, reviving: false, invOpen: false, team: [],
       zoneLabel: "", zoneWarn: false, outside: false, location: "", mapOpen: false, needsClick: false, dying: false,
-      feed: [], toast: null, marker: null, pop: null, results: null, menuOpen: false,
+      feed: [], toast: null, marker: null, pop: [], results: null, menuOpen: false,
     });
 
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
@@ -186,6 +187,7 @@ export class Game {
 
     this.input.attach(this.renderer.domElement);
     this.input.setSprintLockEnabled(settings.sprintLock);
+    this.input.setAutoTacEnabled(settings.autoTac);
     this.input.onLockLost = () => this.pause();
     this.audio.setEnabled(settings.sound);
     this.resizer = new ResizeObserver(() => this.resize());
@@ -263,6 +265,7 @@ export class Game {
     }
     this.store.set({ settings });
     this.input.setSprintLockEnabled(settings.sprintLock);
+    this.input.setAutoTacEnabled(settings.autoTac);
     this.audio.setEnabled(settings.sound);
     if (partial.quality) this.applyQuality();
   }
@@ -550,7 +553,7 @@ export class Game {
   private leaveScreen(phase: Phase) {
     this.clearMatch();
     this.showcase();
-    this.store.set({ phase, results: null, marker: null, pop: null, feed: [], mapOpen: false, menuOpen: false, needsClick: false, dying: false, scoped: false });
+    this.store.set({ phase, results: null, marker: null, pop: [], feed: [], mapOpen: false, menuOpen: false, needsClick: false, dying: false, scoped: false });
     if (phase === "menu" || phase === "lobby") void this.refreshFriends();
   }
 
@@ -659,7 +662,7 @@ export class Game {
 
     this.input.active = true;
     if (!this.store.get().touch) this.input.requestLock();
-    this.store.set({ phase: "playing", results: null, marker: null, pop: null, feed: [], menuOpen: false, mode: setup.mode });
+    this.store.set({ phase: "playing", results: null, marker: null, pop: [], feed: [], menuOpen: false, mode: setup.mode });
     const title = setup.mode === "campaign" ? `LEVEL ${setup.level} · ${this.cfg.theme.name.toUpperCase()}` : setup.mode === "ffa" ? "SOLO SHOWDOWN" : "TEAM MATCH";
     const sub =
       setup.mode === "campaign" ? "Every fighter for themselves — pick your drop"
@@ -949,6 +952,10 @@ export class Game {
           p.y += 1.3;
           this.effects.burst(p, 0x66baff, 18, 4.5, 0.09); // blue shield sparks
         }
+        if (me && e.by === me.id && e.id !== me.id) {
+          this.pushPop("ARMOR BROKEN", "armor");
+          this.audio.armorBreak();
+        }
         if (me && e.id === me.id) {
           this.store.set({ armorBreakAt: this.mt });
           this.audio.armorBreak();
@@ -963,12 +970,15 @@ export class Game {
         break;
       case "grant":
         if (me && e.id === me.id) {
-          this.store.set({ pop: { id: this.uid++, text: this.local!.grant(e.loot) } });
+          this.pushPop(this.local!.grant(e.loot), "info");
           this.hudTimer = 0;
         }
         break;
       case "lootAdd":
-        for (const [id, type, x, z] of e.items) this.pickups.add(id, type, x, z);
+        for (const [id, type, x, z, hot] of e.items) {
+          const o = this.pickups.add(id, type, x, z, hot);
+          if (hot) this.effects.beam(o.position, LOOT_COLORS[type]);
+        }
         break;
       case "lootDel":
         this.pickups.remove(e.id);
@@ -1021,19 +1031,25 @@ export class Game {
     this.feed = [
       ...this.feed,
       { id: this.uid++, killer: killer ? label(killer) : e.weapon, victim: label(victim), weapon: e.weapon, headshot: e.head, distance: e.dist, at: this.mt },
-    ].slice(-5);
+    ].slice(-3);
 
     if (me && killer === me && victim !== me) {
       const s = this.stats;
       s.kills++;
       if (e.head) s.headshots++;
-      s.streak = this.mt - s.lastKill < 5 ? s.streak + 1 : 1;
+      s.streak = this.mt - s.lastKill < 4 ? s.streak + 1 : 1;
       s.lastKill = this.mt;
-      const long = e.dist > 45;
-      const points = 100 + (e.head ? 50 : 0) + (long ? 50 : 0) + (s.streak - 1) * 50;
+      const long = e.dist > 40;
+      const points = 100 + (e.head ? 50 : 0) + (long ? 150 : 0) + (s.streak > 1 ? (s.streak - 1) * 50 : 0);
       this.score += points;
-      const tag = s.streak > 1 ? STREAKS[Math.min(s.streak, STREAKS.length - 1)] : e.head ? "HEADSHOT" : long ? "LONG SHOT" : "ELIMINATION";
-      this.store.set({ pop: { id: this.uid++, text: `+${points}  ${tag}` } });
+      this.pushPop("+100  ELIMINATION", "elim");
+      if (e.head) this.pushPop("+50  HEADSHOT", "head");
+      if (long) this.pushPop("+150  LONGSHOT", "long");
+      if (s.streak > 1) this.pushPop(STREAKS[Math.min(s.streak, STREAKS.length - 1)], "multi");
+      if (s.streak === 3 && this.local) {
+        this.local.uavT = 20;
+        this.pushPop("UAV ONLINE", "info");
+      }
       this.mark("kill");
       this.audio.kill();
     }
@@ -1113,7 +1129,7 @@ export class Game {
     this.mapOpen = false;
     this.store.set({
       results, phase: "results", profile: this.accounts.current ? { ...this.accounts.current } : null,
-      toast: null, pop: null, marker: null, mapOpen: false, menuOpen: false, dying: false, needsClick: false,
+      toast: null, pop: [], marker: null, mapOpen: false, menuOpen: false, dying: false, needsClick: false,
     });
   }
 
@@ -1410,6 +1426,10 @@ export class Game {
       path: airborne ? this.setup!.path : null,
       pois: this.world.pois,
       shots: this.shotBlips.map((b) => ({ x: b.x, z: b.z, a: Math.max(0, 1.2 - (this.mt - b.t)) })),
+      uavPhase: local.uavActive ? (this.mt % 2.5) / 2.5 : -1,
+      foes: local.uavActive
+        ? this.actors.filter((a) => a !== me && a.alive && a.team !== me.team).map((a) => ({ x: a.pos.x, z: a.pos.z, dy: a.pos.y - me.pos.y }))
+        : [],
     };
     if (o.minimap) drawMinimap(o.minimap, data, false);
     if (this.mapOpen && o.bigmap) drawMinimap(o.bigmap, data, true);
@@ -1498,6 +1518,13 @@ export class Game {
     this.store.set({ toast: { id: this.uid++, title, sub, tone } });
   }
 
+  /** Stacked score popups (armor broken / elimination / headshot / longshot / streaks). */
+  private pushPop(text: string, kind: PopKind) {
+    this.pops.push({ id: this.uid++, text, kind, at: this.mt });
+    if (this.pops.length > 4) this.pops = this.pops.slice(-4);
+    this.store.set({ pop: [...this.pops] });
+  }
+
   private mark(kind: "hit" | "head" | "armor" | "kill") {
     this.store.set({ marker: { id: this.uid++, kind } });
   }
@@ -1508,6 +1535,7 @@ export class Game {
     if (!local || !this.setup) return;
     const me = local.me;
     this.feed = this.feed.filter((f) => this.mt - f.at < 6);
+    if (this.pops.some((pp) => this.mt - pp.at >= 2.4)) this.pops = this.pops.filter((pp) => this.mt - pp.at < 2.4);
     const s = this.store.get();
     this.store.set({
       mode: this.setup.mode,
@@ -1515,15 +1543,21 @@ export class Game {
       themeName: this.cfg.theme.name,
       score: this.score,
       kills: this.stats.kills,
+      pop: [...this.pops],
       alive: this.actors.reduce((n, a) => n + (a.alive ? 1 : 0), 0),
       health: Math.ceil(Math.max(0, me.hp)),
       armor: Math.round((Math.min(MAX_ARMOR, Math.max(0, me.armor)) / MAX_ARMOR) * 100),
       armorAbs: Math.ceil(me.armor),
+      plateFlash: local.plateFlash,
+      uavActive: local.uavActive,
+      stimActive: local.stimActive,
       stamina: local.stamina,
       inGas: me.air !== 1 && !this.zone.finished && !this.zone.contains(me.pos.x, me.pos.z),
       helmet: me.helmet,
       medkits: local.medkits,
       frags: local.frags,
+      stims: local.stims,
+      uavCharges: local.uavCharges,
       smokes: local.smokes,
       lethal: this.loadout.lethal,
       tactical: this.loadout.tactical,
