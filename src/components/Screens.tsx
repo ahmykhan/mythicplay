@@ -229,8 +229,8 @@ function Title({ compact }: { compact?: boolean }) {
         3D BATTLE ROYALE SHOOTER
       </div>
       <h1 className={cn("title font-display font-bold leading-[0.85] short:text-5xl", compact ? "text-6xl sm:text-7xl" : "text-7xl sm:text-9xl")}>
-        LAST {compact ? null : <br />}
-        <span className="text-pubg">ZONE</span>
+        MYTHIC {compact ? null : <br />}
+        <span className="text-pubg">PLAY</span>
       </h1>
     </header>
   );
