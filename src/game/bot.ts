@@ -49,11 +49,34 @@ export class Bot {
   private avoidTime = 0;
   private avoidDir = 1;
   private stuck = 0;
+  private route: { x: number; y: number; z: number }[] = [];
+  private routeKey = "";
+  private readonly routeTarget = new THREE.Vector3();
   private readonly eye = new THREE.Vector3();
   private readonly aim = new THREE.Vector3();
 
   addPlate() {
     this.plates = Math.min(6, this.plates + 1);
+  }
+
+  /**
+   * Steer point toward (tx, ty, tz): when the target sits on another floor,
+   * walk the bot through the stairwell graph instead of into the wall below it.
+   */
+  private aimPoint(world: World, tx: number, ty: number, tz: number) {
+    const a = this.actor;
+    const key = `${Math.round(tx / 10)},${Math.round(tz / 10)},${Math.round(ty / 2)}`;
+    if (key !== this.routeKey) {
+      this.routeKey = key;
+      this.routeTarget.set(tx, ty, tz);
+      this.route = world.routeViaStairs(a.pos, this.routeTarget) ?? [];
+    }
+    while (this.route.length) {
+      const n = this.route[0];
+      if (Math.hypot(n.x - a.pos.x, n.z - a.pos.z) < 1.35 && Math.abs(n.y - a.pos.y) < 1.1) this.route.shift();
+      else break;
+    }
+    return this.route[0] ?? this.routeTarget.set(tx, ty, tz);
   }
 
   constructor(actor: Actor, cfg: LevelConfig, drop: THREE.Vector3, jumpAt: number) {
@@ -235,9 +258,10 @@ export class Bot {
     } else if (!platingNow && this.state === "search") {
       this.burst = 0;
       this.searchTime += dt;
-      const dx = this.lastSeen.x - a.pos.x;
-      const dz = this.lastSeen.z - a.pos.z;
-      const dist = Math.hypot(dx, dz);
+      const aim = this.aimPoint(world, this.lastSeen.x, this.lastSeen.y, this.lastSeen.z);
+      const dx = aim.x - a.pos.x;
+      const dz = aim.z - a.pos.z;
+      const dist = Math.hypot(this.lastSeen.x - a.pos.x, this.lastSeen.z - a.pos.z);
       face = Math.atan2(dx, dz);
       if (dist > 3) {
         mx = dx / dist;
@@ -258,9 +282,10 @@ export class Bot {
         this.waitTime = rand(0.5, 2.5);
       }
     } else if (!platingNow) {
-      const dx = this.waypoint!.x - a.pos.x;
-      const dz = this.waypoint!.z - a.pos.z;
-      const dist = Math.hypot(dx, dz);
+      const aim = this.aimPoint(world, this.waypoint!.x, this.waypoint!.y, this.waypoint!.z);
+      const dx = aim.x - a.pos.x;
+      const dz = aim.z - a.pos.z;
+      const dist = Math.hypot(this.waypoint!.x - a.pos.x, this.waypoint!.z - a.pos.z);
       if (dist < 1.3) this.waypoint = null;
       else {
         mx = dx / dist;
@@ -274,8 +299,12 @@ export class Bot {
     const zz = zone.z - a.pos.z;
     const zd = Math.hypot(zx, zz);
     if (!platingNow && zd > Math.max(1, zone.r - 2.5)) {
-      mx = zx / zd;
-      mz = zz / zd;
+      const zaim = this.aimPoint(world, zone.x, world.getHeight(zone.x, zone.z), zone.z);
+      const zax = zaim.x - a.pos.x;
+      const zaz = zaim.z - a.pos.z;
+      const zad = Math.hypot(zax, zaz) || 1;
+      mx = zax / zad;
+      mz = zaz / zad;
       speed = this.cfg.speed * SPEED[this.kind];
       stance = 0;
       if (this.state !== "combat") face = null;
@@ -310,7 +339,11 @@ export class Bot {
       } else this.stuck = Math.max(0, this.stuck - dt * 0.5);
       if (face === null) face = Math.atan2(mx, mz);
     }
-    a.pos.y = world.getHeight(a.pos.x, a.pos.z);
+    // follow floors/stairs/ramps, not just terrain, so bots can fight across
+    // levels; stepping off an edge starts a fall instead of teleporting down
+    const sup = world.supportHeight(a.pos.x, a.pos.z, a.pos.y);
+    if (sup >= a.pos.y - 1.2) a.pos.y = sup;
+    else a.pos.y = Math.max(sup, a.pos.y - 16 * dt);
     a.speed = dt > 0 ? moved / dt : 0;
     a.poseTac = a.speed > 5.2 && !a.aiming && a.air === GROUND;
     if (a.speed > 5 && this.slidePoseT <= 0 && Math.random() < dt * 0.12) this.slidePoseT = 0.4; // occasional combat slide

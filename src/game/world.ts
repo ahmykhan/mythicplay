@@ -1900,6 +1900,58 @@ export class World {
     return { floor, ceiling };
   }
 
+  /**
+   * Floor-aware routing over the registered stair flights. Nodes are flight
+   * endpoints (bottom/top pairs in build order); edges connect each flight and
+   * any two endpoints sharing a floor within 7m (landings). Returns the node
+   * list to walk through, or null when no level change is needed / no path.
+   */
+  routeViaStairs(from: { x: number; y: number; z: number }, to: { x: number; y: number; z: number }) {
+    if (Math.abs(from.y - to.y) <= 0.7) return null;
+    const nodes = this.stairNodes;
+    const N = nodes.length;
+    if (N < 2) return null;
+    const S = N;
+    const E = N + 1;
+    const dist = new Float64Array(N + 2).fill(Infinity);
+    const prev = new Int32Array(N + 2).fill(-1);
+    const done = new Uint8Array(N + 2);
+    const xz = (ax: number, az: number, bx: number, bz: number) => Math.hypot(ax - bx, az - bz);
+    const relax = (u: number, v: number, w: number) => {
+      if (!done[v] && dist[u] + w < dist[v]) {
+        dist[v] = dist[u] + w;
+        prev[v] = u;
+      }
+    };
+    dist[S] = 0;
+    for (;;) {
+      let u = -1;
+      let best = Infinity;
+      for (let i = 0; i < N + 2; i++) if (!done[i] && dist[i] < best) { best = dist[i]; u = i; }
+      if (u < 0 || u === E) break;
+      done[u] = 1;
+      const up = u === S ? from : nodes[u];
+      for (let v = 0; v < N; v++) {
+        if (v === u) continue;
+        const np = nodes[v];
+        if (u === S) {
+          if (Math.abs(np.y - from.y) <= 0.7) relax(u, v, xz(from.x, from.z, np.x, np.z));
+        } else if (v === (u ^ 1)) {
+          relax(u, v, Math.hypot(up.x - np.x, up.y - np.y, up.z - np.z));
+        } else if (Math.abs(np.y - up.y) <= 0.7) {
+          const d = xz(up.x, up.z, np.x, np.z);
+          if (d <= 7) relax(u, v, d);
+        }
+      }
+      if (u !== S && Math.abs(to.y - up.y) <= 0.7) relax(u, E, xz(up.x, up.z, to.x, to.z));
+    }
+    if (!Number.isFinite(dist[E])) return null;
+    const path: { x: number; y: number; z: number }[] = [];
+    for (let cur = prev[E]; cur >= 0 && cur !== S; cur = prev[cur]) path.push(nodes[cur]);
+    path.reverse();
+    return path.length ? path : null;
+  }
+
   /** Is there room to stand at (x, z) with the feet at height y? */
   hasHeadroom(x: number, z: number, y: number) {
     for (const c of this.queryColliders(x - 0.35, z - 0.35, x + 0.35, z + 0.35)) {
