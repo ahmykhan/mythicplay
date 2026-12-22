@@ -20,7 +20,7 @@ const RANGE: Record<EnemyKind, [number, number]> = { grunt: [12, 26], rusher: [3
 const SPEED: Record<EnemyKind, number> = { grunt: 1, rusher: 1.4, sniper: 0.85, heavy: 0.72 };
 export const BOT_HEALTH: Record<EnemyKind, number> = { grunt: 1, rusher: 0.85, sniper: 0.85, heavy: 2.1 };
 
-/** AI brain: free-for-all, so it fights humans and other bots alike. */
+/** AI brain: faction-neutral — fights the nearest visible/audible combatant on another teamId. */
 export class Bot {
   readonly actor: Actor;
   readonly kind: EnemyKind;
@@ -35,6 +35,7 @@ export class Bot {
   private losTimer = rand(0, 0.3);
   private readonly lastSeen = new THREE.Vector3();
   private searchTime = 0;
+  private rescueMate = false;
   private waypoint: THREE.Vector3 | null = null;
   private waitTime = rand(0, 2);
   private cooldown = rand(0.3, 1);
@@ -90,7 +91,7 @@ export class Bot {
 
   /** Investigate a noise. */
   hear(source: THREE.Vector3, spread = 4) {
-    if (!this.actor.alive || this.seeing || this.actor.air !== GROUND) return;
+    if (!this.actor.alive || this.actor.downed || this.seeing || this.actor.air !== GROUND) return;
     this.state = "search";
     this.searchTime = 0;
     this.lastSeen.set(source.x + rand(-spread, spread), source.y, source.z + rand(-spread, spread));
@@ -113,6 +114,33 @@ export class Bot {
         a.pos.x += rand(-2, 2);
         a.pos.z += rand(-2, 2);
       }
+      return;
+    }
+    if (a.downed) {
+      // Last Stand crawl: prone, unarmed, slow-drag toward the nearest living team-mate
+      a.stance = 2;
+      a.aiming = false;
+      a.reload = -1;
+      a.posePlating = false;
+      a.poseSlide = false;
+      let moved = 0;
+      const mate = ctx.actors
+        .filter((o) => o !== a && o.teamId === a.teamId && o.alive && !o.downed && o.air === GROUND)
+        .sort((p, q) => p.pos.distanceToSquared(a.pos) - q.pos.distanceToSquared(a.pos))[0];
+      if (mate) {
+        const dx = mate.pos.x - a.pos.x;
+        const dz = mate.pos.z - a.pos.z;
+        const d = Math.hypot(dx, dz);
+        if (d > 1.8) {
+          const px = a.pos.x; const pz = a.pos.z;
+          ctx.world.moveCircle(a.pos, (dx / d) * 1.2 * dt, (dz / d) * 1.2 * dt, 0.45, 0.7);
+          moved = Math.hypot(a.pos.x - px, a.pos.z - pz);
+          a.yaw = Math.atan2(dx, dz);
+          a.mx = 0; a.mz = 1;
+        }
+      }
+      a.speed = dt > 0 ? moved / dt : 0;
+      a.pos.y = Math.max(ctx.world.supportHeight(a.pos.x, a.pos.z, a.pos.y), WATER_Y - 1.15);
       return;
     }
     if (a.air === FALL || a.air === CHUTE) {
@@ -147,14 +175,21 @@ export class Bot {
 
   private valid(t: Actor | null, ctx: BotContext): t is Actor {
     // fresh arrivals get a few seconds to find their feet
-    return !!t && t.alive && t.air === GROUND && t.team !== this.actor.team && ctx.time - t.landedAt > (t.bot ? 1 : 4);
+    return !!t && t.alive && t.air === GROUND && t.teamId !== this.actor.teamId && ctx.time - t.landedAt > (t.bot ? 1 : 4);
   }
 
   private perceive(dt: number, ctx: BotContext) {
     this.losTimer -= dt;
     if (this.losTimer <= 0) {
-      this.losTimer = rand(0.18, 0.3);
       const a = this.actor;
+      // distance-tiered AI budget: near combatants refresh at 15Hz, mid at 5Hz, far at 1Hz
+      let nearestD = Infinity;
+      for (const t of ctx.actors) {
+        if (t === a || !this.valid(t, ctx)) continue;
+        const d = t.pos.distanceTo(a.pos);
+        if (d < nearestD) nearestD = d;
+      }
+      this.losTimer = nearestD < 60 ? 1 / 15 : nearestD < 120 ? 0.2 : 1;
       const near = ctx.actors
         .filter((t) => t !== a && this.valid(t, ctx))
         .map((t) => ({ t, d: t.pos.distanceToSquared(a.pos) * (t === this.target ? 0.5 : 1) }))
@@ -169,6 +204,19 @@ export class Bot {
         this.seeing = true;
         this.partial = seen.partial;
         break;
+      }
+    }
+    // no visible foe: a downed team-mate nearby becomes the search goal (rescue)
+    if (!this.seeing && this.state !== "combat") {
+      const a = this.actor;
+      const dm = ctx.actors
+        .filter((o) => o !== a && o.teamId === a.teamId && o.alive && o.downed)
+        .sort((p, q) => p.pos.distanceToSquared(a.pos) - q.pos.distanceToSquared(a.pos))[0];
+      if (dm && dm.pos.distanceTo(a.pos) < 40) {
+        this.state = "search";
+        this.searchTime = 0;
+        this.rescueMate = true;
+        this.lastSeen.copy(dm.pos);
       }
     }
     if (this.seeing && this.valid(this.target, ctx)) {
@@ -263,7 +311,8 @@ export class Bot {
       const dz = aim.z - a.pos.z;
       const dist = Math.hypot(this.lastSeen.x - a.pos.x, this.lastSeen.z - a.pos.z);
       face = Math.atan2(dx, dz);
-      if (dist > 3) {
+      // rescuers push right up to revive range (2.5m); ordinary searches stop at 3m
+      if (dist > (this.rescueMate ? 1.2 : 3)) {
         mx = dx / dist;
         mz = dz / dist;
         speed = this.cfg.speed * SPEED[this.kind] * 0.85;
@@ -272,12 +321,13 @@ export class Bot {
       if (this.searchTime > 12) {
         this.state = "patrol";
         this.waypoint = null;
+        this.rescueMate = false;
       }
     } else if (!platingNow && !this.waypoint) {
       this.waitTime -= dt;
       if (this.waitTime <= 0) {
-        // roam, drifting toward the middle of the playzone
-        const k = rand(0.1, 0.5);
+        // roam, drifting toward the middle of the playzone (harder bias as it closes)
+        const k = zone.r < 80 ? rand(0.35, 0.75) : rand(0.1, 0.5);
         this.waypoint = world.randomOpenPoint(a.pos.x + (zone.x - a.pos.x) * k, a.pos.z + (zone.z - a.pos.z) * k, 3, 18);
         this.waitTime = rand(0.5, 2.5);
       }

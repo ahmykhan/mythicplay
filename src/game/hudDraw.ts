@@ -41,7 +41,7 @@ export function drawCompass(canvas: HTMLCanvasElement, heading: number, mates: n
     g.fillText(cardinal ? DIRS[n / 45] : String(n), x, 19);
   }
   g.globalAlpha = 1;
-  g.fillStyle = "#4db2ff";
+  g.fillStyle = "#2ee6ff";
   for (const bearing of mates) {
     const d = ((bearing - heading + 540) % 360) - 180;
     g.beginPath();
@@ -81,6 +81,9 @@ export interface MapData {
   path: Flight | null;
   /** recent nearby gunfire, for red blips */
   shots: { x: number; z: number; a: number; dy?: number }[];
+  /** live counters for the full-map corner readout */
+  teamsAlive?: number;
+  aliveCount?: number;
   /** UAV sweep phase 0..1 (2.5s cycle), -1 when the UAV is offline */
   uavPhase: number;
   /** hostile positions revealed by the UAV, with height offset vs the player */
@@ -247,7 +250,7 @@ export function drawMinimap(canvas: HTMLCanvasElement, d: MapData, full: boolean
   }
 
   g.strokeStyle = "#fff";
-  g.fillStyle = "#4db2ff";
+  g.fillStyle = "#2ee6ff"; // friendly badge cyan — distinct from red hostiles
   for (const m of d.mates) {
     g.beginPath();
     g.arc(sx(m.x), sy(m.z), 4, 0, Math.PI * 2);
@@ -279,6 +282,16 @@ export function drawMinimap(canvas: HTMLCanvasElement, d: MapData, full: boolean
       g.fillStyle = "#fff";
       g.fillText(p.name, sx(p.x) + lx, sy(p.z) - p.r * s * 0.55 + ly);
     }
+    g.shadowBlur = 0;
+  }
+
+  if (full && d.teamsAlive !== undefined) {
+    g.font = "700 13px Rajdhani, sans-serif";
+    g.textAlign = "right";
+    g.fillStyle = "#fff";
+    g.shadowColor = "#000";
+    g.shadowBlur = 4;
+    g.fillText(`TEAMS ${d.teamsAlive} · ALIVE ${d.aliveCount ?? 0}`, w - 10, 18);
     g.shadowBlur = 0;
   }
 

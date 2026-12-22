@@ -46,17 +46,41 @@ export class Match {
     this.window = jumpWindow(setup.path);
     this.airdropAt = this.window[1] + 28 + rng() * 14;
 
-    const taken: THREE.Vector3[] = [];
+    // multi-team spawns: each teamId gets its own POI; different teams land >=50m apart
+    // (relaxing to 45m only if the POI is crowded), while team-mates drop together.
+    const teamIds: number[] = [];
+    for (const a of actors) if (a.bot && !teamIds.includes(a.teamId)) teamIds.push(a.teamId);
+    const poiOrder = [...world.pois];
+    for (let i = poiOrder.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      [poiOrder[i], poiOrder[j]] = [poiOrder[j], poiOrder[i]];
+    }
+    const teamPoi = new Map<number, (typeof world.pois)[number]>();
+    teamIds.forEach((t, i) => teamPoi.set(t, poiOrder[i % poiOrder.length]));
+    const taken: { team: number; pos: THREE.Vector3 }[] = [];
+    const farFromOthers = (c: THREE.Vector3, min: number, team: number) =>
+      taken.every((q) => q.team === team || q.pos.distanceTo(c) >= min);
     for (const a of actors) {
       if (!a.bot) continue;
       let spot: THREE.Vector3 | null = null;
-      for (let t = 0; t < 60 && !spot; t++) {
-        const poi = rng() < 0.65 ? world.pois[Math.floor(rng() * world.pois.length)] : null;
-        const c = poi ? world.randomOpenPoint(poi.x, poi.z, 0, poi.r + 6, rng) : world.randomOpenPoint(0, 0, 8, 78, rng);
-        if (c && !taken.some((q) => q.distanceTo(c) < 14 - t * 0.2)) spot = c;
+      const mateSpot = taken.find((q) => q.team === a.teamId)?.pos;
+      if (mateSpot) {
+        for (let t = 0; t < 40 && !spot; t++) {
+          const c = world.randomOpenPoint(mateSpot.x, mateSpot.z, 3, 11, rng);
+          if (c && farFromOthers(c, 45, a.teamId)) spot = c;
+        }
       }
-      spot ??= new THREE.Vector3(rand(-30, 30), 0, rand(-30, 30));
-      taken.push(spot);
+      const poi = teamPoi.get(a.teamId)!;
+      for (let t = 0; t < 60 && !spot; t++) {
+        const c = world.randomOpenPoint(poi.x, poi.z, 0, poi.r * 0.75, rng);
+        if (c && farFromOthers(c, 50, a.teamId)) spot = c;
+      }
+      for (let t = 0; t < 60 && !spot; t++) {
+        const c = world.randomOpenPoint(poi.x, poi.z, 0, poi.r + 10, rng);
+        if (c && farFromOthers(c, 45, a.teamId)) spot = c;
+      }
+      spot ??= world.randomOpenPoint(0, 0, 0, 120, rng) ?? new THREE.Vector3(rand(-30, 30), 0, rand(-30, 30));
+      taken.push({ team: a.teamId, pos: spot });
       const jumpAt = clamp(alongFlight(setup.path, spot.x, spot.z) - 0.4 + rng() * 0.8, this.window[0] + rng(), this.window[1]);
       this.bots.set(a.id, new Bot(a, cfg, spot, jumpAt));
     }
@@ -112,12 +136,18 @@ export class Match {
       this.bots.get(target.id)?.hurt(by);
     }
     if (target.hp > 0) return;
-    // team modes knock humans down once instead of killing them outright
-    if (!target.bot && this.d.setup.mode === "team" && !target.downedOnce) {
+    // Last Stand: knock down only if a living (non-downed) team-mate can revive you,
+    // or you carry a self-revive — otherwise the hit eliminates straight away.
+    const hasReviver = target.hasSelfRevive || this.d.actors.some(
+      (o) => o !== target && o.teamId === target.teamId && o.alive && !o.downed,
+    );
+    if (hasReviver && !target.downed) {
       target.downed = true;
       target.downedOnce = true;
+      target.lifeState = "downed";
       target.hp = 1;
-      target.bleed = 30;
+      target.bleed = 45;
+      target.bleedoutTimer = 45;
       target.revive = 0;
       target.veh = -1;
       this.d.emit({ k: "downed", id: target.id });
@@ -129,6 +159,9 @@ export class Match {
   private kill(target: Actor, by: Actor | null, head: boolean, weapon: string) {
     target.alive = false;
     target.downed = false;
+    target.lifeState = "eliminated";
+    target.bleed = 0;
+    target.bleedoutTimer = 0;
     target.hp = 0;
     target.speed = 0;
     target.veh = -1;
@@ -171,7 +204,7 @@ export class Match {
     } else if (r.k === "shot") {
       a.lastShot = this.time;
       this.d.emit({ k: "shot", id: from, w: r.w, m: r.m, ends: r.ends });
-      const range = WEAPON_ORDER[r.w] === "sniper" ? 65 : 45;
+      const range = WEAPON_ORDER[r.w] === "sniper" ? 90 : 75;
       for (const b of this.bots.values()) if (b.actor.pos.distanceTo(a.pos) < range) b.hear(a.pos, 6);
     } else if (r.k === "nade") {
       this.d.emit({ k: "nade", id: from, kind: r.kind, p: r.p, v: r.v });
@@ -223,8 +256,9 @@ export class Match {
         this.d.emit({ k: "glassBreak", i: gi, x: gh.pane.x, y: gh.pane.y, z: gh.pane.z });
       }
     }
+    // far fights skip tracer geometry entirely (>110m): cheaper frames, same fight
     const ends: [number, number, number][] = [];
-    for (let i = 0; i < (weapon === "shotgun" ? 4 : 1); i++) {
+    for (let i = 0; i < (weapon === "shotgun" && range <= 110 ? 4 : range <= 110 ? 1 : 0); i++) {
       const end = chest.clone();
       if (!hit || i > 0) {
         const miss = weapon === "shotgun" ? 0.8 : 1.3;
@@ -238,6 +272,11 @@ export class Match {
       ends.push([end.x, end.y, end.z]);
     }
     this.d.emit({ k: "shot", id: a.id, w: WEAPON_ORDER.indexOf(weapon), m: [m.x, m.y, m.z], ends });
+    // nearby bots may third-party the noise (if they're not already seeing a fight)
+    for (const b of this.bots.values()) {
+      if (b.actor === a) continue;
+      if (b.actor.pos.distanceTo(a.pos) < 75 && Math.random() < 0.6) b.hear(a.pos, 6);
+    }
     if (hit) this.damage(target, damage * dmgMult, a, false, WEAPONS[weapon].name);
   };
 
@@ -268,19 +307,28 @@ export class Match {
     for (const a of actors) {
       if (!a.alive || a.air === PLANE) continue;
       if (a.downed) {
-        // bleed out, or get revived by a team-mate standing close
+        a.lifeState = "downed";
+        // no living team-mate left to revive you (and no self-revive) -> eliminated now
+        if (!a.hasSelfRevive && !actors.some((o) => o !== a && o.teamId === a.teamId && o.alive && !o.downed)) {
+          this.kill(a, null, false, "Eliminated");
+          continue;
+        }
+        // bleed out over 45s, or get revived by a team-mate standing close (5.5s channel)
         a.bleed -= dt;
+        a.bleedoutTimer = Math.max(0, a.bleed);
         if (a.bleed <= 0) {
           this.kill(a, null, false, "Bleed out");
           continue;
         }
-        const mate = actors.find((o) => o !== a && o.team === a.team && o.alive && !o.downed && o.air === GROUND && o.pos.distanceTo(a.pos) < 2.5);
+        const mate = actors.find((o) => o !== a && o.teamId === a.teamId && o.alive && !o.downed && o.air === GROUND && o.pos.distanceTo(a.pos) < 2.5);
         if (mate) {
           a.revive += dt;
-          if (a.revive >= 5) {
+          if (a.revive >= 5.5) {
             a.downed = false;
+            a.lifeState = "alive";
             a.hp = 40;
             a.bleed = 0;
+            a.bleedoutTimer = 0;
             a.revive = 0;
             this.d.emit({ k: "revived", id: a.id });
           }

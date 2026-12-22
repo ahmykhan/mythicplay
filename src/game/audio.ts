@@ -334,6 +334,13 @@ export class AudioEngine {
     [392, 330, 262, 196].forEach((f, i) => this.tone({ freq: f, dur: 0.4, gain: 0.18, type: "triangle", delay: i * 0.25 }));
   }
 
+  /** squad-wipe / eliminated sting: three descending pulses */
+  stinger() {
+    this.tone({ freq: 220, dur: 0.16, gain: 0.2, type: "triangle" });
+    this.tone({ freq: 196, dur: 0.16, gain: 0.2, type: "triangle", delay: 0.15 });
+    this.tone({ freq: 147, dur: 0.45, gain: 0.22, type: "triangle", delay: 0.3 });
+  }
+
   plane() {
     for (const freq of [58, 61.5, 118]) {
       this.tone({ freq, to: freq * 0.82, dur: 6, gain: freq > 100 ? 0.035 : 0.09, type: "sawtooth" });

@@ -143,6 +143,11 @@ export class Input {
     return this.has("KeyC");
   }
 
+  /** F (use) physically held — for hold-to-self-revive while downed */
+  useHeld() {
+    return this.has("KeyF");
+  }
+
   /** Push-to-talk held? (V key, or the touch Talk pad) */
   pttHeld() {
     return this.has("KeyV") || this.touch.ptt;

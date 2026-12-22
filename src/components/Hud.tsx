@@ -297,6 +297,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
         <div className="flex flex-col items-end gap-1">
           <div className={cn("flex gap-2", touch && "flex-col items-end gap-1 sm:flex-row")}>
             <Counter value={hud.alive} label="ALIVE" />
+            <Counter value={hud.teamsAlive} label="TEAMS" />
             <Counter value={hud.kills} label="KILLS" />
           </div>
           {hud.team.length > 0 && (
@@ -327,6 +328,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
           )}
           {hud.uavActive && <div className="mt-1 rounded-sm bg-[#0d3b22]/80 px-2 py-0.5 text-xs font-bold tracking-widest text-[#7dffb0]">UAV ONLINE</div>}
           {hud.stimActive && <div className="rounded-sm bg-[#07303b]/80 px-2 py-0.5 text-xs font-bold tracking-widest text-[#4df3ff]">STIM SURGE</div>}
+          {hud.spectating && <div className="mt-1 rounded-sm bg-black/55 px-2 py-0.5 text-xs font-bold tracking-widest text-[#2ee6ff]">SPECTATING {hud.spectating}</div>}
         </div>
         {touch && minimap}
       </div>
@@ -526,7 +528,10 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
         <div className="absolute inset-0 flex flex-col items-center justify-center bg-red-900/25">
           <div className="font-display text-6xl text-[#ff6a55]">DOWNED</div>
           <div className="text-lg font-bold">{hud.downed}s until you bleed out</div>
-          <div className="text-sm font-semibold text-white/80">{hud.reviving ? "A team-mate is reviving you…" : "Crawl to a team-mate"}</div>
+          <div className="text-sm font-semibold text-white/80">{hud.selfRevive >= 0 ? `Hold F — self-revive ${Math.round(hud.selfRevive * 100)}%` : hud.reviving ? "A team-mate is reviving you…" : "Crawl to a team-mate"}</div>
+          {hud.selfRevive >= 0 && (
+            <div className="mt-1 h-1.5 w-48 overflow-hidden rounded bg-white/20"><div className="h-full bg-[#8fe06a]" style={{ width: `${hud.selfRevive * 100}%` }} /></div>
+          )}
         </div>
       )}
 

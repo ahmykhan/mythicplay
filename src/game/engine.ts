@@ -162,19 +162,19 @@ export class Game {
   constructor(container: HTMLElement) {
     this.container = container;
     const touch = window.matchMedia?.("(pointer: coarse)").matches ?? false;
-    const settings = loadSettings({ sensitivity: 1, sound: true, autoFire: false, sprintLock: true, autoTac: true, openMic: false, voiceChannel: "all", quality: touch ? "low" : "high" });
+    const settings = loadSettings({ sensitivity: 1, sound: true, autoFire: false, sprintLock: true, autoTac: true, openMic: false, voiceChannel: "all", quality: touch ? "low" : "high", brMode: "solos" });
     const profile = this.accounts.restore();
     this.store = createStore<HudState>({
       phase: profile ? "menu" : "auth", touch, settings, profile, persistent: this.accounts.persistent,
       online: "off", busy: false, roomCode: "", lobby: [], myId: 0, lobbyMode: "ffa", botCount: 10, ping: 0,
       voiceOn: false, voiceError: null, voiceChannel: "all", voiceTalking: false, voicePeers: [],
       friends: [], friendsBusy: false, friendInvite: null, joinCode: roomCodeFromUrl(),
-      mode: "campaign", level: 1, themeName: "", score: 0, kills: 0, alive: 0, health: 100, armor: 0, armorAbs: 0, plateFlash: 0, uavActive: false, stimActive: false, stims: 0, uavCharges: 0, stamina: 1, armorBreakAt: 0, inGas: false, helmet: false,
+      mode: "campaign", level: 1, themeName: "", score: 0, kills: 0, alive: 0, teamsAlive: 0, health: 100, armor: 0, armorAbs: 0, plateFlash: 0, uavActive: false, stimActive: false, stims: 0, uavCharges: 0, stamina: 1, armorBreakAt: 0, inGas: false, helmet: false,
       medkits: 0, frags: 0, smokes: 0, lethal: "frag", tactical: "smoke", weapon: "rifle", arsenal: [], reload: -1, heal: -1, scoped: false, optic: "reddot", scopeK: 0, aimK: 0,
       aiming: false, stance: 0, lean: 0, air: GROUND, altitude: 0, canJump: false, vehicle: null, speed: 0,
       sliding: false, sprintLock: false, doorPrompt: null, loadout: this.loadout, stateName: "idle",
-      plates: 0, plating: -1, downed: -1, reviving: false, invOpen: false, team: [],
-      zoneLabel: "", zoneWarn: false, outside: false, location: "", mapOpen: false, needsClick: false, dying: false,
+      plates: 0, plating: -1, downed: -1, selfRevive: -1, reviving: false, invOpen: false, team: [],
+      zoneLabel: "", zoneWarn: false, outside: false, location: "", mapOpen: false, needsClick: false, dying: false, spectating: null,
       feed: [], toast: null, marker: null, pop: [], results: null, menuOpen: false,
     });
 
@@ -610,11 +610,19 @@ export class Game {
     const roster: EnemyKind[] =
       mode === "campaign" ? cfg.roster : Array.from({ length: bots }, (_, i) => onlinePattern[i % onlinePattern.length]);
     const names = [...NAMES].sort(() => rng() - 0.5);
-    const actors: ActorSeed[] = players.map((p, i) => ({ id: i, name: p.name, team: mode === "team" ? 0 : i, kind: "player", bot: false, peer: p.id }));
+    // local BR format (campaign only; online modes keep their existing teams):
+    // solos = every bot its own teamId 1..N; duos = bot pairs share 1..N + an AI buddy on team 0
+    const brMode = mode === "campaign" ? (this.store.get().settings.brMode ?? "solos") : null;
+    const actors: ActorSeed[] = players.map((p, i) => ({ id: i, name: p.name, team: mode === "team" || mode === "campaign" ? 0 : i, kind: "player", bot: false, peer: p.id }));
     roster.forEach((kind, i) => {
       const id = players.length + i;
-      actors.push({ id, name: names[i % names.length], team: 100 + id, kind, bot: true, peer: -1 });
+      const team = mode === "campaign" ? (brMode === "duos" ? 1 + Math.floor(i / 2) : i + 1) : 100 + id;
+      actors.push({ id, name: names[i % names.length], team, kind, bot: true, peer: -1 });
     });
+    if (mode === "campaign" && brMode === "duos") {
+      const id = players.length + roster.length;
+      actors.push({ id, name: "Buddy", team: 0, kind: "grunt", bot: true, peer: -1 });
+    }
     return { mode, level, seed, actors, path: makeFlight(rng) };
   }
 
@@ -668,6 +676,7 @@ export class Game {
       })(),
     );
 
+    if (setup.mode === "campaign") me.hasSelfRevive = true; // local BR: everyone gets one kit
     if (!this.client) {
       this.match = new Match({
         world: this.world, zone: this.zone, pickups: this.pickups, vehicles: this.vehicles, actors: this.actors,
@@ -684,7 +693,7 @@ export class Game {
     this.store.set({ phase: "playing", results: null, marker: null, pop: [], feed: [], menuOpen: false, mode: setup.mode });
     const title = setup.mode === "campaign" ? `LEVEL ${setup.level} · ${this.cfg.theme.name.toUpperCase()}` : setup.mode === "ffa" ? "SOLO SHOWDOWN" : "TEAM MATCH";
     const sub =
-      setup.mode === "campaign" ? "Every fighter for themselves — pick your drop"
+      setup.mode === "campaign" ? (this.store.get().settings.brMode === "duos" ? "Duos — you and Buddy vs bot pairs. Pick your drop" : "Solos — every bot for themselves. Pick your drop")
       : setup.mode === "ffa" ? "No teams, HARD bots — last one standing wins"
       : "Stick together against the HARD bots";
     this.announce(title, sub, "info");
@@ -946,7 +955,7 @@ export class Game {
       a.helmet = d[17] === 1;
       a.kills = d[19];
       if (d[18] !== 1) a.alive = false;
-      if (a === me) { a.gasMask = d[22] ?? a.gasMask; return; }
+      if (a === me) { a.gasMask = d[22] ?? a.gasMask; a.lifeState = d[18] !== 1 ? "eliminated" : d[21] === 1 ? "downed" : "alive"; return; }
       const moved = a.air;
       a.unpackMotion(d);
       a.lastShot = this.mt - d[20];
@@ -1121,6 +1130,7 @@ export class Game {
     const killer = this.actors[e.killer];
     if (!victim) return;
     victim.alive = false;
+    victim.lifeState = "eliminated";
     const label = (a: Actor) => (a === me ? "You" : a.name);
     this.feed = [
       ...this.feed,
@@ -1148,13 +1158,33 @@ export class Game {
       this.audio.kill();
     }
 
+    // squad banners: last reviver gone, or you just died
+    const livingMates = me ? this.actors.filter((a) => a !== me && a.teamId === me.teamId && a.alive) : [];
+    if (me && victim !== me && victim.teamId === me.teamId && !livingMates.some((a) => !a.downed)) {
+      this.audio.stinger();
+      this.announce("SQUAD WIPED", me.alive ? `${victim.name} is gone — no-one left to pick you up` : "No team-mates remaining", "warn");
+      if (!me.alive) {
+        if (this.local) this.local.spectateId = killer?.id ?? -1;
+        if (this.resultsIn < 0) this.resultsIn = 2.6;
+      }
+    }
     if (me && victim === me) {
       this.placement = e.left + 1;
-      this.resultsIn = 2.6;
       this.input.aimToggle = false;
       this.mapOpen = false;
       this.audio.defeat();
-      this.announce("YOU WERE ELIMINATED", killer ? `by ${killer.name} · ${e.weapon}` : e.weapon, "warn");
+      this.audio.stinger();
+      const mate = livingMates.find((a) => !a.downed) ?? livingMates[0];
+      if (mate && this.local) {
+        // spectate the last living team-mate until the squad is wiped / match ends
+        this.local.spectateId = mate.id;
+        this.resultsIn = -1;
+        this.announce("ELIMINATED", `Spectating ${mate.name}`, "warn");
+      } else {
+        if (this.local) this.local.spectateId = killer?.id ?? -1;
+        this.resultsIn = 2.6;
+        this.announce("ELIMINATED", killer ? `by ${killer.name} · ${e.weapon}` : e.weapon, "warn");
+      }
     }
     this.hudTimer = 0;
   }
@@ -1551,6 +1581,8 @@ export class Game {
       footprints: this.world.buildingFootprints(),
       crates: this.pickups.crates.filter((c) => !c.open).map((c) => ({ x: c.x, z: c.z, gold: c.gold, open: c.open })),
       shots: this.shotBlips.map((b) => ({ x: b.x, z: b.z, dy: b.y - me.pos.y, a: Math.max(0, 1.4 - (this.mt - b.t)) })),
+      teamsAlive: new Set(this.actors.filter((a) => a.alive).map((a) => a.teamId)).size,
+      aliveCount: this.actors.filter((a) => a.alive).length,
       uavPhase: local.uavActive ? (this.mt % 2.5) / 2.5 : -1,
       foes: local.uavActive
         ? this.actors.filter((a) => a !== me && a.alive && a.team !== me.team).map((a) => ({ x: a.pos.x, z: a.pos.z, dy: a.pos.y - me.pos.y }))
@@ -1695,6 +1727,8 @@ export class Game {
       kills: this.stats.kills,
       pop: [...this.pops],
       alive: this.actors.reduce((n, a) => n + (a.alive ? 1 : 0), 0),
+      teamsAlive: new Set(this.actors.filter((a) => a.alive).map((a) => a.teamId)).size,
+      spectating: !me.alive && local.spectateId >= 0 ? (this.actors[local.spectateId]?.name ?? null) : null,
       health: Math.ceil(Math.max(0, me.hp)),
       armor: Math.round((Math.min(MAX_ARMOR, Math.max(0, me.armor)) / MAX_ARMOR) * 100),
       armorAbs: Math.ceil(me.armor),
@@ -1733,6 +1767,7 @@ export class Game {
       plates: local.plates,
       plating: local.plateProgress,
       downed: me.downed ? Math.ceil(me.bleed) : -1,
+      selfRevive: local.selfReviveProgress,
       reviving: me.downed && me.revive > 0,
       invOpen: this.invOpen,
       doorPrompt: (() => {

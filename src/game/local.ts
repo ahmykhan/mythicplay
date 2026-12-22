@@ -106,6 +106,8 @@ export class LocalPlayer {
   private dustT = 0;
   uavT = 0;
   pingState: PingState | null = null;
+  /** actor id to orbit after death (killer or last living team-mate); -1 = own corpse */
+  spectateId = -1;
   stimT = 0;
   stims = 1;
   uavCharges = 1;
@@ -140,6 +142,7 @@ export class LocalPlayer {
   private inspectT = 0;
   private lastPingTap = -1e9;
   private doorBurstCd = 0;
+  private selfReviveT = 0;
   private recoil = 0;
   private recoilSide = 1;
   private bloom = 0;
@@ -372,6 +375,7 @@ export class LocalPlayer {
     const { input } = this.d;
     const me = this.me;
     this.t += dt;
+    if (!me.downed) this.selfReviveT = 0;
     this.updatePing();
     this.updateLook(dt, f);
     this.nearVehicle = -1;
@@ -554,10 +558,31 @@ export class LocalPlayer {
   }
 
   /** Downed players crawl toward their team-mates. */
+  /** 0..1 hold-F self-revive progress while downed with a kit, else -1 */
+  get selfReviveProgress() {
+    return this.me.downed && this.me.hasSelfRevive ? clamp(this.selfReviveT / 5.5, 0, 1) : -1;
+  }
+
   private updateDowned(dt: number, f: LocalFrame) {
     const me = this.me;
     const { input, world } = this.d;
     input.sprintLocked = false;
+    // Last Stand: hold F for 5.5s with a self-revive kit to get back up at 40 HP
+    if (me.hasSelfRevive && !f.blocked && input.useHeld()) {
+      this.selfReviveT += dt;
+      if (this.selfReviveT >= 5.5) {
+        this.selfReviveT = 0;
+        me.downed = false;
+        me.hasSelfRevive = false; // the kit is consumed
+        me.lifeState = "alive";
+        me.hp = 40;
+        me.bleed = 0;
+        me.bleedoutTimer = 0;
+        me.revive = 0;
+        this.d.say("BACK UP", "Self-revive complete", "info");
+        this.d.audio.heal();
+      }
+    } else this.selfReviveT = Math.max(0, this.selfReviveT - dt * 2);
     me.stance = 2;
     const move = f.blocked ? { x: 0, y: 0 } : input.move();
     const moving = Math.hypot(move.x, move.y);
@@ -1575,10 +1600,13 @@ export class LocalPlayer {
     } else {
       const offset = this.v2.copy(this.forward);
       if (!me.alive) {
+        // spectate the killer / last living team-mate if one was assigned
+        const spec = this.spectateId >= 0 ? this.d.actors[this.spectateId] : null;
+        const sp = spec?.alive ? spec.pos : me.pos;
         this.orbit += dt * 0.35;
         const a = this.yaw + this.orbit;
         offset.set(-Math.sin(a) * 4.6, 1.3, -Math.cos(a) * 4.6);
-        pivot.y = me.pos.y + 1.2;
+        pivot.set(sp.x, sp.y + 1.2, sp.z);
       } else if (me.air === PLANE) {
         offset.multiplyScalar(-24);
         offset.y += 4;
@@ -1611,7 +1639,11 @@ export class LocalPlayer {
       cam.y += rand(-1, 1) * this.shake * 0.12;
       this.shake = damp(this.shake, 0, 10, dt);
     }
-    if (!me.alive) camera.lookAt(pivot.x, me.pos.y + 0.5, pivot.z);
+    if (!me.alive) {
+      const spec = this.spectateId >= 0 ? this.d.actors[this.spectateId] : null;
+      const sp = spec?.alive ? spec.pos : me.pos;
+      camera.lookAt(sp.x, sp.y + 0.9, sp.z);
+    }
     else {
       camera.lookAt(this.v2.copy(cam).add(this.forward));
       camera.rotateX(this.plateAnim.cameraPitchKick - this.diveK * 0.4); // chest-shove nod + dolphin-dive arc
