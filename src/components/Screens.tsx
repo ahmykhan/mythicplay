@@ -117,6 +117,8 @@ const KEYBOARD: [string, string][] = [
   ["Shift  /  C  /  Z", "Sprint (tap Shift to lock) / crouch / prone"],
   ["R  /  H", "Reload / medkit"],
   ["G  /  T", "Throw lethal / tactical grenade"],
+  ["X", "Use stim (speed & HP surge)"],
+  ["U", "Call in UAV"],
   ["B  /  middle mouse", "Melee"],
   ["Tab", "Inventory / squad status"],
   ["F", "Enter or leave a buggy"],

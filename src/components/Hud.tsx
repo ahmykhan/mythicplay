@@ -354,7 +354,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
           {hud.stims > 0 && (
             <div className="flex items-center gap-1 rounded-sm bg-black/55 px-1.5 py-1 text-sm font-bold text-[#4df3ff]">
               STIM ×{hud.stims}
-              {!touch && <kbd className="ml-0.5 rounded bg-white/15 px-1 text-[10px]">Q</kbd>}
+              {!touch && <kbd className="ml-0.5 rounded bg-white/15 px-1 text-[10px]">X</kbd>}
             </div>
           )}
           {hud.uavCharges > 0 && !hud.uavActive && (
@@ -409,7 +409,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
       {!touch && (
         <div className="text-shadow absolute bottom-4 left-4 hidden text-xs font-semibold leading-5 text-white/65 lg:block">
           <div><kbd className="key">WASD</kbd> move <kbd className="key">Shift</kbd> sprint (tap lock, double-tap tac-sprint) <kbd className="key">C</kbd> crouch · slide at speed <kbd className="key">Z</kbd> prone</div>
-          <div><kbd className="key">LMB</kbd> fire <kbd className="key">RMB</kbd> scope <kbd className="key">Q</kbd> stim <kbd className="key">E</kbd> grenade <kbd className="key">X</kbd><kbd className="key">V</kbd> peek <kbd className="key">R</kbd> reload <kbd className="key">4</kbd> armor plate</div>
+          <div><kbd className="key">LMB</kbd> fire <kbd className="key">RMB</kbd> scope <kbd className="key">X</kbd> stim <kbd className="key">G</kbd> grenade <kbd className="key">Q</kbd><kbd className="key">E</kbd> peek <kbd className="key">R</kbd> reload <kbd className="key">4</kbd> armor plate</div>
           <div><kbd className="key">G</kbd> throw <kbd className="key">F</kbd> drive <kbd className="key">M</kbd> map <kbd className="key">P</kbd> pause</div>
         </div>
       )}
