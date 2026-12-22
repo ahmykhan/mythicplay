@@ -44,6 +44,24 @@ interface Tone {
   pan?: number;
 }
 
+/** Per-weapon layered-gunshot profiles; see AudioEngine.shot. */
+export interface GunProfile {
+  subFrom: number; subTo: number; subDur: number; subGain: number; subTriangle?: boolean;
+  crackFreq: number; crackDur: number; crackGain: number;
+  bodyFreq: number; bodyQ: number; bodyDur: number; bodyGain: number;
+  boltFreq: number; boltDur: number;
+  echo: number; drive: number;
+}
+
+export const GUN_PROFILES: Record<"ar" | "smg" | "sniper" | "shotgun" | "pistol" | "suppressed", GunProfile> = {
+  ar:         { subFrom: 165, subTo: 38, subDur: 0.085, subGain: 0.72, crackFreq: 3200, crackDur: 0.022, crackGain: 0.85, bodyFreq: 850,  bodyQ: 0.9, bodyDur: 0.115, bodyGain: 0.68, boltFreq: 3600, boltDur: 0.024, echo: 0.24, drive: 2.8 },
+  smg:        { subFrom: 190, subTo: 52, subDur: 0.055, subGain: 0.52, crackFreq: 3900, crackDur: 0.016, crackGain: 0.72, bodyFreq: 1350, bodyQ: 1.1, bodyDur: 0.072, bodyGain: 0.56, boltFreq: 4400, boltDur: 0.018, echo: 0.16, drive: 2.3 },
+  sniper:     { subFrom: 130, subTo: 26, subDur: 0.165, subGain: 0.95, subTriangle: true, crackFreq: 2600, crackDur: 0.036, crackGain: 1.0, bodyFreq: 540, bodyQ: 0.7, bodyDur: 0.220, bodyGain: 0.88, boltFreq: 2900, boltDur: 0.055, echo: 0.42, drive: 3.6 },
+  shotgun:    { subFrom: 145, subTo: 30, subDur: 0.140, subGain: 0.92, crackFreq: 2100, crackDur: 0.032, crackGain: 0.88, bodyFreq: 620,  bodyQ: 0.6, bodyDur: 0.175, bodyGain: 0.85, boltFreq: 2400, boltDur: 0.220, echo: 0.34, drive: 3.4 },
+  pistol:     { subFrom: 210, subTo: 60, subDur: 0.052, subGain: 0.48, crackFreq: 3500, crackDur: 0.016, crackGain: 0.74, bodyFreq: 1150, bodyQ: 1.2, bodyDur: 0.068, bodyGain: 0.52, boltFreq: 4100, boltDur: 0.020, echo: 0.18, drive: 2.1 },
+  suppressed: { subFrom: 150, subTo: 48, subDur: 0.048, subGain: 0.40, crackFreq: 4600, crackDur: 0.012, crackGain: 0.32, bodyFreq: 1850, bodyQ: 1.8, bodyDur: 0.045, bodyGain: 0.26, boltFreq: 4800, boltDur: 0.016, echo: 0.04, drive: 1.4 },
+};
+
 /** Every sound is synthesised with WebAudio — no audio files needed. */
 export class AudioEngine {
   private ctx: AudioContext | null = null;
@@ -69,6 +87,11 @@ export class AudioEngine {
       this.master = this.ctx.createGain();
       this.master.gain.value = this.enabled ? 0.6 : 0;
       const comp = this.ctx.createDynamicsCompressor();
+      comp.threshold.value = -10;
+      comp.knee.value = 12;
+      comp.ratio.value = 6;
+      comp.attack.value = 0.002;
+      comp.release.value = 0.09;
       this.master.connect(comp);
       comp.connect(this.ctx.destination);
       const len = this.ctx.sampleRate * 2;
@@ -141,25 +164,121 @@ export class AudioEngine {
     osc.stop(t + o.dur + 0.05);
   }
 
-  shot(kind: WeaponId, vol = 1, pan = 0) {
-    if (vol < 0.02) return;
-    if (kind === "smg") {
-      this.burst({ dur: 0.09, gain: 0.45 * vol, freq: 2400, sweep: 600, pan });
-      this.tone({ freq: 210, to: 80, dur: 0.07, gain: 0.28 * vol, type: "triangle", pan });
-    } else if (kind === "rifle") {
-      this.burst({ dur: 0.13, gain: 0.55 * vol, freq: 3200, sweep: 500, pan });
-      this.tone({ freq: 170, to: 52, dur: 0.1, gain: 0.42 * vol, type: "triangle", pan });
-      this.burst({ dur: 0.42, gain: 0.07 * vol, freq: 900, delay: 0.04, pan });
-    } else if (kind === "shotgun") {
-      this.burst({ dur: 0.28, gain: 0.75 * vol, freq: 2200, sweep: 220, pan });
-      this.tone({ freq: 120, to: 36, dur: 0.22, gain: 0.6 * vol, type: "triangle", pan });
-      this.burst({ dur: 0.6, gain: 0.1 * vol, freq: 600, delay: 0.06, pan });
-    } else {
-      this.burst({ dur: 0.1, gain: 0.8 * vol, freq: 1800, type: "highpass", pan });
-      this.burst({ dur: 0.35, gain: 0.6 * vol, freq: 2400, sweep: 260, pan });
-      this.tone({ freq: 140, to: 34, dur: 0.3, gain: 0.55 * vol, type: "triangle", pan });
-      this.burst({ dur: 1.1, gain: 0.12 * vol, freq: 700, sweep: 200, delay: 0.1, pan });
+  /**
+   * Layered gunshot synth (Warzone-style): sub thump + supersonic crack +
+   * bandpassed combustion body + mechanical bolt + room/valley echo taps,
+   * all through the shared master compressor. Per-shot pitch jitter keeps
+   * identical weapons from phasing. `dist` rolls off highs past ~18m so
+   * far fights thud instead of snapping; `indoor` swaps the long outdoor
+   * slapback for a short room slap.
+   */
+  shot(kind: WeaponId, vol = 1, pan = 0, dist = 0, indoor = false, suppressed = false) {
+    if (!this.ctx || !this.noise || !this.enabled || vol < 0.02) return;
+    const ctx = this.ctx;
+    const t = ctx.currentTime;
+    const prof = GUN_PROFILES[suppressed ? "suppressed" : kind === "rifle" ? "ar" : kind];
+    const jit = 0.94 + Math.random() * 0.12; // +-6% pitch/filter micro-randomization
+    const bus = ctx.createGain();
+    bus.gain.value = vol;
+    // distance air absorption: far shots lose their top end (>45m = heavy muffle)
+    let head: AudioNode = bus;
+    if (dist > 18) {
+      const lp = ctx.createBiquadFilter();
+      lp.type = "lowpass";
+      lp.frequency.value = Math.max(550, 14000 / (1 + dist * 0.09));
+      bus.connect(lp);
+      head = lp;
     }
+    this.route(head, pan);
+
+    const shaper = (drive: number) => {
+      const ws = ctx.createWaveShaper();
+      const n = 256;
+      const curve = new Float32Array(n);
+      for (let i = 0; i < n; i++) {
+        const x = (i / (n - 1)) * 2 - 1;
+        curve[i] = Math.tanh(drive * x) / Math.tanh(drive);
+      }
+      ws.curve = curve;
+      ws.oversample = "2x";
+      return ws;
+    };
+    // noise voice: buffer source -> filter -> shaper? -> gain envelope -> bus
+    const noiseHit = (o: {
+      delay: number; dur: number; gain: number; type: BiquadFilterType; freq: number; q?: number;
+      drive?: number; sustain?: number;
+    }) => {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noise;
+      const f = ctx.createBiquadFilter();
+      f.type = o.type;
+      f.frequency.value = o.freq;
+      f.Q.value = o.q ?? 0.8;
+      const g = ctx.createGain();
+      const a = t + o.delay;
+      const peak = Math.max(0.0002, o.gain);
+      g.gain.setValueAtTime(0.0001, a);
+      g.gain.exponentialRampToValueAtTime(peak, a + 0.003);
+      g.gain.exponentialRampToValueAtTime(Math.max(0.0001, peak * (o.sustain ?? 0)), a + o.dur * 0.35);
+      g.gain.exponentialRampToValueAtTime(0.0001, a + o.dur);
+      if (o.drive) {
+        const ws = shaper(o.drive);
+        src.connect(f); f.connect(ws); ws.connect(g);
+      } else {
+        src.connect(f); f.connect(g);
+      }
+      g.connect(bus);
+      src.start(a, Math.random());
+      src.stop(a + o.dur + 0.05);
+    };
+
+    // 1) sub-bass thump: chest punch that drops 165->38Hz (AR) / 130->26Hz (sniper)
+    const sub = ctx.createOscillator();
+    sub.type = prof.subTriangle ? "triangle" : "sine";
+    sub.frequency.setValueAtTime(prof.subFrom * jit, t);
+    sub.frequency.exponentialRampToValueAtTime(Math.max(20, prof.subTo * jit), t + prof.subDur);
+    const subG = ctx.createGain();
+    subG.gain.setValueAtTime(0.0001, t);
+    subG.gain.exponentialRampToValueAtTime(Math.max(0.0002, prof.subGain), t + 0.004);
+    subG.gain.exponentialRampToValueAtTime(0.0001, t + prof.subDur);
+    sub.connect(subG); subG.connect(bus);
+    sub.start(t); sub.stop(t + prof.subDur + 0.05);
+
+    // 2) supersonic crack: 14-36ms high-passed noise through soft-clip saturation
+    noiseHit({
+      delay: 0, dur: prof.crackDur, gain: prof.crackGain,
+      type: "highpass", freq: Math.min(5500, Math.max(2400, prof.crackFreq * 0.72 * jit)),
+      drive: prof.drive,
+    });
+    // 3) combustion body: bandpassed midrange roar with gentle saturation
+    noiseHit({
+      delay: 0.002, dur: prof.bodyDur, gain: prof.bodyGain,
+      type: "bandpass", freq: prof.bodyFreq * jit, q: prof.bodyQ,
+      drive: 1 + prof.drive * 0.35,
+    });
+
+    // 4) mechanical signature: bolt clack 22ms later (+ pump rack on the shotgun),
+    //    plus a faint casing tinkle on hard surfaces indoors/close
+    if (kind === "shotgun" && !suppressed) {
+      noiseHit({ delay: 0.24, dur: 0.035, gain: 0.4, type: "bandpass", freq: prof.boltFreq * jit, q: 2.4 });
+      noiseHit({ delay: 0.36, dur: 0.03, gain: 0.32, type: "bandpass", freq: prof.boltFreq * 0.85 * jit, q: 2.4 });
+    } else {
+      noiseHit({ delay: 0.022, dur: prof.boltDur, gain: 0.3, type: "bandpass", freq: prof.boltFreq * jit, q: 2.6 });
+    }
+    if (indoor || dist < 14) {
+      noiseHit({ delay: 0.28, dur: 0.03, gain: 0.05, type: "highpass", freq: 5200 * jit });
+    }
+
+    // 5) environment: outdoor slapback taps (~90/185/310ms) or tight indoor slap (~35ms)
+    const taps = indoor ? [0.032, 0.068] : [0.085, 0.175, 0.29];
+    const tapGains = [0.5, 0.34, 0.2];
+    const tapDur = 0.05 + prof.echo * 0.18;
+    taps.forEach((delay, i) => {
+      noiseHit({
+        delay, dur: tapDur, gain: prof.echo * tapGains[i],
+        type: "lowpass", freq: (700 + Math.random() * 400) * jit, q: 0.6,
+      });
+    });
   }
 
   hit() {
@@ -383,6 +502,40 @@ export class AudioEngine {
     this.burst({ dur: 0.16, gain: 0.5, freq: 900, sweep: 220, pan });
     this.tone({ freq: 140, to: 55, dur: 0.14, gain: 0.35, type: "triangle", pan });
     this.burst({ dur: 0.05, gain: 0.28, freq: 2800, type: "highpass", delay: 0.02, pan });
+  }
+
+  /** Quiet hinge sweep when a door is eased open/closed (not when bashed). */
+  doorCreak(vol = 0.8, pan = 0, steel = false) {
+    this.burst({ dur: 0.34, gain: 0.1 * vol, freq: steel ? 900 : 480, sweep: steel ? 1500 : 300, type: "bandpass", q: 7, pan });
+    this.tone({ freq: steel ? 210 : 130, to: steel ? 150 : 95, dur: 0.3, gain: 0.05 * vol, type: "sine", pan });
+  }
+
+  /** Bullet/explosion strike on a door: woody thock-crack or hollow steel clang. */
+  doorHit(steel: boolean, vol = 1, pan = 0) {
+    if (steel) {
+      this.tone({ freq: 430, to: 170, dur: 0.16, gain: 0.3 * vol, type: "square", pan });
+      this.burst({ dur: 0.14, gain: 0.16 * vol, freq: 2400, type: "bandpass", q: 3, pan });
+      this.burst({ dur: 0.05, gain: 0.3 * vol, freq: 3200, type: "highpass", pan });
+    } else {
+      this.tone({ freq: 150, to: 68, dur: 0.11, gain: 0.34 * vol, type: "triangle", pan });
+      this.burst({ dur: 0.09, gain: 0.4 * vol, freq: 750, sweep: 260, pan });
+      this.burst({ dur: 0.04, gain: 0.22 * vol, freq: 2600, type: "highpass", pan });
+    }
+  }
+
+  /** Latch kick: a closed door rattled ajar by a near-lock hit. */
+  doorKick(vol = 0.9, pan = 0) {
+    this.burst({ dur: 0.13, gain: 0.42 * vol, freq: 520, sweep: 180, pan });
+    this.tone({ freq: 95, to: 55, dur: 0.12, gain: 0.3 * vol, type: "triangle", pan });
+  }
+
+  /** Door blown off its hinges: frame crack, slab crash, debris ticks. */
+  doorCrunch(vol = 1, pan = 0) {
+    this.burst({ dur: 0.5, gain: 0.75 * vol, freq: 340, sweep: 90, pan });
+    this.tone({ freq: 78, to: 30, dur: 0.42, gain: 0.5 * vol, type: "triangle", pan });
+    this.burst({ dur: 0.08, gain: 0.4 * vol, freq: 2400, type: "highpass", pan });
+    this.burst({ dur: 0.06, gain: 0.22 * vol, freq: 3000, type: "highpass", delay: 0.16, pan });
+    this.burst({ dur: 0.06, gain: 0.14 * vol, freq: 3400, type: "highpass", delay: 0.3, pan });
   }
 
   heal() {

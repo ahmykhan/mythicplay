@@ -13,8 +13,12 @@ interface Tracer {
 interface Chunk {
   p: THREE.Vector3;
   v: THREE.Vector3;
+  ang: THREE.Vector3;
+  spin: THREE.Vector3;
   life: number;
   size: number;
+  /** debris that bounces off the floor instead of stopping dead */
+  bounce: boolean;
 }
 
 interface Puff {
@@ -111,7 +115,7 @@ export class Effects {
     this.dummy.scale.setScalar(0);
     this.dummy.updateMatrix();
     for (let i = 0; i < CHUNKS; i++) {
-      this.chunks.push({ p: new THREE.Vector3(), v: new THREE.Vector3(), life: 0, size: 0.05 });
+      this.chunks.push({ p: new THREE.Vector3(), v: new THREE.Vector3(), ang: new THREE.Vector3(), spin: new THREE.Vector3(), life: 0, size: 0.05, bounce: false });
       this.chunkMesh.setMatrixAt(i, this.dummy.matrix);
       this.chunkMesh.setColorAt(i, new THREE.Color(1, 1, 1));
     }
@@ -260,11 +264,57 @@ export class Effects {
       const ch = this.chunks[idx];
       ch.p.copy(pos);
       ch.v.set(rand(-1, 1), rand(-0.3, 1.3), rand(-1, 1)).multiplyScalar(speed * rand(0.4, 1));
+      ch.ang.set(rand(0, 6.28), rand(0, 6.28), rand(0, 6.28));
+      ch.spin.set(rand(-7, 7), rand(-7, 7), rand(-7, 7));
+      ch.bounce = false;
       ch.life = rand(0.35, 0.8);
       ch.size = size * rand(0.6, 1.4);
       this.chunkMesh.setColorAt(idx, c);
     }
     if (this.chunkMesh.instanceColor) this.chunkMesh.instanceColor.needsUpdate = true;
+  }
+
+  /** One chunk with an exact velocity (door debris flies along the shot/blast vector). */
+  launch(pos: THREE.Vector3, vel: THREE.Vector3, color: number, size: number, life: number) {
+    const idx = this.nextChunk++ % CHUNKS;
+    const ch = this.chunks[idx];
+    ch.p.copy(pos);
+    ch.v.copy(vel);
+    ch.ang.set(rand(0, 6.28), rand(0, 6.28), rand(0, 6.28));
+    ch.spin.set(rand(-9, 9), rand(-9, 9), rand(-9, 9));
+    ch.bounce = true;
+    ch.life = life;
+    ch.size = size;
+    this.chunkMesh.setColorAt(idx, new THREE.Color(color));
+    if (this.chunkMesh.instanceColor) this.chunkMesh.instanceColor.needsUpdate = true;
+  }
+
+  /** Splinters kicked off a bullet-struck door (small, directional, short-lived). */
+  splinters(pos: THREE.Vector3, dir: THREE.Vector3, steel: boolean) {
+    const shades = steel ? [0x6e767e, 0x474e55, 0x8a959e] : [0x8a6844, 0xa3805c, 0x74563a, 0xb08a5a];
+    const vel = new THREE.Vector3();
+    const n = steel ? 5 : 8;
+    for (let i = 0; i < n; i++) {
+      vel.copy(dir).multiplyScalar(rand(1.2, 3.2));
+      vel.x += rand(-1.1, 1.1);
+      vel.y += rand(0.4, 2.2);
+      vel.z += rand(-1.1, 1.1);
+      this.launch(pos, vel, shades[(i + (Math.random() * shades.length) | 0) % shades.length], steel ? 0.045 : 0.06, rand(0.5, 0.9));
+    }
+  }
+
+  /** A door blown off its hinges: 10-14 tumbling chunks along the blast vector. */
+  doorDebris(pos: THREE.Vector3, dir: THREE.Vector3, steel: boolean) {
+    const shades = steel ? [0x5a6268, 0x474e55, 0x6e767e, 0x394048] : [0x8a6844, 0x74563a, 0xa3805c, 0x5f4630, 0x9c7a52];
+    const vel = new THREE.Vector3();
+    const n = 10 + ((Math.random() * 5) | 0);
+    for (let i = 0; i < n; i++) {
+      vel.copy(dir).multiplyScalar(rand(2.2, 4.6));
+      vel.x += rand(-1.4, 1.4);
+      vel.y += rand(1.2, 3.6);
+      vel.z += rand(-1.4, 1.4);
+      this.launch(pos, vel, shades[(i + (Math.random() * shades.length) | 0) % shades.length], rand(0.09, 0.2), rand(1.1, 1.9));
+    }
   }
 
   puff(pos: THREE.Vector3, color: number, size: number, life: number, vy = 0.5, opacity = 0.6, grow = 1.2) {
@@ -343,10 +393,19 @@ export class Effects {
       const floor = this.ground(c.p.x, c.p.z) + c.size / 2;
       if (c.p.y < floor) {
         c.p.y = floor;
-        c.v.set(0, 0, 0);
+        if (c.bounce && Math.abs(c.v.y) > 1.1) {
+          c.v.y = -c.v.y * 0.38;
+          c.v.x *= 0.6;
+          c.v.z *= 0.6;
+          c.spin.multiplyScalar(0.55);
+        } else {
+          c.v.set(0, 0, 0);
+          c.spin.multiplyScalar(0.8);
+        }
       }
+      c.ang.addScaledVector(c.spin, dt);
       this.dummy.position.copy(c.p);
-      this.dummy.rotation.set(c.life * 9, c.life * 7, 0);
+      this.dummy.rotation.set(c.ang.x, c.ang.y, c.ang.z);
       this.dummy.scale.setScalar(c.life <= 0 ? 0 : c.size * Math.min(1, c.life * 4));
       this.dummy.updateMatrix();
       this.chunkMesh.setMatrixAt(i, this.dummy.matrix);

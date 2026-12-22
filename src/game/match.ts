@@ -236,6 +236,25 @@ export class Match {
       if (a.stance === 2) dmg *= 0.6;
       this.damage(a, dmg, by, false, "Frag");
     }
+    // the same blast wrecks shut doors in range (host authoritative)
+    const world = this.d.world;
+    for (let i = 0; i < world.doors.length; i++) {
+      const d = world.doors[i];
+      if (d.state === "broken") continue;
+      const cxp = d.x, cyp = d.baseY + 1.2, czp = d.z;
+      const dist = Math.hypot(pos.x - cxp, pos.y - cyp, pos.z - czp);
+      if (dist > 7.5) continue;
+      if (!world.lineOfSight(from, this.tmpV.set(cxp, cyp, czp))) continue;
+      const dmg = 170 * clamp(1 - (dist - 1) / 6, 0, 1);
+      if (dmg <= 0) continue;
+      const inv = dist > 0.01 ? 1 / dist : 0;
+      const res = world.damageDoor(i, dmg, false);
+      this.d.emit({
+        k: "doorHit", i, x: cxp, y: cyp, z: czp,
+        dx: (cxp - pos.x) * inv, dy: (cyp - pos.y) * inv, dz: (czp - pos.z) * inv,
+        frac: res.frac, broke: res.broke, lock: false,
+      });
+    }
   }
 
   request(from: number, r: Req) {
@@ -256,8 +275,8 @@ export class Match {
       a.hp = Math.min(100, a.hp + 75);
     } else if (r.k === "door") {
       if (r.loud) {
-        // sprint-burst door: open it and alert bots within 22m to the noise
-        this.d.world.setDoor(r.i, true);
+        // sprint-burst door: fling it open and alert bots within 22m to the noise
+        if (!this.d.world.bashDoor(r.i)) this.d.world.setDoor(r.i, true);
         const d = this.d.world.doors[r.i];
         if (d) {
           const at = new THREE.Vector3(d.x, a.pos.y, d.z);
@@ -265,6 +284,8 @@ export class Match {
             if (b.actor.pos.distanceTo(at) < 22) b.hear(at, 3);
           }
         }
+      } else if (r.ajar) {
+        this.d.world.setDoorAjar(r.i, true);
       } else this.d.world.toggleDoor(r.i);
     } else if (r.k === "glass") {
       // host-authoritative stage transition (bullet crack/break, grenade, body crash);
@@ -285,6 +306,12 @@ export class Match {
         if (!v || v.exploded || a.pos.distanceTo(v.pos) > 6) return;
       } else if (Math.hypot(a.pos.x - r.x, a.pos.z - r.z) > 6) return;
       this.d.emit({ k: "trophy", id: this.trophySeq++, owner: from, x: r.x, y: r.y, z: r.z, veh: r.veh });
+    } else if (r.k === "doorHit") {
+      const d = this.d.world.doors[r.i];
+      if (d && d.state !== "broken" && a.pos.distanceTo(this.tmpV.set(r.x, r.y, r.z)) < 160) {
+        const res = this.d.world.damageDoor(r.i, clamp(r.dmg, 0, 250), !!r.lock);
+        this.d.emit({ k: "doorHit", i: r.i, x: r.x, y: r.y, z: r.z, dx: r.dx, dy: r.dy, dz: r.dz, frac: res.frac, broke: res.broke, lock: res.lock });
+      }
     } else if (r.k === "vehHit") {
       // host owns hull HP: validate loosely (range + sane damage), then apply
       const v = this.d.vehicles[r.v];
@@ -453,12 +480,26 @@ export class Match {
       vehStop = vh.point;
       if (this.d.vehicles[vh.i].applyDamage(damage)) this.explodeVehicle(vh.i, a);
     }
+    // a shut door between the muzzle and the target eats the burst
+    let doorStop: THREE.Vector3 | null = null;
+    const dh = this.d.world.raycastDoor(m, bdir, range);
+    if (dh.i >= 0 && dh.t < range - 0.3) {
+      dmgMult = 0;
+      doorStop = new THREE.Vector3(dh.x, dh.y, dh.z);
+      const ddx = bdir.x, ddy = bdir.y, ddz = bdir.z, dhi = dh.i, dhx = dh.x, dhy = dh.y, dhz = dh.z, dhl = dh.lock;
+      const res = this.d.world.damageDoor(dhi, damage, dhl);
+      this.d.emit({ k: "doorHit", i: dhi, x: dhx, y: dhy, z: dhz, dx: ddx, dy: ddy, dz: ddz, frac: res.frac, broke: res.broke, lock: res.lock });
+    }
     // far fights skip tracer geometry entirely (>110m): cheaper frames, same fight
     const ends: [number, number, number][] = [];
     for (let i = 0; i < (weapon === "shotgun" && range <= 110 ? 4 : range <= 110 ? 1 : 0); i++) {
       const end = chest.clone();
       if (vehStop && i === 0) {
         ends.push([vehStop.x, vehStop.y, vehStop.z]);
+        continue;
+      }
+      if (doorStop && i === 0) {
+        ends.push([doorStop.x, doorStop.y, doorStop.z]);
         continue;
       }
       if (!hit || i > 0) {
@@ -820,7 +861,7 @@ export class Match {
       a: this.d.actors.map((a) => a.pack(mt)),
       z: [z.current.x, z.current.z, z.current.r, z.next.x, z.next.z, z.next.r, z.shrinking ? 1 : 0, z.finished ? 1 : 0, Math.max(0, z.timer)],
       v: this.d.vehicles.map((v) => [v.pos.x, v.pos.z, v.yaw, v.driverId, v.speed, Math.round(v.pos.y * 100) / 100, Math.round(v.hp), Math.round(v.fuel)]),
-      d: this.d.world.doors.map((d) => (d.open ? 1 : 0)),
+      d: this.d.world.doors.map((d) => this.d.world.doorFlag(d)),
     };
   }
 }

@@ -5,7 +5,7 @@ import type { AudioEngine } from "./audio";
 import { MAX_ARMOR, MOVE, OPTIC_ORDER, OPTICS, PLATE_ARMOR, WEAPONS, WEAPON_OPTICS, WEAPON_ORDER, type BuyItemId, type LevelConfig, type OpticId, type WeaponId } from "./config";
 import type { Effects } from "./effects";
 import { gunSkinGeometry, type OutfitDef } from "./cosmetics";
-import { createStimViewmodel, MUZZLE_Z } from "./models";
+import { box, createStimViewmodel, merge, MUZZLE_Z } from "./models";
 import type { Action, Input } from "./input";
 import type { LootType } from "./models";
 import { slotOrder, type Loadout } from "./loadout";
@@ -39,7 +39,7 @@ export interface LocalDeps {
   req: (r: Req) => void;
   marker: (kind: "hit" | "head" | "armor") => void;
   dmg: (pos: THREE.Vector3, amount: number, head: boolean) => void;
-  door: (i: number, loud?: boolean) => void;
+  door: (i: number, loud?: boolean, ajar?: boolean) => void;
   pickups?: Pickups;
   say: (title: string, sub: string, tone: "info" | "warn") => void;
   stats: { shots: number; hits: number };
@@ -70,6 +70,8 @@ const perWeapon = (fn: (id: WeaponId) => number) =>
 const smooth = (t: number) => t * t * (3 - 2 * t);
 
 /** Everything that belongs to the person at this device: controls, inventory, camera. */
+const UP_Y = new THREE.Vector3(0, 1, 0);
+
 /** Grip points in gun space (+Z forward), used to place the first-person hands on each weapon. */
 const HAND_RIG: Record<WeaponId, { right: [number, number, number]; left: [number, number, number] }> = {
   rifle: { right: [0, -0.1, -0.11], left: [0, -0.05, 0.2] },
@@ -191,7 +193,24 @@ export class LocalPlayer {
   private readonly view = new THREE.Group();
   private readonly viewGun: THREE.Mesh;
   private readonly viewMuzzle = new THREE.Object3D();
-  private readonly handGroup = new THREE.Group();
+  /* first-person arm rigs (camera space; posed every frame in updateView) */
+  private readonly armR = new THREE.Group();
+  private readonly armL = new THREE.Group();
+  private foreR!: THREE.Group;
+  private foreL!: THREE.Group;
+  private handR!: THREE.Mesh;
+  private handL!: THREE.Mesh;
+  private readonly armRootR = new THREE.Vector3(0.3, -0.36, 0.05);
+  private readonly armRootL = new THREE.Vector3(-0.29, -0.34, -0.02);
+  /** grip anchors in view space, refreshed by applyViewWeapon */
+  private readonly gripR = new THREE.Vector3();
+  private readonly gripL = new THREE.Vector3();
+  private readonly armDir = new THREE.Vector3();
+  private armPhase = 0;
+  /** 0 = left hand pumping free (tac-sprint), 1 = on the handguard */
+  private leftGrip = 1;
+  private leftGripT = 0;
+  private landDip2 = 0;
   private sleeveColor = 0x7d8f55;
   private gloveColor = 0x232323;
   private walkCycle = 0;
@@ -251,10 +270,11 @@ export class LocalPlayer {
     this.viewGun.rotation.y = Math.PI; // gun space is +Z forward; the camera looks down -Z
     this.sleeveColor = cosmetics?.outfit.palette.jacket ?? 0x7d8f55;
     this.gloveColor = cosmetics?.outfit.palette.glove ?? 0x232323;
-    this.view.add(this.viewGun, this.viewMuzzle, this.handGroup);
+    this.view.add(this.viewGun, this.viewMuzzle);
+    this.buildArms();
     this.applyViewWeapon(me.weapon);
     this.view.visible = false;
-    deps.camera.add(this.view);
+    deps.camera.add(this.view, this.armR, this.armL);
     deps.camera.add(this.plateAnim.group);
     deps.camera.add(this.stimVm);
   }
@@ -263,44 +283,84 @@ export class LocalPlayer {
   private applyViewWeapon(id: WeaponId) {
     this.viewGun.geometry = gunSkinGeometry(id, this.gunSkinId);
     this.viewMuzzle.position.set(0, 0.01, -MUZZLE_Z[id] * 0.68);
-    this.buildHandsFor(id);
+    // grip anchors in view space (gun turned PI about Y and scaled by 0.68)
+    const rig = HAND_RIG[id];
+    this.gripR.set(-rig.right[0] * 0.68 + 0.03, rig.right[1] * 0.68 - 0.022, -rig.right[2] * 0.68 + 0.014);
+    this.gripL.set(-rig.left[0] * 0.68 - 0.055, rig.left[1] * 0.68 - 0.032, -rig.left[2] * 0.68);
   }
 
-  /** Gloved hands and forearms gripping the view-model gun (sleeves/gloves match the worn outfit). */
-  private buildHandsFor(weapon: WeaponId) {
-    // clear the previous weapon's hands
-    for (const child of [...this.handGroup.children]) {
-      this.handGroup.remove(child);
-      (child as THREE.Mesh).geometry.dispose();
-    }
-    const rig = HAND_RIG[weapon];
-    // gun space -> view space (the gun is turned PI about Y and scaled by 0.68)
-    const toView = (g: [number, number, number]) => new THREE.Vector3(-g[0] * 0.68, g[1] * 0.68, -g[2] * 0.68);
-    const rightPos = toView(rig.right).add(new THREE.Vector3(0.03, -0.022, 0.014));
-    const leftPos = toView(rig.left).add(new THREE.Vector3(-0.055, -0.032, 0));
-    const limb = (from: THREE.Vector3, to: THREE.Vector3) => {
-      const dir = to.clone().sub(from);
-      const g = new THREE.BoxGeometry(0.1, dir.length(), 0.1);
-      g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize()));
-      const mid = from.clone().add(to).multiplyScalar(0.5);
-      g.translate(mid.x, mid.y, mid.z);
-      this.handGroup.add(new THREE.Mesh(g, new THREE.MeshLambertMaterial({ color: this.sleeveColor })));
+  /**
+   * Persistent first-person arms: tapered sleeved forearms rooted at the
+   * bottom corners of the screen and detailed gloved hands (knuckle guards,
+   * curled fingers, thumb wrap, wristwatch). Posed every frame in updateView
+   * so the hands track the grips through bob, sway, sprint and recoil.
+   */
+  private buildArms() {
+    const sleeveMat = new THREE.MeshLambertMaterial({ color: this.sleeveColor });
+    const cuffMat = new THREE.MeshLambertMaterial({ color: 0x24262a });
+    const foreGeo = new THREE.CylinderGeometry(0.05, 0.064, 1, 10);
+    foreGeo.translate(0, 0.5, 0);
+    const cuffGeo = new THREE.CylinderGeometry(0.054, 0.057, 0.1, 10);
+    cuffGeo.translate(0, 0.94, 0);
+    const mkFore = () => {
+      const g = new THREE.Group();
+      g.add(new THREE.Mesh(foreGeo, sleeveMat), new THREE.Mesh(cuffGeo, cuffMat));
+      return g;
     };
-    const hand = (pos: THREE.Vector3, sx: number, sy: number, sz: number, rx: number, rz: number) => {
-      const g = new THREE.BoxGeometry(sx, sy, sz);
-      g.applyQuaternion(new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, 0, rz)));
-      g.translate(pos.x, pos.y, pos.z);
-      this.handGroup.add(new THREE.Mesh(g, new THREE.MeshLambertMaterial({ color: this.gloveColor })));
-    };
-    // forearms run from the bottom corners of the screen to the grips
-    const rightAnchor = new THREE.Vector3(0.3, -0.34, 0.0);
-    const leftAnchor = new THREE.Vector3(-0.28, -0.32, -0.05);
-    limb(rightAnchor, rightPos.clone().lerp(rightAnchor, 0.3));
-    limb(leftAnchor, leftPos.clone().lerp(leftAnchor, 0.3));
-    // right hand wraps the pistol grip; left hand cradles the handguard from below
-    hand(rightPos, 0.09, 0.13, 0.11, -0.5, 0.12);
-    hand(leftPos, 0.1, 0.075, 0.15, 0.3, -0.08);
+    this.foreR = mkFore();
+    this.foreL = mkFore();
+    const glove = this.gloveColor;
+    const dark = 0x1c1c1e;
+    // right hand wrapped on the pistol grip: palm, knuckle plate, finger roll,
+    // thumb wrap and a trigger finger pointing down the grip
+    const handRGeo = merge([
+      box(0.082, 0.15, 0.052, glove, [0, 0.01, 0.012], [0.42, 0, 0.08]),
+      box(0.078, 0.055, 0.02, dark, [0, 0.078, 0.045], [0.42, 0, 0.08]),
+      box(0.076, 0.032, 0.034, glove, [0, -0.035, -0.026], [0.95, 0, 0.04]),
+      box(0.076, 0.032, 0.034, glove, [0, -0.068, -0.02], [0.95, 0, 0.04]),
+      box(0.076, 0.032, 0.034, glove, [0, -0.1, -0.012], [0.95, 0, 0.04]),
+      box(0.032, 0.1, 0.032, glove, [-0.046, 0.03, -0.008], [0.3, 0, 0.5]),
+      box(0.02, 0.075, 0.02, glove, [-0.052, -0.015, -0.055], [0.15, 0, 0.1]),
+    ]);
+    // left hand cradling the handguard from below: palm, four curled fingers
+    // up the near side, thumb over the far side, wrist strap + watch
+    const handLParts = [
+      box(0.09, 0.042, 0.16, glove, [0, -0.006, 0.012], [0.06, 0, 0]),
+      box(0.1, 0.032, 0.055, dark, [-0.002, -0.018, 0.078], [0.06, 0, 0]),
+      box(0.03, 0.034, 0.095, glove, [-0.042, 0.028, -0.005], [-0.1, 0, -0.25]),
+      ...[0, 1, 2, 3].map((i) => box(0.02, 0.05, 0.034, glove, [0.03, 0.028, -0.052 + i * 0.034], [-0.45, 0, 0])),
+    ];
+    this.handR = new THREE.Mesh(handRGeo, new THREE.MeshLambertMaterial({ vertexColors: true }));
+    this.handL = new THREE.Mesh(merge(handLParts), new THREE.MeshLambertMaterial({ vertexColors: true }));
+    const strap = new THREE.Mesh(
+      new THREE.BoxGeometry(0.104, 0.03, 0.05),
+      new THREE.MeshStandardMaterial({ color: 0x191b1d, roughness: 0.6 }),
+    );
+    strap.position.set(-0.002, -0.004, 0.082);
+    strap.rotation.x = 0.06;
+    const face = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.021, 0.021, 0.012, 14),
+      new THREE.MeshBasicMaterial({ color: 0x35e0ff }),
+    );
+    face.rotation.x = Math.PI / 2 - 0.25;
+    face.position.set(-0.002, 0.016, 0.092);
+    this.handL.add(strap, face);
+    this.armR.add(this.foreR, this.handR);
+    this.armL.add(this.foreL, this.handL);
+    this.armR.visible = this.armL.visible = false;
   }
+
+  /** Place a hand at a camera-space point and stretch its forearm back to the root. */
+  private posHand(hand: THREE.Object3D, fore: THREE.Group, root: THREE.Vector3, x: number, y: number, z: number, erx: number, ery: number, erz: number) {
+    hand.position.set(x, y, z);
+    hand.rotation.set(erx, ery, erz);
+    const dir = this.armDir.set(x - root.x, y - root.y, z - root.z);
+    const len = Math.max(0.06, dir.length());
+    fore.position.copy(root);
+    fore.quaternion.setFromUnitVectors(UP_Y, dir.divideScalar(len));
+    fore.scale.set(1, len, 1);
+  }
+
 
   get sliding() {
     return this.slideT > 0;
@@ -315,6 +375,17 @@ export class LocalPlayer {
   dispose() {
     this.view.visible = false;
     this.view.removeFromParent();
+    this.armR.removeFromParent();
+    this.armL.removeFromParent();
+    for (const g of [this.armR, this.armL]) {
+      g.traverse((o) => {
+        const mesh = o as THREE.Mesh;
+        if (!mesh.isMesh) return;
+        mesh.geometry.dispose();
+        const mat = mesh.material as THREE.Material | THREE.Material[];
+        (Array.isArray(mat) ? mat : [mat]).forEach((m) => m.dispose());
+      });
+    }
     this.view.traverse((o) => {
       const mesh = o as THREE.Mesh;
       if (!mesh.isMesh) return;
@@ -860,6 +931,19 @@ export class LocalPlayer {
   /** Jump toward a low wall and pull yourself up onto it. */
   private tryMantle() {
     const me = this.me;
+    // facade ladder: mantle straight up the wall and over the parapet
+    const lad = this.d.world.ladderAt(me.pos.x, me.pos.z, me.pos.y);
+    if (lad) {
+      this.mantleFrom.copy(me.pos);
+      this.mantleTo.set(lad.x - lad.nx * 0.95, lad.y1, lad.z - lad.nz * 0.95);
+      this.mantleArc = 1.25;
+      this.mantleT = Math.min(1.7, Math.max(0.45, (lad.y1 - me.pos.y) * 0.3));
+      this.inspectT = 0;
+      this.vy = 0;
+      this.grounded = false;
+      this.d.audio.step(0.6);
+      return true;
+    }
     const fx = Math.sin(this.yaw);
     const fz = Math.cos(this.yaw);
     const origin = this.v1.set(me.pos.x, me.pos.y + 0.55, me.pos.z);
@@ -1007,7 +1091,9 @@ export class LocalPlayer {
         if (!door.open && dist < 1.9 && facing > 0.35) {
           this.d.door(di, true);
           audio.doorBurst();
-          this.d.effects.burst(this.v1.set(door.x, me.pos.y + 1.2, door.z), 0x8a6a48, 8, 2.2, 0.06);
+          const cp = this.v1.set(door.x, me.pos.y + 1.2, door.z);
+          this.d.effects.burst(cp, door.steel ? 0x8a959e : 0x8a6a48, 8, 2.2, 0.06);
+          this.d.effects.splinters(cp, this.v2.set(Math.sin(this.yaw), 0.25, Math.cos(this.yaw)).normalize(), door.steel);
           this.doorBurstCd = 0.8;
         }
       }
@@ -1194,8 +1280,15 @@ export class LocalPlayer {
       } else {
         const di = this.doorTarget();
         if (di >= 0) {
-          this.d.door(di);
-          audio.swap();
+          const door = world.doors[di];
+          if (door.state === "closed" && me.stanceT > 0.5) {
+            // crouch-peek: ease the leaf ajar instead of swinging it wide
+            this.d.door(di, false, true);
+            audio.doorCreak(0.7, 0, door.steel);
+          } else {
+            this.d.door(di);
+            audio.doorCreak(door.open ? 0.5 : 0.85, 0, door.steel);
+          }
         }
       }
     }
@@ -1531,6 +1624,7 @@ export class LocalPlayer {
     const muzzle = this.viewMuzzle.getWorldPosition(new THREE.Vector3());
     const struck = new Map<Actor, { damage: number; head: boolean; pos: THREE.Vector3 }>();
     const vehDmg = new Map<number, { dmg: number; point: THREE.Vector3 }>();
+    const doorDmg = new Map<number, { dmg: number; x: number; y: number; z: number; dx: number; dy: number; dz: number; lock: boolean }>();
     const ends: [number, number, number][] = [];
     const dir = new THREE.Vector3();
     const enemies = this.enemies();
@@ -1622,6 +1716,24 @@ export class LocalPlayer {
           effects.puff(vh.point, 0x8a8f94, 0.3, 0.5, 0.8, 0.5, 1.6);
           break;
         }
+        // shut doors eat bullets (host owns door HP; resolve + predict locally)
+        const dh = world.raycastDoor(origin, dir, shotRange);
+        if (dh.i >= 0 && dh.t < best) {
+          end.copy(origin).addScaledVector(dir, dh.t);
+          const dDoor = world.doors[dh.i];
+          const ddist = dh.t + origin.distanceTo(start);
+          const dfall = ddist > def.falloff ? Math.max(0.45, 1 - ((ddist - def.falloff) / (def.range - def.falloff)) * 0.6) : 1;
+          const prevD = doorDmg.get(dh.i);
+          doorDmg.set(dh.i, {
+            dmg: (prevD?.dmg ?? 0) + def.damage * dfall * mult * glassMult,
+            x: end.x, y: end.y, z: end.z, dx: dir.x, dy: dir.y, dz: dir.z,
+            lock: dh.lock || prevD?.lock || false,
+          });
+          effects.splinters(end, dir, dDoor.steel);
+          if (dDoor.steel) effects.burst(end, 0xffc46b, 5, 3, 0.045);
+          effects.puff(end, 0x6b5a48, 0.2, 0.4, 0.4, 0.5, 1.8);
+          break;
+        }
         if (target) {
           end.copy(origin).addScaledVector(dir, best);
           const dist = target.pos.distanceTo(me.pos);
@@ -1658,6 +1770,19 @@ export class LocalPlayer {
     for (const [vi, hit] of vehDmg) {
       this.d.req({ k: "vehHit", v: vi, dmg: hit.dmg, x: hit.point.x, y: hit.point.y, z: hit.point.z });
     }
+    for (const [di, hit] of doorDmg) {
+      const res = world.damageDoor(di, hit.dmg, hit.lock);
+      world.addScorch(di, hit.x, hit.y, hit.z);
+      const dDoor = world.doors[di];
+      if (res.broke) {
+        effects.doorDebris(this.v1.set(hit.x, hit.y, hit.z), this.v2.set(hit.dx, hit.dy, hit.dz), dDoor.steel);
+        audio.doorCrunch(0.9, 0);
+      } else {
+        audio.doorHit(dDoor.steel, 0.9, 0);
+        if (res.lock) audio.doorKick(0.8, 0);
+      }
+      this.d.req({ k: "doorHit", i: di, dmg: hit.dmg, x: hit.x, y: hit.y, z: hit.z, dx: hit.dx, dy: hit.dy, dz: hit.dz, lock: hit.lock || undefined });
+    }
     for (const [target, hit] of struck) {
       this.d.marker(hit.head ? "head" : target.armor > 0 ? "armor" : "hit");
       this.d.dmg(hit.pos, hit.damage, hit.head);
@@ -1687,7 +1812,8 @@ export class LocalPlayer {
     effects.eject(port, this.right, this.forward);
     effects.muzzle(muzzle, heavy ? 0.85 : 0.55, true);
     me.soldier.recoil();
-    audio.shot(me.weapon);
+    audio.shot(me.weapon, 1, 0, 0, world.isInside(me.pos.x, me.pos.z));
+    this.leftGripT = 0.22;
   }
 
   /** End plating immediately (fire/ADS/swap/reload/heal all funnel here); the gun snaps back up in ~0.15s. */
@@ -2077,6 +2203,10 @@ export class LocalPlayer {
     const ads = this.aimT;
     const speedK = clamp(me.speed / 5, 0, 1.6);
     this.walkCycle += me.speed * dt * 1.7;
+    // gait phase for the arms (cadence by locomotion state)
+    const moving01 = clamp(me.speed / 5.5, 0, 1);
+    const cadence = this.tacSprint ? 13.5 : this.sprinting ? 10.6 : me.stanceT > 0.5 ? 6.4 : moving01 > 0.08 ? 8.2 : 1.8;
+    this.armPhase += dt * cadence * (0.25 + 0.75 * moving01);
     const dyaw = this.yaw - this.lastYaw;
     const dpitch = this.pitch - this.lastPitch;
     this.lastYaw = this.yaw;
@@ -2087,7 +2217,9 @@ export class LocalPlayer {
     this.meleeK = damp(this.meleeK, this.meleeT > 0 ? 1 : 0, 14, dt);
     this.tacK = damp(this.tacK, this.tacSprint ? 1 : 0, 10, dt);
     this.landDip = damp(this.landDip, 0, 7, dt);
-    if (!this.view.visible) return;
+    this.landDip2 = damp(this.landDip2, this.landDip, 16, dt); // wrist settle lags the gun dip
+    if (!this.view.visible) { this.armR.visible = this.armL.visible = false; return; }
+    this.armR.visible = this.armL.visible = true;
     this.wallK = damp(this.wallK, this.gunBlocked() ? 1 : 0, 10, dt);
 
     const def = WEAPONS[me.weapon];
@@ -2109,10 +2241,11 @@ export class LocalPlayer {
     py -= lower * 0.16;
     rx += lower * 0.55;
     ry += lower * 0.3;
+    rz += lower * 0.22;
     // tactical sprint: high-ready — centered, muzzle raised ~40°, rhythmic bob
     px = lerp(px, px * 0.3, this.tacK);
     py += this.tacK * 0.05 + Math.sin(this.walkCycle * 2) * 0.014 * this.tacK;
-    rx -= this.tacK * 0.68;
+    rx -= this.tacK * 0.77;
     ry -= this.tacK * 0.18;
     rz -= this.tacK * 0.22;
     // reload dip and tilt
@@ -2140,10 +2273,11 @@ export class LocalPlayer {
     // walk bob, look sway, recoil kick, melee punch, slide roll, landing dip
     px += Math.cos(this.walkCycle) * 0.008 * speedK - this.meleeK * 0.12;
     py += Math.sin(this.walkCycle * 2) * 0.012 * speedK - this.meleeK * 0.05 - this.landDip * 0.06;
+    py += Math.sin(this.armPhase) * 0.0032 * (1 - speedK); // idle breathing
     pz += this.viewKick * 0.3 - this.meleeK * 0.25; // per-shot Z kickback (~55mm on the rifle)
     rx += this.swayY + this.viewKick * 0.07 + this.meleeK * 0.5 + this.landDip * 0.1;
     ry += this.swayX + this.meleeK * 0.4;
-    rz += this.slideK * 0.35 + this.meleeK * 0.3;
+    rz += this.slideK * 0.52 + this.meleeK * 0.3;
     // plating: weapon drops down-right out of frame while the plate goes in
     const hide = this.plateAnim.weaponHideAmount;
     if (hide > 0.001) {
@@ -2165,6 +2299,31 @@ export class LocalPlayer {
     }
     v.position.set(px, py, pz);
     v.rotation.set(rx, ry, rz);
+
+    // ---- FPS arms: grips tracked in camera space with gait bob, look-sway
+    // ---- lag, landing settle, and the tac-sprint off-hand pump. The left
+    // ---- hand detaches at tac-sprint and snaps back within ~0.13s of
+    // ---- stopping, firing (leftGripT) or aiming.
+    const gripR = this.v1.copy(this.gripR).applyEuler(v.rotation).add(v.position);
+    const gripL = this.v2.copy(this.gripL).applyEuler(v.rotation).add(v.position);
+    this.leftGripT = Math.max(0, this.leftGripT - dt);
+    const wantGrip = !this.tacSprint || this.aimT >= 0.35 || this.leftGripT > 0 || this.slideT > 0;
+    this.leftGrip = damp(this.leftGrip, wantGrip ? 1 : 0, wantGrip ? 30 : 8, dt);
+    const swing = Math.sin(this.armPhase);
+    const drop = Math.abs(Math.cos(this.armPhase));
+    const bobAmp = 0.004 + 0.015 * moving01;
+    const settle = this.landDip * 0.5 + Math.max(0, this.landDip - this.landDip2) * 0.6;
+    this.posHand(this.handR, this.foreR, this.armRootR,
+      gripR.x + swing * 0.005 * moving01 + this.swayX * 0.014,
+      gripR.y - drop * bobAmp * 0.6 - settle * 0.05 + this.swayY * 0.01,
+      gripR.z,
+      rx * 0.8 - this.viewKick * 0.3, ry * 0.85, rz * 0.85 + swing * 0.05 * moving01);
+    const free = 1 - this.leftGrip;
+    this.posHand(this.handL, this.foreL, this.armRootL,
+      lerp(gripL.x, -0.26 + Math.cos(this.armPhase) * 0.045, free),
+      lerp(gripL.y - drop * bobAmp * 0.6 - settle * 0.05, -0.34 + Math.max(0, swing) * 0.09, free),
+      lerp(gripL.z, -0.26, free),
+      rx * 0.85 - this.viewKick * 0.22 + free * 0.5, ry * 0.85, rz * 0.85 - swing * 0.06 * moving01);
   }
 
   /** Crosshair-over-enemy detection, plus gentle aim assist for touch and keyboard. */

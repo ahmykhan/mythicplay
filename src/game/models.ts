@@ -63,7 +63,7 @@ export const PALETTES: Record<SoldierKind, Palette> = {
 export function headgear(kind: SoldierKind, p: Palette): Geo[] {
   switch (kind) {
     case "player":
-      // The iconic "level 3" helmet with a face visor
+      // FAST-style helmet: shell, side rails, NVG shroud, ComTac cups, visor
       return [
         dome(0.19, p.helmet, [0, 0.82, -0.005], Math.PI * 0.56),
         box(0.06, 0.17, 0.2, p.helmet, [0.165, 0.79, 0]),
@@ -71,6 +71,12 @@ export function headgear(kind: SoldierKind, p: Palette): Geo[] {
         box(0.34, 0.16, 0.06, p.helmet, [0, 0.79, -0.15]),
         box(0.28, 0.1, 0.05, 0x141a20, [0, 0.8, 0.165]),
         box(0.3, 0.025, 0.07, 0x23261f, [0, 0.862, 0.165]),
+        box(0.035, 0.05, 0.24, 0x2c2f33, [0.192, 0.82, 0]),
+        box(0.035, 0.05, 0.24, 0x2c2f33, [-0.192, 0.82, 0]),
+        box(0.07, 0.06, 0.035, 0x2c2f33, [0, 0.875, 0.175]),
+        box(0.055, 0.11, 0.13, 0x1d1f22, [0.185, 0.755, 0]),
+        box(0.055, 0.11, 0.13, 0x1d1f22, [-0.185, 0.755, 0]),
+        box(0.13, 0.08, 0.045, 0x2c2f33, [0, 0.78, -0.185]),
       ];
     case "grunt":
       return [
@@ -104,21 +110,24 @@ export function headgear(kind: SoldierKind, p: Palette): Geo[] {
   }
 }
 
-export type HeadStyle = "spetsnaz" | "helmet" | "cap" | "beanie" | "boonie" | "heavy" | "bandana";
+export type HeadStyle = "spetsnaz" | "helmet" | "cap" | "beanie" | "boonie" | "heavy" | "bandana" | "skull";
 
 /** Outfit headwear, worn instead of the soldier kind's own gear. */
 export function headgearStyle(style: HeadStyle, p: Palette, ghillie = false): Geo[] {
   switch (style) {
     case "spetsnaz":
-      // balaclava hood: face covered, dark eye slit and accent stripe
+      // balaclava: hood, full lower-face mask, neck skirt, dark eye slit
       return [
         dome(0.168, p.helmet, [0, 0.8, 0], Math.PI * 0.78),
         box(0.16, 0.03, 0.02, 0x14100c, [0, 0.815, 0.165]),
         box(0.22, 0.045, 0.03, p.accent, [0, 0.868, 0.148]),
         box(0.05, 0.17, 0.17, p.helmet, [0.155, 0.72, 0]),
         box(0.05, 0.17, 0.17, p.helmet, [-0.155, 0.72, 0]),
+        box(0.17, 0.13, 0.03, p.helmet, [0, 0.72, 0.145]),
+        cyl(0.125, 0.155, 0.13, p.helmet, [0, 0.64, 0]),
       ];
     case "helmet":
+      // FAST helmet: shell, accessory rails, NVG shroud, ComTac cups, goggles
       return [
         dome(0.185, p.helmet, [0, 0.815, 0], Math.PI * 0.55),
         box(0.26, 0.07, 0.03, 0x141a20, [0, 0.8, 0.175]),
@@ -126,6 +135,25 @@ export function headgearStyle(style: HeadStyle, p: Palette, ghillie = false): Ge
         box(0.05, 0.13, 0.18, p.helmet, [0.17, 0.75, 0]),
         box(0.05, 0.13, 0.18, p.helmet, [-0.17, 0.75, 0]),
         box(0.1, 0.04, 0.02, p.accent, [0.12, 0.79, 0.16]),
+        box(0.032, 0.045, 0.22, 0x2c2f33, [0.188, 0.815, 0]),
+        box(0.032, 0.045, 0.22, 0x2c2f33, [-0.188, 0.815, 0]),
+        box(0.065, 0.055, 0.03, 0x2c2f33, [0, 0.868, 0.17]),
+        box(0.05, 0.1, 0.12, 0x1d1f22, [0.182, 0.75, 0]),
+        box(0.05, 0.1, 0.12, 0x1d1f22, [-0.182, 0.75, 0]),
+        box(0.12, 0.075, 0.04, 0x2c2f33, [0, 0.775, -0.178]),
+      ];
+    case "skull":
+      // ghost skull mask: bone shell, hollow eyes, stitched teeth, hairline crack
+      return [
+        dome(0.168, 0xe8e2d4, [0, 0.81, 0], Math.PI * 0.72),
+        box(0.19, 0.15, 0.03, 0xe8e2d4, [0, 0.725, 0.14]),
+        box(0.048, 0.052, 0.02, 0x0d0c0a, [0.056, 0.795, 0.152]),
+        box(0.048, 0.052, 0.02, 0x0d0c0a, [-0.056, 0.795, 0.152]),
+        box(0.03, 0.042, 0.02, 0x0d0c0a, [0, 0.752, 0.158]),
+        box(0.013, 0.038, 0.015, 0x0d0c0a, [-0.032, 0.695, 0.152]),
+        box(0.013, 0.038, 0.015, 0x0d0c0a, [0, 0.693, 0.155]),
+        box(0.013, 0.038, 0.015, 0x0d0c0a, [0.032, 0.695, 0.152]),
+        box(0.014, 0.11, 0.015, 0x0d0c0a, [0.07, 0.88, 0.13], [0, 0, 0.5]),
       ];
     case "cap":
       return [

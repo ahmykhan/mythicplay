@@ -41,7 +41,7 @@ export const OUTFITS: OutfitDef[] = [
   { id: "ghillie", name: "Ghillie Suit", blurb: "Moss, leaf and mud", unlock: { kind: "coins", price: 800 }, palette: p({ jacket: 0x7f8f48, pants: 0x6a773c, vest: 0x59662f, pack: 0x66733a, helmet: 0x76853f, glove: 0x4a5530, accent: 0x9cb052 }), head: "boonie", ghillie: true },
   { id: "redfury", name: "Red Fury", blurb: "Red jacket, black ops kit", unlock: { kind: "coins", price: 900 }, palette: p({ jacket: 0xc23a2c, pants: 0x34363c, vest: 0x25262a, pack: 0x3a3b40, helmet: 0x2a2a2e, accent: 0xffc72e }), head: "cap" },
   { id: "arctic", name: "Arctic Fox", blurb: "Snow white, ice blue trim", unlock: { kind: "coins", price: 1200 }, palette: p({ jacket: 0xdfe6ea, pants: 0xb4c0c8, vest: 0x7f8c95, pack: 0x93a1ab, helmet: 0xe8eef1, glove: 0x6b757c, accent: 0x5cb8e6 }), head: "beanie" },
-  { id: "phantom", name: "Phantom", blurb: "Violet shadows, neon edge", unlock: { kind: "coins", price: 1500 }, palette: p({ jacket: 0x342a4a, pants: 0x271f38, vest: 0x1a1426, pack: 0x3d3157, helmet: 0x41365e, boots: 0x120e1a, glove: 0x181222, accent: 0xb44dff }), head: "helmet" },
+  { id: "phantom", name: "Phantom", blurb: "Violet shadows, neon edge", unlock: { kind: "coins", price: 1500 }, palette: p({ jacket: 0x342a4a, pants: 0x271f38, vest: 0x1a1426, pack: 0x3d3157, helmet: 0x41365e, boots: 0x120e1a, glove: 0x181222, accent: 0xb44dff }), head: "skull" },
   { id: "cyber", name: "Cyber Runner", blurb: "Teal chassis, magenta circuit", unlock: { kind: "coins", price: 2000 }, palette: p({ jacket: 0x14424a, pants: 0x102f36, vest: 0x0b1e24, pack: 0x1a5560, helmet: 0x1d5a66, boots: 0x0a1418, glove: 0x0e2a30, accent: 0xff3d9a }), head: "cap" },
   { id: "magma", name: "Magma", blurb: "Obsidian shell, molten core", unlock: { kind: "coins", price: 2500 }, palette: p({ jacket: 0x2a211c, pants: 0x201915, vest: 0x17110e, pack: 0x3d2b20, helmet: 0x33261d, boots: 0x120d0a, glove: 0x1a130e, accent: 0xff6a1c }), head: "heavy" },
   { id: "goldboss", name: "Golden Boss", blurb: "24-karat everything", unlock: { kind: "coins", price: 3000 }, palette: p({ jacket: 0xe0ae35, pants: 0x2f2b25, vest: 0x3b3224, pack: 0x4a3d28, helmet: 0xe8bb48, glove: 0x1f1b16, accent: 0xffffff }), head: "spetsnaz" },
@@ -85,7 +85,7 @@ export const BOT_VARIANTS: Record<Exclude<SoldierKind, "player">, BotLook[]> = {
   ],
   rusher: [
     bl(0, { jacket: 0xc93f2f, pants: 0x35353b, vest: 0x26262b, pack: 0x3d3d42, helmet: 0x27272b, accent: 0xff5a36 }, "bandana"),
-    bl(1, { jacket: 0xd97a2a, pants: 0x3a3a3f, vest: 0x2a2a2d, pack: 0x45403a, helmet: 0x303034, accent: 0xffd23c }, "cap"),
+    bl(1, { jacket: 0xd97a2a, pants: 0x3a3a3f, vest: 0x2a2a2d, pack: 0x45403a, helmet: 0x303034, accent: 0xffd23c }, "skull"),
   ],
   sniper: [
     bl(0, { jacket: 0x8d9a52, pants: 0x6e7846, vest: 0x59653a, pack: 0x73804a, helmet: 0x707e46, accent: 0x9cb052, glove: 0x4a5530 }, "boonie", true),

@@ -680,7 +680,7 @@ export class Game {
         input: this.input, world: this.world, effects: this.effects, audio: this.audio, camera: this.camera,
         vehicles: this.vehicles, actors: this.actors, req: (r) => this.request(r), marker: (kind) => this.mark(kind),
         dmg: (pos, amount, head) => this.dmgNums.push({ pos: pos.clone(), text: String(Math.round(amount)), head, t: this.mt }),
-        door: (i, loud) => this.toggleDoor(i, loud),
+        door: (i, loud, ajar) => this.toggleDoor(i, loud, ajar),
         pickups: this.pickups,
         say: (title, sub, tone) => this.announce(title, sub, tone), stats: this.stats,
       },
@@ -944,7 +944,7 @@ export class Game {
     });
     const z = s.z;
     this.zone.setRemote(z[0], z[1], z[2], z[3], z[4], z[5], z[6] === 1, z[7] === 1, z[8]);
-    s.d.forEach((open, i) => this.world.setDoor(i, open === 1));
+    s.d.forEach((flag, i) => this.world.setDoorState(i, flag));
     const me = this.local?.me;
     s.v.forEach(([x, z2, yaw, driver, speed, y, hp, fuel], i) => {
       const v = this.vehicles[i];
@@ -1123,8 +1123,39 @@ export class Game {
         this.effects.muzzle(m, weapon === "shotgun" || weapon === "sniper" ? 0.9 : 0.6, false);
         a.soldier.recoil();
         const pan = this.panTo(a.pos.x, a.pos.z);
-        this.audio.shot(weapon, clamp(1 - d / 100, 0.07, 1) * 0.55, pan);
+        this.audio.shot(weapon, clamp(1 - d / 100, 0.07, 1) * 0.55, pan, d, this.world.isInside(a.pos.x, a.pos.z));
         if (close && Math.random() < 0.5) this.audio.whiz(pan);
+        break;
+      }
+      case "doorHit": {
+        const door = this.world.doors[e.i];
+        if (door) {
+          const wasBroken = door.state === "broken";
+          const prevFrac = door.hp / door.maxHp;
+          this.world.applyDoorFrac(e.i, e.frac);
+          if (!wasBroken || !e.broke) {
+            if (e.lock) this.world.setDoorAjar(e.i, true);
+            this.world.doorShake(e.i, e.broke ? 0 : 0.7);
+            const p = new THREE.Vector3(e.x, e.y, e.z);
+            const dirv = new THREE.Vector3(e.dx, e.dy, e.dz);
+            const dd = p.distanceTo(this.camera.position);
+            const vol = clamp(1 - dd / 70, 0.08, 1);
+            const pan = this.panTo(e.x, e.z);
+            if (e.broke) {
+              this.world.breakDoor(e.i);
+              this.effects.doorDebris(p, dirv, door.steel);
+              this.effects.burst(p, door.steel ? 0xffc46b : 0x8a6844, door.steel ? 8 : 12, 3.2, 0.07);
+              this.audio.doorCrunch(vol, pan);
+            } else if (Math.abs(prevFrac - e.frac) > 0.001 || e.lock) {
+              // (the shooter's client already predicted this hit locally)
+              this.world.addScorch(e.i, e.x, e.y, e.z);
+              this.effects.splinters(p, dirv, door.steel);
+              if (door.steel) this.effects.burst(p, 0xffc46b, 6, 3.4, 0.045);
+              this.audio.doorHit(door.steel, vol, pan);
+              if (e.lock) this.audio.doorKick(vol, pan);
+            }
+          }
+        }
         break;
       }
       case "glassBreak": {
@@ -1522,11 +1553,19 @@ export class Game {
     this.store.set({ loadout: { ...l } });
   }
 
-  private toggleDoor(i: number, loud = false) {
-    if (this.client) this.client.send({ t: "req", r: { k: "door", i, loud } });
-    else if (loud) {
-      this.world.setDoor(i, true);
+  private toggleDoor(i: number, loud = false, ajar = false) {
+    if (this.client) {
+      // optimistic prediction; the host's verdict arrives via snapshot/event
+      if (loud) { if (!this.world.bashDoor(i)) this.world.setDoor(i, true); }
+      else if (ajar) this.world.setDoorAjar(i, true);
+      else this.world.toggleDoor(i);
+      this.client.send({ t: "req", r: { k: "door", i, loud: loud || undefined, ajar: ajar || undefined } });
+    } else if (loud) {
+      if (!this.world.bashDoor(i)) this.world.setDoor(i, true);
       this.match?.request(this.local!.me.id, { k: "door", i, loud: true });
+    } else if (ajar) {
+      this.world.setDoorAjar(i, true);
+      this.match?.request(this.local!.me.id, { k: "door", i, ajar: true });
     } else this.world.toggleDoor(i);
   }
 
@@ -2105,7 +2144,10 @@ export class Game {
         const drop = this.pickups.airdrop;
         if (drop?.state === "landed" && Math.hypot(drop.target.x - me.pos.x, drop.target.z - me.pos.z) < 2.6) return "F — Open airdrop";
         const di = local.doorTarget();
-        return di >= 0 ? (this.world.doors[di].open ? "F — Close door" : "F — Open door") : null;
+        if (di < 0) return null;
+        const door = this.world.doors[di];
+        if (door.state === "ajar" || door.open) return "F — Close door";
+        return local.me.stanceT > 0.5 ? "F — Peek door" : "F — Open door";
       })(),
       team: this.setup.mode === "team" ? this.mates().filter((a) => !a.bot).map((a) => ({ name: a.name, hp: Math.ceil(a.hp), alive: a.alive, kills: a.kills })) : [],
       zoneLabel: this.mt > jumpWindow(this.setup.path)[1] ? this.zone.label : "",

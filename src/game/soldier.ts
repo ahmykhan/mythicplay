@@ -65,21 +65,39 @@ function torso(kind: SoldierKind, p: Palette, key: string, ghillie = false) {
   return cached(`torso-${key}`, () => {
     const a = kind === "heavy" ? 1.12 : 1;
     return merge([
-      box(0.4, 0.2, 0.26, p.pants, [0, 0.02, 0]),
-      box(0.45, 0.08, 0.29, 0x1d1b17, [0, 0.13, 0]),
-      box(0.07, 0.06, 0.02, p.accent, [0, 0.13, 0.15]),
-      box(0.44, 0.24, 0.25, p.jacket, [0, 0.27, 0]),
-      box(0.5, 0.26, 0.28, p.jacket, [0, 0.47, 0]),
-      cyl(0.13, 0.13, 0.56, p.jacket, [0, 0.55, 0], [0, 0, Math.PI / 2]),
-      box(0.5 * a, 0.34, 0.33 * a, p.vest, [0, 0.36, 0]),
-      ...[-0.16, 0, 0.16].map((x) => box(0.12, 0.13, 0.07, p.pack, [x, 0.25, 0.19 * a])),
-      box(0.07, 0.3, 0.34, p.vest, [0.17, 0.52, 0]),
-      box(0.07, 0.3, 0.34, p.vest, [-0.17, 0.52, 0]),
-      box(0.4, 0.44, 0.22, p.pack, [0, 0.36, -0.27]),
-      box(0.3, 0.2, 0.09, p.pack, [0, 0.26, -0.41]),
-      box(0.06, 0.46, 0.02, 0x222018, [0.12, 0.37, -0.385]),
-      box(0.06, 0.46, 0.02, 0x222018, [-0.12, 0.37, -0.385]),
-      cyl(0.085, 0.085, 0.44, p.vest, [0, 0.65, -0.27], [0, 0, Math.PI / 2]),
+      // pelvis + battle belt: dump pouch, hip mag pouches, side holster
+      box(0.42 * a, 0.2, 0.27 * a, p.pants, [0, 0.02, 0]),
+      box(0.47 * a, 0.09, 0.3 * a, 0x1d1b17, [0, 0.14, 0]),
+      box(0.07, 0.06, 0.02, p.accent, [0, 0.14, 0.16 * a]),
+      box(0.13, 0.15, 0.09, p.pack, [0.26 * a, 0.05, 0.02]),
+      box(0.1, 0.13, 0.07, p.pack, [-0.24 * a, 0.05, 0.09]),
+      box(0.08, 0.17, 0.1, p.vest, [-0.26 * a, 0.06, -0.03]),
+      // tapered V torso: narrow waist under a broad 0.5m chest/shoulder bar
+      box(0.44 * a, 0.22, 0.26 * a, p.jacket, [0, 0.26, 0]),
+      box(0.5 * a, 0.3, 0.29 * a, p.jacket, [0, 0.48, 0]),
+      cyl(0.14, 0.14, 0.5, p.jacket, [0, 0.56, 0], [0, 0, Math.PI / 2]),
+      // built-in JPC plate carrier: plates, cummerbund, 3 front mag pouches
+      box(0.36 * a, 0.36, 0.07, p.vest, [0, 0.38, 0.175 * a]),
+      box(0.36 * a, 0.36, 0.06, p.vest, [0, 0.38, -0.175 * a]),
+      box(0.07, 0.3, 0.33 * a, p.vest, [0.19 * a, 0.4, 0]),
+      box(0.07, 0.3, 0.33 * a, p.vest, [-0.19 * a, 0.4, 0]),
+      ...[-0.12, 0, 0.12].map((x) => box(0.1, 0.14, 0.075, p.pack, [x * a, 0.24, 0.225 * a])),
+      box(0.3, 0.07, 0.03, p.pack, [0, 0.54, 0.2 * a]),
+      // deltoid pads + shoulder straps
+      ball(0.098, p.jacket, [0.27 * a, 0.56, 0]),
+      ball(0.098, p.jacket, [-0.27 * a, 0.56, 0]),
+      box(0.1, 0.05, 0.34 * a, p.vest, [0.17 * a, 0.645, 0]),
+      box(0.1, 0.05, 0.34 * a, p.vest, [-0.17 * a, 0.645, 0]),
+      // radio pack + whip antenna behind the left shoulder (+x), neck gaiter
+      box(0.1, 0.13, 0.06, 0x1d1b17, [0.2 * a, 0.5, -0.2 * a]),
+      cyl(0.006, 0.009, 0.36, 0x1d1b17, [0.23 * a, 0.76, -0.21 * a], [0.12, 0, -0.1]),
+      cyl(0.088, 0.102, 0.1, p.vest, [0, 0.66, 0]),
+      // low-profile assault pack + bedroll
+      box(0.4 * a, 0.42, 0.2 * a, p.pack, [0, 0.37, -0.26 * a]),
+      box(0.3, 0.18, 0.09, p.pack, [0, 0.26, -0.39 * a]),
+      box(0.06, 0.46, 0.02, 0x222018, [0.12 * a, 0.37, -0.37 * a]),
+      box(0.06, 0.46, 0.02, 0x222018, [-0.12 * a, 0.37, -0.37 * a]),
+      cyl(0.08, 0.08, 0.42, p.vest, [0, 0.63, -0.26 * a], [0, 0, Math.PI / 2]),
       ...ghillieShag(p, ghillie),
     ]);
   });
@@ -89,41 +107,49 @@ function torso(kind: SoldierKind, p: Palette, key: string, ghillie = false) {
 function head(kind: SoldierKind, p: Palette, key: string, style?: HeadStyle, ghillie = false) {
   return cached(`head-${key}`, () => {
     const g = merge([
-      cyl(0.07, 0.08, 0.1, p.skin, [0, 0.66, 0]),
+      cyl(0.07, 0.08, 0.1, p.skin, [0, 0.62, 0]),
       ball(0.142, p.skin, [0, 0.79, 0]),
       box(0.17, 0.032, 0.02, 0x2a211c, [0, 0.805, 0.137]),
       ...(style ? headgearStyle(style, p, ghillie) : headgear(kind, p)),
     ]);
-    g.translate(0, -0.66, 0);
+    g.translate(0, -0.58, 0);
     return g;
   });
 }
 
 // limb segments hang down -Y from their joint
 const upperArm = (p: Palette, key: string) =>
-  cached(`ua-${key}`, () => merge([ball(0.085, p.jacket, [0, 0, 0]), box(0.13, UPPER, 0.13, p.jacket, [0, -UPPER / 2, 0])]));
+  cached(`ua-${key}`, () => merge([
+    ball(0.088, p.jacket, [0, 0, 0]),
+    cyl(0.072, 0.066, UPPER, p.jacket, [0, -UPPER / 2, 0]),
+    cyl(0.069, 0.069, 0.07, p.vest, [0, -0.05, 0]),
+  ]));
 const foreArm = (p: Palette, key: string) =>
   cached(`fa-${key}`, () =>
     merge([
-      ball(0.065, p.jacket, [0, 0, 0]),
-      box(0.105, FORE - 0.05, 0.105, p.jacket, [0, -(FORE - 0.05) / 2, 0]),
-      box(0.1, 0.11, 0.1, p.glove, [0, -FORE, 0]),
+      ball(0.066, p.jacket, [0, 0, 0]),
+      cyl(0.062, 0.056, FORE - 0.09, p.jacket, [0, -(FORE - 0.09) / 2, 0]),
+      box(0.09, 0.1, 0.05, p.vest, [0, -0.05, -0.045]),
+      cyl(0.054, 0.05, 0.1, p.skin, [0, -FORE + 0.075, 0]),
+      box(0.105, 0.12, 0.105, p.glove, [0, -FORE + 0.01, 0]),
     ]),
   );
 const thigh = (p: Palette, key: string) =>
   cached(`th-${key}`, () =>
     merge([
-      box(0.19, THIGH + 0.04, 0.21, p.pants, [0, -THIGH / 2, 0]),
-      box(0.07, 0.17, 0.19, p.vest, [0, -0.2, 0.03]),
+      box(0.2, THIGH + 0.04, 0.22, p.pants, [0, -THIGH / 2, 0]),
+      box(0.045, 0.15, 0.12, p.vest, [0.118, -0.15, 0]),
+      box(0.045, 0.15, 0.12, p.vest, [-0.118, -0.15, 0]),
     ]),
   );
 const shin = (p: Palette, key: string) =>
   cached(`sh-${key}`, () =>
     merge([
-      ball(0.095, p.pants, [0, 0, 0]),
-      box(0.16, SHIN - 0.04, 0.18, p.pants, [0, -(SHIN - 0.04) / 2, 0]),
-      box(0.17, 0.14, 0.05, p.vest, [0, -0.04, 0.1]),
-      box(0.18, 0.15, 0.3, p.boots, [0, -SHIN + 0.02, 0.05]),
+      ball(0.09, p.pants, [0, 0, 0]),
+      box(0.165, SHIN - 0.04, 0.185, p.pants, [0, -(SHIN - 0.04) / 2, 0]),
+      box(0.15, 0.17, 0.05, p.vest, [0, -0.06, 0.105]),
+      box(0.175, 0.13, 0.29, p.boots, [0, -SHIN + 0.03, 0.055]),
+      box(0.18, 0.045, 0.3, 0x1d1b17, [0, -SHIN - 0.015, 0.055]),
     ]),
   );
 
@@ -210,7 +236,7 @@ export class Soldier {
     const keys = outfitKeys(kind, pal, look?.key ?? kind, look?.head, look?.ghillie);
     this.torsoMesh = add(this.spine, torso(kind, pal, keys.torso, look?.ghillie));
     this.headMesh = add(this.neck, head(kind, pal, keys.head, look?.head, look?.ghillie));
-    this.neck.position.y = 0.66;
+    this.neck.position.y = 0.58;
     this.gun = add(this.gunHolder, gunSkinGeometry(weapon, this.gunSkinId), gunMaterial);
     // visible SAPI plate the left hand shoves into the vest while plating (third person)
     const pShape = new THREE.Shape();
@@ -312,11 +338,11 @@ export class Soldier {
     const bob = Math.abs(Math.cos(this.phase)) * 0.06 * this.amp + Math.sin(this.phase * 0.5) * 0.006;
 
     // hips + spine
-    let hipY = lerp(0.93 - this.amp * 0.08, 0.57, crouch) + bob;
+    let hipY = lerp(0.83 - this.amp * 0.07, 0.55, crouch) + bob;
     hipY = lerp(hipY, 0.2, prone);
     if (ground) hipY = lerp(hipY, 0.55, this.slideK);
     if (drive) hipY = 0.92;
-    if (fall || chute) hipY = 0.93;
+    if (fall || chute) hipY = 0.84;
     let spineX = -o.pitch * 0.55 + crouch * 0.28 + this.run * 0.22 + (o.mz > 0.5 ? this.amp * 0.06 : 0);
     spineX = lerp(spineX, -0.52, this.slideK) + this.tacK * 0.18; // slide leans back, tac-sprint drives forward
     spineX = lerp(spineX, Math.PI / 2 - 0.04, prone);
@@ -324,7 +350,7 @@ export class Soldier {
     if (chute) spineX = 0.05;
     if (drive) spineX = -0.08;
     this.spine.position.set(0, hipY, -crouch * 0.08);
-    this.spine.rotation.set(spineX, Math.sin(this.phase) * 0.09 * this.amp * (1 - prone), o.lean * 0.34 * (1 - prone) + this.slideK * 0.28 + Math.sin(this.phase * 2.2) * 0.01 * (1 - this.amp) * (1 - prone));
+    this.spine.rotation.set(spineX, Math.sin(this.phase) * 0.09 * this.amp * (1 - prone), o.lean * 0.34 * (1 - prone) - o.mx * 0.09 * this.amp * (1 - prone) + this.slideK * 0.28 + Math.sin(this.phase * 2.2) * 0.01 * (1 - this.amp) * (1 - prone));
     this.neck.rotation.x = lerp(-o.pitch * 0.35 - crouch * 0.2, -1.35, prone) - (fall ? 1.1 : 0) + this.plateK * 0.3;
     this.neck.rotation.z = -o.lean * 0.12;
 
@@ -334,7 +360,7 @@ export class Soldier {
     const aim = o.aiming ? 1 : 0;
     const dip = o.reload >= 0 ? Math.sin(Math.min(1, o.reload) * Math.PI) : 0;
     const g = this.gunHolder;
-    g.position.set(lerp(-0.12, -0.06, aim), lerp(0.4, 0.55, aim), 0.3 - this.kick * 0.06);
+    g.position.set(lerp(-0.12, -0.09, aim), lerp(0.4, 0.57, aim), 0.3 - this.kick * 0.06);
     g.position.x = lerp(g.position.x, -0.02, this.run);
     g.position.y = lerp(g.position.y, 0.34, this.run);
     g.position.y = lerp(g.position.y, 0.8, prone);
@@ -358,7 +384,7 @@ export class Soldier {
     const gripZ = GRIP_Z[this.weapon];
     for (let side = 0; side < 2; side++) {
       const s = side === 0 ? 1 : -1; // +X is the soldier's left
-      this.shoulder.set(0.29 * s, 0.55, 0);
+      this.shoulder.set(0.3 * s, 0.57, 0);
       this.pole.set(s, -0.7, -0.4);
       if (prone > 0.5) this.pole.set(s, -0.2, 1);
       if (armed) {
@@ -391,8 +417,8 @@ export class Soldier {
       this.hip.set(0.12 * s, hipY, -crouch * 0.08);
       this.foot.set(
         0.14 * s + crouch * 0.05 * s - o.mx * swing * stride,
-        0.08 + lift * (0.14 + this.run * 0.2) * this.amp,
-        o.mz * swing * stride + crouch * (s > 0 ? 0.24 : -0.26),
+        0.06 + lift * (0.14 + this.run * 0.2) * this.amp,
+        o.mz * swing * stride + crouch * (s > 0 ? 0.24 : -0.26) + (s > 0 ? 0.05 : -0.03) * (1 - this.amp) * (1 - prone),
       );
       this.pole.set(0.12 * s, 0, 1);
       if (crouch > 0.5 && s < 0) this.pole.set(-0.1, -0.6, 1);

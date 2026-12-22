@@ -56,6 +56,30 @@ export const plasterTexture = () =>
       g.fillStyle = grd;
       g.fillRect(x - r, y - r, r * 2, r * 2);
     }
+    // concrete panel seams (aligned to tile edges so the pattern repeats cleanly)
+    g.fillStyle = "rgba(78,70,60,0.20)";
+    for (let i = 0; i <= s; i += 128) {
+      g.fillRect(i - 1, 0, 2, s);
+      g.fillRect(0, i - 1, s, 2);
+    }
+    // vertical rain streaks bleeding down the facade from sills and parapets
+    for (let i = 0; i < 30; i++) {
+      const x = Math.random() * s;
+      const wdt = 1 + Math.random() * 3;
+      const len = 50 + Math.random() * s * 0.8;
+      const grd = g.createLinearGradient(0, 0, 0, len);
+      grd.addColorStop(0, `rgba(88,78,62,${0.10 + Math.random() * 0.13})`);
+      grd.addColorStop(1, "rgba(88,78,62,0)");
+      g.fillStyle = grd;
+      g.fillRect(x, 0, wdt, len);
+    }
+    // dirt grime creeping up from the plinth line (tile v=0 is the face bottom)
+    const grd = g.createLinearGradient(0, s, 0, s * 0.78);
+    grd.addColorStop(0, "rgba(66,56,44,0.30)");
+    grd.addColorStop(0.7, "rgba(66,56,44,0.10)");
+    grd.addColorStop(1, "rgba(66,56,44,0)");
+    g.fillStyle = grd;
+    g.fillRect(0, s * 0.78, s, s * 0.22);
   });
 
 export const brickTexture = () =>
@@ -67,11 +91,25 @@ export const brickTexture = () =>
     for (let row = 0; row < s / h; row++) {
       for (let col = -1; col < s / w + 1; col++) {
         const x = col * w + (row % 2) * (w / 2);
-        g.fillStyle = gray(190 + Math.random() * 60);
+        const r = Math.random();
+        // a few scorched/burnt bricks and spalled faces with pale mortar showing
+        g.fillStyle = r < 0.05 ? gray(96 + Math.random() * 30) : r < 0.09 ? gray(150 + Math.random() * 20) : gray(168 + Math.random() * 82);
         g.fillRect(x + 1, row * h + 1, w - 3, h - 3);
       }
     }
     speckle(g, s, 1400, 120, 230, 2);
+    // shell-pocked patches: clusters of pale exposed mortar where plaster/brick blew out
+    for (let i = 0; i < 7; i++) {
+      const x = Math.random() * s;
+      const y = Math.random() * s;
+      const r = 10 + Math.random() * 26;
+      const grd = g.createRadialGradient(x, y, 0, x, y, r);
+      grd.addColorStop(0, "rgba(214,202,182,0.5)");
+      grd.addColorStop(0.75, "rgba(214,202,182,0.22)");
+      grd.addColorStop(1, "rgba(214,202,182,0)");
+      g.fillStyle = grd;
+      g.fillRect(x - r, y - r, r * 2, r * 2);
+    }
   });
 
 export const roofTexture = () =>
@@ -578,6 +616,37 @@ export const glassTeethTexture = () =>
   );
 
 /** Soft billowing-lobed puff used by the gas border billboards and ground mist. */
+const stencilCache = new Map<string, THREE.CanvasTexture>();
+
+/** Weathered painted stencil (street number / shop sign) on a transparent plate. */
+export function stencilTexture(text: string, fg = "rgba(28,26,24,0.88)") {
+  const key = `${text}|${fg}`;
+  let tex = stencilCache.get(key);
+  if (tex) return tex;
+  const canvas = document.createElement("canvas");
+  canvas.width = 256;
+  canvas.height = 128;
+  const g = canvas.getContext("2d")!;
+  g.clearRect(0, 0, 256, 128);
+  g.font = "900 84px 'Arial Black', Arial, sans-serif";
+  g.textAlign = "center";
+  g.textBaseline = "middle";
+  g.fillStyle = fg;
+  g.fillText(text, 128, 68);
+  // weather the paint away in speckle
+  g.globalCompositeOperation = "destination-out";
+  for (let i = 0; i < 260; i++) {
+    g.fillStyle = `rgba(0,0,0,${0.25 + Math.random() * 0.6})`;
+    g.fillRect(Math.random() * 256, Math.random() * 128, 1 + Math.random() * 3, 1 + Math.random() * 2);
+  }
+  g.globalCompositeOperation = "source-over";
+  tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  stencilCache.set(key, tex);
+  return tex;
+}
+
 export const puffTexture = () =>
   make(
     128,

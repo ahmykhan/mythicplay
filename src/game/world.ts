@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import type { Theme } from "./config";
-import { merge, paint } from "./models";
+import { box, merge, paint } from "./models";
 import * as Tex from "./textures";
 import { TAU, clamp, damp, fbm, hash2, lerp, mulberry32, pick, smoothstep } from "./utils";
 
@@ -39,20 +39,136 @@ export function rampHeight(c: RampCollider, x: number, z: number) {
 const GRID_CELL = 24;
 
 /** A rectangular hole punched through a wall run: centre offset `at`, width `w`, sill/head heights. */
-export interface WallOp { at: number; w: number; y0: number; y1: number; }
+export interface WallOp {
+  at: number; w: number; y0: number; y1: number;
+  /** hinged steel slab instead of tactical wood */
+  steel?: boolean;
+  /** two leaves meeting at the centre (grand entrances) */
+  double?: boolean;
+  /** leave the opening bare (workshop / garage bays) */
+  noDoor?: boolean;
+}
 /** Exterior/interior doorway: 1.6m wide, 2.45m tall, from the floor up. */
-const doorOp = (at: number, y: number): WallOp => ({ at, w: 1.6, y0: y, y1: y + 2.45 });
+const doorOp = (at: number, y: number, steel = false): WallOp => ({ at, w: 1.6, y0: y, y1: y + 2.45, steel });
 /** Standard window: sill 1.05m, head 2.25m, 1.8m wide. */
 const winOp = (at: number, y: number): WallOp => ({ at, w: 1.8, y0: y + 1.05, y1: y + 2.25 });
 
+export type DoorState = "closed" | "ajar" | "open" | "broken";
+
 export interface Door {
+  /** opening centre on the wall line */
   x: number;
   z: number;
   open: boolean;
   amount: number;
+  /** full-open swing (signed); inward sign stored in inAngle */
   angle: number;
+  inAngle: number;
+  /** hinge pivot group; rotation.y = baseYaw + ang */
   group: THREE.Group;
+  baseYaw: number;
   collider: Extract<Collider, { t: "box" }>;
+  mesh: THREE.Mesh;
+  steel: boolean;
+  hp: number;
+  maxHp: number;
+  cracked: boolean;
+  state: DoorState;
+  ang: number;
+  angVel: number;
+  bashT: number;
+  /** hinge shudder impulse 0..1 from bullet/blast hits */
+  shake: number;
+  /** paired leaf index for double doors, else -1 */
+  partner: number;
+  baseY: number;
+  along: "x" | "z";
+  leafW: number;
+  leafH: number;
+  /** bullet-hole scorch decals parented to the slab (ring of last 3) */
+  scorch: THREE.Mesh[];
+  scorchIdx: number;
+}
+
+export interface Ladder {
+  x: number; z: number; y0: number; y1: number;
+  /** outward normal from the wall face */
+  nx: number; nz: number;
+}
+
+const DOOR_OPEN_ANG = 1.85;
+const DOOR_WOOD_HP = 110;
+const DOOR_STEEL_HP = 240;
+const doorMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+const scorchGeo = new THREE.PlaneGeometry(0.14, 0.14);
+const scorchMat = new THREE.MeshBasicMaterial({
+  map: undefined, color: 0x100c08, transparent: true, opacity: 0.85, depthWrite: false,
+  polygonOffset: true, polygonOffsetFactor: -2,
+});
+const doorGeoCache = new Map<string, THREE.BufferGeometry>();
+
+/**
+ * Door leaf geometry in hinge space: hinge at the origin, slab extends +X,
+ * rises 0..h, thickness centred on z=0. Recessed panels, kick plates, lever
+ * handles, latch and hinge barrels are baked in as vertex-coloured boxes.
+ * The cracked variant adds fracture streaks, an impact blotch and splinters.
+ */
+function doorSlabGeometry(steel: boolean, cracked: boolean, w: number, h: number) {
+  const key = `${steel ? "s" : "w"}${cracked ? "c" : "i"}:${w.toFixed(2)}x${h.toFixed(2)}`;
+  let g = doorGeoCache.get(key);
+  if (g) return g;
+  const slabC = steel ? 0x5f686f : 0x8a6844;
+  const panelC = steel ? 0x495057 : 0x75573a;
+  const kickC = steel ? 0x394048 : 0x4a3a28;
+  const dark = 0x23252a;
+  const parts = [
+    box(w, h, 0.08, slabC, [w / 2, h / 2, 0]),
+    box(w * 0.06, h * 0.86, 0.02, panelC, [w / 2, h / 2, 0.048]),
+    box(w * 0.06, h * 0.86, 0.02, panelC, [w / 2, h / 2, -0.048]),
+    box(w * 0.62, h * 0.3, 0.018, panelC, [w / 2, h * 0.28, 0.048]),
+    box(w * 0.62, h * 0.3, 0.018, panelC, [w / 2, h * 0.28, -0.048]),
+    box(w * 0.62, h * 0.3, 0.018, panelC, [w / 2, h * 0.68, 0.048]),
+    box(w * 0.62, h * 0.3, 0.018, panelC, [w / 2, h * 0.68, -0.048]),
+    box(w * 0.9, 0.2, 0.02, kickC, [w / 2, 0.15, 0.048]),
+    box(w * 0.9, 0.2, 0.02, kickC, [w / 2, 0.15, -0.048]),
+    // lever handles both faces + latch edge
+    box(0.05, 0.19, 0.02, dark, [w - 0.14, 1.02, 0.05]),
+    box(0.05, 0.19, 0.02, dark, [w - 0.14, 1.02, -0.05]),
+    box(0.035, 0.035, 0.06, dark, [w - 0.14, 1.04, 0.07]),
+    box(0.035, 0.035, 0.06, dark, [w - 0.14, 1.04, -0.07]),
+    box(0.17, 0.035, 0.035, dark, [w - 0.21, 1.06, 0.095], [0, 0, 0.18]),
+    box(0.17, 0.035, 0.035, dark, [w - 0.21, 1.06, -0.095], [0, 0, 0.18]),
+    box(0.03, 0.13, 0.09, 0x2c2e33, [w - 0.015, 1.02, 0]),
+    // hinge barrels on the pivot edge
+    box(0.07, 0.17, 0.11, dark, [0.03, h * 0.22, 0]),
+    box(0.07, 0.17, 0.11, dark, [0.03, h * 0.8, 0]),
+  ];
+  if (cracked) {
+    const crackC = steel ? 0x22262c : 0x2a1f14;
+    const blotchC = steel ? 0x3d434b : 0x66492c;
+    parts.push(
+      box(w * 0.34, h * 0.22, 0.012, blotchC, [w * 0.55, h * 0.46, 0.052], [0, 0, 0.4]),
+      box(w * 0.34, h * 0.22, 0.012, blotchC, [w * 0.55, h * 0.46, -0.052], [0, 0, 0.4]),
+      box(0.028, h * 0.42, 0.012, crackC, [w * 0.42, h * 0.52, 0.054], [0, 0, 0.5]),
+      box(0.028, h * 0.34, 0.012, crackC, [w * 0.42, h * 0.52, -0.054], [0, 0, 0.5]),
+      box(0.022, h * 0.3, 0.012, crackC, [w * 0.66, h * 0.34, 0.054], [0, 0, -0.65]),
+      box(0.022, h * 0.26, 0.012, crackC, [w * 0.3, h * 0.68, 0.054], [0, 0, 0.9]),
+      // the leaf has shifted on its hinges: top corner dropped and split
+      box(w * 0.3, h * 0.16, 0.084, slabC, [w * 0.84, h * 0.93, 0], [0, 0, -0.07]),
+    );
+    if (steel) {
+      parts.push(box(0.2, 0.26, 0.03, 0x495057, [w * 0.82, 0.14, 0.05], [0.55, 0, 0.2]));
+    } else {
+      parts.push(
+        box(0.035, 0.26, 0.035, 0xa3805c, [w * 0.45, 0.04, 0], [0, 0, 0.85]),
+        box(0.03, 0.2, 0.03, 0x8a6844, [w * 0.62, 0.03, 0.01], [0, 0, -0.7]),
+        box(0.03, 0.17, 0.03, 0x75573a, [w * 0.78, 0.05, -0.01], [0, 0, 1.1]),
+      );
+    }
+  }
+  g = merge(parts);
+  doorGeoCache.set(key, g);
+  return g;
 }
 
 export type GlassStage = "intact" | "cracked" | "broken";
@@ -189,6 +305,8 @@ export class World {
   readonly doors: Door[] = [];
   /** breakable window panes: no movement collider (body/bullet/throwable checks shatter them) */
   readonly glass: GlassPane[] = [];
+  /** Climbable facade ladders (mantle onto the roof from the ground). */
+  readonly ladders: Ladder[] = [];
   /** stair endpoints for bot floor routing: bottom and top of every flight, in build order */
   readonly stairNodes: { x: number; y: number; z: number }[] = [];
   private readonly grid = new Map<number, Collider[]>();
@@ -459,6 +577,20 @@ export class World {
     const yHi = sign > 0 ? yTop : yBottom;
     if (along === "x") this.addRamp(lo, hi, z - width / 2, z + width / 2, yLo, yHi, "x");
     else this.addRamp(x - width / 2, x + width / 2, lo, hi, yLo, yHi, "z");
+    // handrails: balusters + sloped top rail along both edges of the flight
+    for (const sideOff of [-1, 1]) {
+      const off = (sideOff * width) / 2 - sideOff * 0.07;
+      const pt = (t: number) => (along === "x"
+        ? [x + sign * run * t, lerp(yBottom, yTop, t), z + off] as [number, number, number]
+        : [x + off, lerp(yBottom, yTop, t), z + sign * run * t] as [number, number, number]);
+      const [ax, ay, az] = pt(0);
+      const [bx, by, bz] = pt(1);
+      this.beam(ax, ay + 0.95, az, bx, by + 0.95, bz, 0.055, mat, color);
+      for (const t of [0, 0.33, 0.66, 1]) {
+        const [px, py, pz] = pt(t);
+        this.block(mat, px, py + 0.47, pz, 0.055, 0.95, 0.055, color, false);
+      }
+    }
     this.stairNodes.push({ x, y: yBottom, z }, { x: endX, y: yTop, z: endZ });
   }
 
@@ -481,7 +613,7 @@ export class World {
    * genuinely open for movement and bullets, never painted on.
    * Runs along X (side walls S/N) or Z (E/W); openings are offset from centre.
    */
-  private wallRun(cx: number, cz: number, yB: number, yT: number, along: "x" | "z", length: number, thick: number, mat: string, color: number, openings: WallOp[] = []) {
+  private wallRun(cx: number, cz: number, yB: number, yT: number, along: "x" | "z", length: number, thick: number, mat: string, color: number, openings: WallOp[] = [], inDir = 1) {
     const ops = [...openings].sort((a, b) => a.at - b.at);
     const piece = (a: number, b: number, ya: number, yb: number) => {
       if (b - a < 0.02 || yb - ya < 0.02) return;
@@ -497,11 +629,29 @@ export class World {
       piece(cur, a, yB, yT);
       piece(a, b, yB, o.y0); // sill
       piece(a, b, o.y1, yT); // header
-      // window openings (raised sill) get a breakable pane; doorways stay open
+      // window openings (raised sill) get a breakable pane; doorways get a hinged leaf
       if (o.y0 > yB + 0.5 && o.y1 - o.y0 > 0.5) {
         const midY = (o.y0 + o.y1) / 2;
         if (along === "x") this.addGlass(cx + o.at, midY, cz, o.w, o.y1 - o.y0, "x");
         else this.addGlass(cx, midY, cz + o.at, o.w, o.y1 - o.y0, "z");
+        // dressed opening: protruding sill ledge, header lintel, dark steel mullions
+        if (along === "x") {
+          this.block("concrete", cx + o.at, o.y0 - 0.04, cz, o.w + 0.2, 0.08, thick + 0.18, 0x9a958a, false);
+          this.block("concrete", cx + o.at, o.y1 + 0.05, cz, o.w + 0.2, 0.14, thick + 0.1, 0x77694f, false);
+          this.block("metal", cx + o.at, midY, cz, 0.07, o.y1 - o.y0, 0.06, 0x2c2c30, false);
+          this.block("metal", cx + o.at, midY, cz, o.w, 0.06, 0.06, 0x2c2c30, false);
+        } else {
+          this.block("concrete", cx, o.y0 - 0.04, cz + o.at, thick + 0.18, 0.08, o.w + 0.2, 0x9a958a, false);
+          this.block("concrete", cx, o.y1 + 0.05, cz + o.at, thick + 0.1, 0.14, o.w + 0.2, 0x77694f, false);
+          this.block("metal", cx, midY, cz + o.at, 0.06, o.y1 - o.y0, 0.07, 0x2c2c30, false);
+          this.block("metal", cx, midY, cz + o.at, 0.06, 0.06, o.w, 0x2c2c30, false);
+        }
+      } else if (o.y0 <= yB + 0.5 && o.y1 - o.y0 > 1.2 && !o.noDoor && (o.double || o.w <= 2.3)) {
+        // real doorway: framed jamb + hinged slab (wide garage bays stay open)
+        this.spawnDoorOpening(
+          along === "x" ? cx + o.at : cx, along === "x" ? cz : cz + o.at,
+          along, o.w, o.y0, o.y1, inDir, !!o.steel, !!o.double, thick,
+        );
       }
       cur = b;
     }
@@ -510,10 +660,86 @@ export class World {
 
   /** Four-sided building shell with flush outer faces; S/N walls span the full width. */
   private outerWalls(cx: number, cz: number, yB: number, yT: number, W: number, D: number, T: number, mat: string, color: number, sides: Partial<Record<Side, WallOp[]>> = {}) {
-    this.wallRun(cx, cz - (D / 2 - T / 2), yB, yT, "x", W, T, mat, color, sides.S);
-    this.wallRun(cx, cz + (D / 2 - T / 2), yB, yT, "x", W, T, mat, color, sides.N);
-    this.wallRun(cx - (W / 2 - T / 2), cz, yB, yT, "z", D - 2 * T, T, mat, color, sides.W);
-    this.wallRun(cx + (W / 2 - T / 2), cz, yB, yT, "z", D - 2 * T, T, mat, color, sides.E);
+    // doors swing toward the interior: S wall -> +z, N wall -> -z, W wall -> +x, E wall -> -x
+    this.wallRun(cx, cz - (D / 2 - T / 2), yB, yT, "x", W, T, mat, color, sides.S, 1);
+    this.wallRun(cx, cz + (D / 2 - T / 2), yB, yT, "x", W, T, mat, color, sides.N, -1);
+    this.wallRun(cx - (W / 2 - T / 2), cz, yB, yT, "z", D - 2 * T, T, mat, color, sides.W, 1);
+    this.wallRun(cx + (W / 2 - T / 2), cz, yB, yT, "z", D - 2 * T, T, mat, color, sides.E, -1);
+  }
+
+  /**
+   * One hinged door leaf in a doorway. (ocx,ocz) is the opening centre on the
+   * wall line; [a0,a1] is the leaf's span measured along the wall from that
+   * centre. `hingeLow` puts the pivot at the a0 end (the panel then extends
+   * toward a1); the swing sign is derived from the wall axis so the leaf
+   * always opens toward the interior side the caller asked for.
+   */
+  private spawnDoorLeaf(o: {
+    ocx: number; ocz: number; along: "x" | "z"; a0: number; a1: number;
+    y0: number; y1: number; thick: number; steel: boolean; hingeLow: boolean;
+  }): number {
+    const leafW = Math.max(0.3, o.a1 - o.a0 - 0.03);
+    const leafH = Math.max(0.5, o.y1 - o.y0 - 0.06);
+    const angle = (o.along === "x" ? -1 : 1) * DOOR_OPEN_ANG;
+    const baseYaw = o.along === "x" ? (o.hingeLow ? 0 : Math.PI) : o.hingeLow ? -Math.PI / 2 : Math.PI / 2;
+    const hedge = o.hingeLow ? o.a0 : o.a1;
+    const hx = o.along === "x" ? o.ocx + hedge : o.ocx;
+    const hz = o.along === "x" ? o.ocz : o.ocz + hedge;
+    const group = new THREE.Group();
+    group.position.set(hx, o.y0, hz);
+    group.rotation.y = baseYaw;
+    const mesh = new THREE.Mesh(doorSlabGeometry(o.steel, false, leafW, leafH), doorMat);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    group.add(mesh);
+    this.group.add(group);
+    const half = o.thick / 2 + 0.05;
+    const collider: Extract<Collider, { t: "box" }> = o.along === "x"
+      ? { t: "box", minX: o.ocx + o.a0 + 0.03, maxX: o.ocx + o.a1 - 0.03, minY: o.y0 - 0.2, maxY: o.y0 + leafH + 0.25, minZ: o.ocz - half, maxZ: o.ocz + half }
+      : { t: "box", minX: o.ocx - half, maxX: o.ocx + half, minY: o.y0 - 0.2, maxY: o.y0 + leafH + 0.25, minZ: o.ocz + o.a0 + 0.03, maxZ: o.ocz + o.a1 - 0.03 };
+    this.colliders.push(collider);
+    const maxHp = o.steel ? DOOR_STEEL_HP : DOOR_WOOD_HP;
+    this.doors.push({
+      x: o.ocx, z: o.ocz, open: false, amount: 0, angle, inAngle: angle,
+      group, baseYaw, collider, mesh, steel: o.steel, hp: maxHp, maxHp, cracked: false,
+      state: "closed", ang: 0, angVel: 0, bashT: 0, shake: 0, partner: -1,
+      baseY: o.y0, along: o.along, leafW, leafH, scorch: [], scorchIdx: 0,
+    });
+    return this.doors.length - 1;
+  }
+
+  /**
+   * Fill a doorway with framed jamb trim and one leaf (or a paired double).
+   * `inDir` is the sign of the interior normal the leaves swing toward
+   * (+z for x-walls, +x for z-walls).
+   */
+  private spawnDoorOpening(
+    ocx: number, ocz: number, along: "x" | "z", w: number, y0: number, y1: number,
+    inDir: number, steel: boolean, double: boolean, thick = 0.3,
+  ) {
+    const bucket = steel ? "metal" : "wood";
+    const trimC = steel ? 0x3c4046 : 0x5f4630;
+    const midY = (y0 + y1) / 2;
+    if (along === "x") {
+      this.block(bucket, ocx - w / 2 - 0.03, midY, ocz, 0.16, y1 - y0 + 0.12, thick + 0.14, trimC, false);
+      this.block(bucket, ocx + w / 2 + 0.03, midY, ocz, 0.16, y1 - y0 + 0.12, thick + 0.14, trimC, false);
+      this.block(bucket, ocx, y1 + 0.03, ocz, w + 0.38, 0.18, thick + 0.14, trimC, false);
+      this.block("metal", ocx, y0 + 0.02, ocz, w + 0.05, 0.05, thick + 0.16, 0x3a3d42, false);
+    } else {
+      this.block(bucket, ocx, midY, ocz - w / 2 - 0.03, thick + 0.14, y1 - y0 + 0.12, 0.16, trimC, false);
+      this.block(bucket, ocx, midY, ocz + w / 2 + 0.03, thick + 0.14, y1 - y0 + 0.12, 0.16, trimC, false);
+      this.block(bucket, ocx, y1 + 0.03, ocz, thick + 0.14, 0.18, w + 0.38, trimC, false);
+      this.block("metal", ocx, y0 + 0.02, ocz, thick + 0.16, 0.05, w + 0.05, 0x3a3d42, false);
+    }
+    const hingeLow = inDir > 0;
+    if (double) {
+      const i0 = this.spawnDoorLeaf({ ocx, ocz, along, a0: -w / 2, a1: -0.035, y0, y1, thick, steel, hingeLow });
+      const i1 = this.spawnDoorLeaf({ ocx, ocz, along, a0: 0.035, a1: w / 2, y0, y1, thick, steel, hingeLow: !hingeLow });
+      this.doors[i0].partner = i1;
+      this.doors[i1].partner = i0;
+    } else {
+      this.spawnDoorLeaf({ ocx, ocz, along, a0: -w / 2, a1: w / 2, y0, y1, thick, steel, hingeLow });
+    }
   }
 
   /** Floor/roof slab (0.25m thick) with rectangular stairwell cutouts. */
@@ -546,12 +772,29 @@ export class World {
     this.block(mat, cx, y, cz + D / 2 - t / 2, W, h, t, color);
     this.block(mat, cx - W / 2 + t / 2, y, cz, t, h, D - 2 * t, color);
     this.block(mat, cx + W / 2 - t / 2, y, cz, t, h, D - 2 * t, color);
+    // darker coping cap stones overhanging the parapet top
+    const cap = new THREE.Color(color).multiplyScalar(0.68).getHex();
+    const cy = topY + h + 0.04;
+    this.block(mat, cx, cy, cz - D / 2 + t / 2, W + 0.08, 0.09, t + 0.14, cap, false);
+    this.block(mat, cx, cy, cz + D / 2 - t / 2, W + 0.08, 0.09, t + 0.14, cap, false);
+    this.block(mat, cx - W / 2 + t / 2, cy, cz, t + 0.14, 0.09, D + 0.08, cap, false);
+    this.block(mat, cx + W / 2 - t / 2, cy, cz, t + 0.14, 0.09, D + 0.08, cap, false);
   }
 
   /** Straight railing / half-cover wall segment. */
   private railing(cx: number, cz: number, y: number, along: "x" | "z", length: number, mat: string, color: number, h = 1.05) {
-    if (along === "x") this.block(mat, cx, y + h / 2, cz, length, h, 0.12, color);
-    else this.block(mat, cx, y + h / 2, cz, 0.12, h, length, color);
+    // solid lower panel stays the cover collider; posts + a top rail proud of
+    // both faces give it a built railing read without changing the hitbox
+    const n = Math.max(2, Math.round(length / 1.1));
+    if (along === "x") {
+      this.block(mat, cx, y + h / 2, cz, length, h, 0.12, color);
+      this.block(mat, cx, y + h + 0.035, cz, length, 0.07, 0.2, color, false);
+      for (let i = 0; i <= n; i++) this.block(mat, cx - length / 2 + (length * i) / n, y + h / 2, cz, 0.1, h, 0.2, color, false);
+    } else {
+      this.block(mat, cx, y + h / 2, cz, 0.12, h, length, color);
+      this.block(mat, cx, y + h + 0.035, cz, 0.2, 0.07, length, color, false);
+      for (let i = 0; i <= n; i++) this.block(mat, cx, y + h / 2, cz - length / 2 + (length * i) / n, 0.2, h, 0.1, color, false);
+    }
   }
 
   /** Loot socket on a floor: exactly floorY + 0.15 per the loot spec. */
@@ -589,12 +832,23 @@ export class World {
     const backMap: Record<Side, Side> = { S: "N", N: "S", E: "W", W: "E" };
     const back: Side = backMap[door];
     const sides: Partial<Record<Side, WallOp[]>> = {};
-    sides[door] = [doorOp(0, floor)];
+    sides[door] = [doorOp(0, floor, mat === "metal")];
     sides[back] = [winOp(0, floor)];
     this.outerWalls(x, z, floor, top, w, d, 0.25, mat, tint, sides);
     this.slab(x, z, top + 0.25, w + 0.5, d + 0.5, "roof", roof);
     this.parapet(x, z, top + 0.25, w + 0.5, d + 0.5, 0.35, mat, tint);
     this.block("wood", x - w / 4, floor + 0.45, z + d / 4, 1.5, 0.9, 0.5, 0x8a6a48, false);
+    // chunky corner boards + a drainpipe on the door face
+    for (const sx of [-1, 1]) for (const sz of [-1, 1])
+      this.block("wood", x + (sx * w) / 2, base + 1.45, z + (sz * d) / 2, 0.18, 2.9, 0.18, 0x5f4a34, false);
+    const dOutX = door === "E" ? 1 : door === "W" ? -1 : 0;
+    const dOutZ = door === "S" ? -1 : door === "N" ? 1 : 0;
+    const dAlong = dOutZ !== 0 ? w / 2 : d / 2;
+    this.drainpipe(
+      x + dOutX * (dOutX ? w / 2 + 0.2 : dAlong - 0.45) + (dOutZ ? dAlong - 0.45 : 0) * (door === "S" ? 1 : door === "N" ? 1 : 0),
+      z + dOutZ * (dOutZ ? d / 2 + 0.2 : dAlong - 0.45) + (dOutX ? dAlong - 0.45 : 0),
+      base + 0.15, top - 0.35,
+    );
     this.footprints.push({ x, z, w, d, color: roof, house: true });
   }
 
@@ -626,12 +880,107 @@ export class World {
     return paint(g, color);
   }
 
+  /** Sloped/crossing beam between two points (handrails, awning struts), merged static trim. */
+  private beam(ax: number, ay: number, az: number, bx: number, by: number, bz: number, thick: number, bucket: string, color: number) {
+    const dx = bx - ax, dy = by - ay, dz = bz - az;
+    const len = Math.hypot(dx, dy, dz);
+    if (len < 0.01) return;
+    const g = new THREE.BoxGeometry(thick, len, thick);
+    const dir = new THREE.Vector3(dx / len, dy / len, dz / len);
+    g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir));
+    g.translate((ax + bx) / 2, (ay + by) / 2, (az + bz) / 2);
+    this.add(bucket, paint(g, color));
+  }
+
+  /** Exterior drainpipe with a shoe at the bottom. */
+  private drainpipe(x: number, z: number, y0: number, y1: number) {
+    this.block("metal", x, (y0 + y1) / 2, z, 0.09, y1 - y0, 0.09, 0x4a4d52, false);
+    this.block("metal", x, y0 + 0.12, z, 0.13, 0.24, 0.13, 0x3c4046, false);
+  }
+
+  /**
+   * Facade ladder: rails + rungs on the wall face (outward normal nx,nz) and a
+   * climbable registered in `ladders` — jumping at it mantles to the top.
+   */
+  private ladder(x: number, z: number, y0: number, y1: number, nx: number, nz: number) {
+    const ox = nx * 0.26, oz = nz * 0.26;
+    for (const sgn of [-1, 1])
+      this.block("metal", x + ox - nz * sgn * 0.26, (y0 + y1) / 2, z + oz + nx * sgn * 0.26, 0.06, y1 - y0, 0.06, 0x707880, false);
+    const n = Math.floor((y1 - y0) / 0.32);
+    for (let i = 0; i <= n; i++) {
+      const ry = y0 + 0.3 + i * 0.32;
+      if (ry > y1 - 0.15) break;
+      if (nx !== 0) this.block("metal", x + ox, ry, z + oz, 0.05, 0.05, 0.56, 0x8a959e, false);
+      else this.block("metal", x + ox, ry, z + oz, 0.56, 0.05, 0.05, 0x8a959e, false);
+    }
+    this.ladders.push({ x, z, y0, y1, nx, nz });
+  }
+
+  /**
+   * Rooftop dressing: HVAC unit with fan grille, capped vent pipes, a
+   * penthouse bulkhead with a steel access door, and a satellite dish.
+   * Positions avoid the given rects (stairwell holes, existing blocks/loot).
+   */
+  private roofProps(cx: number, cz: number, roofY: number, w: number, d: number, tint: number, avoid: { x0: number; x1: number; z0: number; z1: number }[] = []) {
+    const rng = mulberry32((((cx * 73856093) | 0) ^ ((cz * 19349663) | 0) ^ 0x5f3759df) >>> 0);
+    const spot = (margin: number): [number, number] => {
+      for (let k = 0; k < 24; k++) {
+        const x = cx + (rng() - 0.5) * (w - 5);
+        const z = cz + (rng() - 0.5) * (d - 5);
+        if (!avoid.some((r) => x > r.x0 - margin && x < r.x1 + margin && z > r.z0 - margin && z < r.z1 + margin)) return [x, z];
+      }
+      return [cx, cz];
+    };
+    // HVAC box with a dark fan disc on top
+    const [hx, hz] = spot(1.6);
+    this.block("metal", hx, roofY + 0.45, hz, 2.1, 0.9, 1.4, 0x8a959e);
+    const fan = new THREE.CylinderGeometry(0.46, 0.46, 0.08, 14);
+    fan.translate(hx, roofY + 0.93, hz);
+    this.add("metal", paint(fan, 0x23262a));
+    const hub = new THREE.CylinderGeometry(0.12, 0.12, 0.1, 8);
+    hub.translate(hx, roofY + 0.95, hz);
+    this.add("metal", paint(hub, 0x394048));
+    this.block("metal", hx, roofY + 0.48, hz + 0.72, 1.7, 0.42, 0.05, 0x394048, false);
+    // vent pipes with rain caps (colliders match)
+    for (let i = 0; i < 3; i++) {
+      const [vx, vz] = spot(0.5);
+      const vh = 0.7 + rng() * 0.5;
+      const pipe = new THREE.CylinderGeometry(0.09, 0.11, vh, 8);
+      pipe.translate(vx, roofY + vh / 2, vz);
+      this.add("metal", paint(pipe, 0x9aa3ab));
+      const cap = new THREE.CylinderGeometry(0.18, 0.18, 0.06, 8);
+      cap.translate(vx, roofY + vh + 0.13, vz);
+      this.add("metal", paint(cap, 0x6a737c));
+      this.colliders.push({ t: "cyl", x: vx, z: vz, r: 0.13, minY: roofY, maxY: roofY + vh + 0.16 });
+    }
+    // penthouse bulkhead + steel door on its south face
+    const [bx, bz] = spot(1.8);
+    this.block("plaster", bx, roofY + 1.15, bz, 2.4, 2.3, 2.1, tint);
+    this.block("concrete", bx, roofY + 2.36, bz, 2.62, 0.12, 2.32, 0x6e6a62);
+    const pdoor = new THREE.Mesh(doorSlabGeometry(true, false, 0.95, 2.05), doorMat);
+    pdoor.position.set(bx - 0.475, roofY + 0.06, bz - 1.06);
+    pdoor.rotation.y = Math.PI;
+    pdoor.castShadow = true;
+    this.group.add(pdoor);
+    // satellite dish on a short post
+    const [dx, dz] = spot(0.6);
+    const post = new THREE.CylinderGeometry(0.05, 0.06, 1.0, 8);
+    post.translate(dx, roofY + 0.5, dz);
+    this.add("metal", paint(post, 0x707880));
+    const dish = new THREE.CylinderGeometry(0.58, 0.18, 0.2, 14);
+    dish.rotateX(-0.85);
+    dish.translate(dx, roofY + 1.15, dz);
+    this.add("metal", paint(dish, 0xb9bfc4));
+    this.colliders.push({ t: "cyl", x: dx, z: dz, r: 0.1, minY: roofY, maxY: roofY + 1.0 });
+  }
+
   private house(cx: number, cz: number, w: number, d: number, door: Side, wall: number, roof: number, mat = "plaster") {
     const base = this.getHeight(cx, cz);
     const H = 3.2;
     const T = 0.3;
     const trim = 0x6b4a2c;
-    this.block("concrete", cx, base - 0.2, cz, w + 0.35, 0.46, d + 0.35, 0x8d8579, false);
+    // concrete plinth skirt: 0.12m proud of the walls all round, grime-catching
+    this.block("concrete", cx, base + 0.02, cz, w + 0.24, 0.55, d + 0.24, 0x7d7668, false);
 
     const piece = (s: Side, a: number, b: number, y0: number, y1: number, m: string, color: number, thick: number, solid: boolean) => {
       const mid = (a + b) / 2;
@@ -646,9 +995,6 @@ export class World {
         piece(s, -half, -1.15, 0, H, mat, wall, T, true);
         piece(s, 1.15, half, 0, H, mat, wall, T, true);
         piece(s, -1.15, 1.15, 2.4, H, mat, wall, T, true);
-        piece(s, -1.22, -1.1, 0, 2.4, "wood", trim, T + 0.08, false);
-        piece(s, 1.1, 1.22, 0, 2.4, "wood", trim, T + 0.08, false);
-        piece(s, -1.22, 1.22, 2.36, 2.5, "wood", trim, T + 0.08, false);
       } else if (half >= 2.2) {
         piece(s, -half, -0.85, 0, H, mat, wall, T, true);
         piece(s, 0.85, half, 0, H, mat, wall, T, true);
@@ -658,6 +1004,9 @@ export class World {
         piece(s, -0.95, 0.95, 2.18, 2.27, "wood", trim, T + 0.08, false);
         piece(s, -0.9, -0.82, 1.0, 2.2, "wood", trim, T + 0.06, false);
         piece(s, 0.82, 0.9, 1.0, 2.2, "wood", trim, T + 0.06, false);
+        // dark steel mullions over the pane: centre post + transom rail
+        piece(s, -0.045, 0.045, 1.0, 2.2, "metal", 0x2c2c30, T + 0.06, false);
+        piece(s, -0.85, 0.85, 1.57, 1.65, "metal", 0x2c2c30, T + 0.06, false);
         // breakable pane filling the window (sill 1.0 -> head 2.2, base-relative)
         if (s === "S") this.addGlass(cx, base + 1.6, cz - d / 2, 1.7, 1.2, "x");
         else if (s === "N") this.addGlass(cx, base + 1.6, cz + d / 2, 1.7, 1.2, "x");
@@ -699,55 +1048,119 @@ export class World {
     }
     // ceiling stops bullets and the camera
     this.colliders.push({ t: "box", minX: cx - w / 2, maxX: cx + w / 2, minY: base + H, maxY: base + H + 0.3, minZ: cz - d / 2, maxZ: cz + d / 2 });
-    // hinged door panel in the doorway
-    const hinge = new THREE.Group();
-    const panel = (pw: number, ph: number, pd: number, ox: number, oz: number) => {
-      const g = new THREE.BoxGeometry(pw, ph, pd);
-      g.translate(ox, 1.2, oz);
-      const mesh = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ map: Tex.woodTexture(), color: 0xb08a5a }));
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      hinge.add(mesh);
-      // handle knob near the opening edge
-      const wide = pw > pd;
-      const knob = new THREE.Mesh(
-        new THREE.BoxGeometry(wide ? 0.07 : 0.14, 0.16, wide ? 0.14 : 0.07),
-        new THREE.MeshLambertMaterial({ color: 0x2c2c30 }),
-      );
-      knob.position.set(ox + (wide ? pw * 0.32 : 0), 1.05, oz + (wide ? 0 : pd * 0.32));
-      hinge.add(knob);
-    };
-    let angle = -1.9;
-    let collider: Extract<Collider, { t: "box" }>;
-    let px = cx;
-    let pz = cz;
-    if (door === "S") {
-      hinge.position.set(cx - 1.15, base, cz - d / 2);
-      panel(2.3, 2.4, 0.08, 1.15, 0);
-      pz = cz - d / 2;
-      collider = { t: "box", minX: cx - 1.15, maxX: cx + 1.15, minY: base - 0.2, maxY: base + 2.4, minZ: cz - d / 2 - 0.2, maxZ: cz - d / 2 + 0.2 };
-    } else if (door === "N") {
-      hinge.position.set(cx + 1.15, base, cz + d / 2);
-      panel(2.3, 2.4, 0.08, -1.15, 0);
-      pz = cz + d / 2;
-      collider = { t: "box", minX: cx - 1.15, maxX: cx + 1.15, minY: base - 0.2, maxY: base + 2.4, minZ: cz + d / 2 - 0.2, maxZ: cz + d / 2 + 0.2 };
-    } else if (door === "W") {
-      hinge.position.set(cx - w / 2, base, cz - 1.15);
-      panel(0.08, 2.4, 2.3, 0, 1.15);
-      angle = 1.9;
-      px = cx - w / 2;
-      collider = { t: "box", minX: cx - w / 2 - 0.2, maxX: cx - w / 2 + 0.2, minY: base - 0.2, maxY: base + 2.4, minZ: cz - 1.15, maxZ: cz + 1.15 };
-    } else {
-      hinge.position.set(cx + w / 2, base, cz + 1.15);
-      panel(0.08, 2.4, 2.3, 0, -1.15);
-      angle = 1.9;
-      px = cx + w / 2;
-      collider = { t: "box", minX: cx + w / 2 - 0.2, maxX: cx + w / 2 + 0.2, minY: base - 0.2, maxY: base + 2.4, minZ: cz - 1.15, maxZ: cz + 1.15 };
-    }
-    this.group.add(hinge);
-    this.colliders.push(collider);
-    this.doors.push({ x: px, z: pz, open: false, amount: 0, angle, group: hinge, collider });
+    // paired hinged leaves fill the 2.3m entrance (brick houses get steel slabs)
+    const doorSteel = mat === "brick";
+    if (door === "S") this.spawnDoorOpening(cx, cz - d / 2, "x", 2.3, base, base + 2.4, 1, doorSteel, true, T);
+    else if (door === "N") this.spawnDoorOpening(cx, cz + d / 2, "x", 2.3, base, base + 2.4, -1, doorSteel, true, T);
+    else if (door === "W") this.spawnDoorOpening(cx - w / 2, cz, "z", 2.3, base, base + 2.4, 1, doorSteel, true, T);
+    else this.spawnDoorOpening(cx + w / 2, cz, "z", 2.3, base, base + 2.4, -1, doorSteel, true, T);
 
+    // ---- entrance dressing: cornice band, corner boards, drainpipes, step,
+    // ---- awning, street number, electrical box (all merged static trim)
+    const outX = door === "E" ? 1 : door === "W" ? -1 : 0;
+    const outZ = door === "S" ? -1 : door === "N" ? 1 : 0;
+    const doorAlongX = outZ !== 0;
+    const doorCx = cx + outX * (w / 2);
+    const doorCz = cz + outZ * (d / 2);
+    const alongHalf = doorAlongX ? w / 2 : d / 2;
+    const rng = mulberry32((((cx * 73856093) | 0) ^ ((cz * 19349663) | 0)) >>> 0);
+    // eave cornice: protruding band just under the roof line
+    this.block("concrete", cx, base + H - 0.09, cz - d / 2 - 0.05, w + 0.4, 0.17, 0.38, 0x6b5a48, false);
+    this.block("concrete", cx, base + H - 0.09, cz + d / 2 + 0.05, w + 0.4, 0.17, 0.38, 0x6b5a48, false);
+    this.block("concrete", cx - w / 2 - 0.05, base + H - 0.09, cz, 0.38, 0.17, d + 0.4, 0x6b5a48, false);
+    this.block("concrete", cx + w / 2 + 0.05, base + H - 0.09, cz, 0.38, 0.17, d + 0.4, 0x6b5a48, false);
+    // chunky corner boards
+    for (const sx of [-1, 1]) for (const sz of [-1, 1])
+      this.block("wood", cx + (sx * w) / 2, base + H / 2, cz + (sz * d) / 2, 0.22, H, 0.22, 0x5f4a34, false);
+    // drainpipes flanking the entrance
+    for (const sgn of [-1, 1]) {
+      const px = doorCx + (doorAlongX ? sgn * (alongHalf - 0.45) : 0) + outX * 0.24;
+      const pz = doorCz + (doorAlongX ? 0 : sgn * (alongHalf - 0.45)) + outZ * 0.24;
+      this.drainpipe(px, pz, base + 0.12, base + H - 0.3);
+    }
+    // entrance step + tilted canopy awning on struts
+    this.block("concrete", doorCx + outX * 0.72, base + 0.07, doorCz + outZ * 0.72,
+      doorAlongX ? 3.0 : 1.15, 0.14, doorAlongX ? 1.15 : 3.0, 0x8d8579);
+    const awn = this.boxGeo(doorAlongX ? 3.0 : 1.1, 0.07, doorAlongX ? 1.1 : 3.0, 2.5);
+    if (doorAlongX) awn.rotateX(0.42 * outZ); else awn.rotateZ(-0.42 * outX);
+    awn.translate(doorCx + outX * 0.55, base + 2.6, doorCz + outZ * 0.55);
+    this.add("metal", paint(awn, 0x7a4a3a));
+    for (const sgn of [-1, 1]) {
+      const ax = doorCx + (doorAlongX ? sgn * 1.35 : 0);
+      const az = doorCz + (doorAlongX ? 0 : sgn * 1.35);
+      this.beam(ax + outX * 0.16, base + 2.95, az + outZ * 0.16, ax + outX * 1.02, base + 2.4, az + outZ * 1.02, 0.05, "metal", 0x3c4046);
+    }
+    // painted street number beside the door
+    const num = 3 + (Math.abs(((cx * 31 + cz * 17) | 0)) % 87);
+    const plate = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.62, 0.34),
+      new THREE.MeshLambertMaterial({ map: Tex.stencilTexture(String(num)), transparent: true, alphaTest: 0.08 }),
+    );
+    plate.position.set(doorCx + (doorAlongX ? 1.85 : 0) + outX * 0.19, base + 1.82, doorCz + (doorAlongX ? 0 : 1.85) + outZ * 0.19);
+    plate.rotation.y = Math.atan2(outX, outZ);
+    this.group.add(plate);
+    // electrical meter box + conduit beside the door
+    const ex = doorCx - (doorAlongX ? 1.85 : 0) + outX * 0.24;
+    const ez = doorCz - (doorAlongX ? 0 : 1.85) + outZ * 0.24;
+    this.block("metal", ex, base + 1.42, ez, doorAlongX ? 0.36 : 0.14, 0.5, doorAlongX ? 0.14 : 0.36, 0x707880, false);
+    this.block("metal", ex - outX * 0.06, base + 2.32, ez - outZ * 0.06, 0.06, 1.35, 0.06, 0x4a4d52, false);
+    // ---- interior trim: baseboards, ceiling beams, corner pillars, furniture
+    const bb = (x0: number, z0: number, x1: number, z1: number) => {
+      const len = Math.hypot(x1 - x0, z1 - z0);
+      if (len < 0.1) return;
+      this.block("wood", (x0 + x1) / 2, base + 0.07, (z0 + z1) / 2, Math.abs(x1 - x0) || 0.03, 0.14, Math.abs(z1 - z0) || 0.03, trim, false);
+    };
+    const inX = w / 2 - T / 2, inZ = d / 2 - T / 2;
+    // door-side baseboard splits around the doorway
+    if (door === "S") { bb(cx - inX, cz - inZ + 0.02, cx - 1.25, cz - inZ + 0.02); bb(cx + 1.25, cz - inZ + 0.02, cx + inX, cz - inZ + 0.02); }
+    else if (door === "N") { bb(cx - inX, cz + inZ - 0.02, cx - 1.25, cz + inZ - 0.02); bb(cx + 1.25, cz + inZ - 0.02, cx + inX, cz + inZ - 0.02); }
+    else if (door === "W") { bb(cx - inX + 0.02, cz - inZ, cx - inX + 0.02, cz - 1.25); bb(cx - inX + 0.02, cz + 1.25, cx - inX + 0.02, cz + inZ); }
+    else { bb(cx + inX - 0.02, cz - inZ, cx + inX - 0.02, cz - 1.25); bb(cx + inX - 0.02, cz + 1.25, cx + inX - 0.02, cz + inZ); }
+    if (door !== "S") bb(cx - inX, cz - inZ + 0.02, cx + inX, cz - inZ + 0.02);
+    if (door !== "N") bb(cx - inX, cz + inZ - 0.02, cx + inX, cz + inZ - 0.02);
+    if (door !== "W") bb(cx - inX + 0.02, cz - inZ, cx - inX + 0.02, cz + inZ);
+    if (door !== "E") bb(cx + inX - 0.02, cz - inZ, cx + inX - 0.02, cz + inZ);
+    // exposed ceiling beams under the roof deck
+    if (w >= d) for (const bx of [-w / 4, 0, w / 4]) this.block("wood", cx + bx, base + H - 0.14, cz, 0.17, 0.24, d - 0.6, trim, false);
+    else for (const bz of [-d / 4, 0, d / 4]) this.block("wood", cx, base + H - 0.14, cz + bz, w - 0.6, 0.24, 0.17, trim, false);
+    // interior corner pillars
+    for (const sx of [-1, 1]) for (const sz of [-1, 1])
+      this.block(mat, cx + sx * (w / 2 - 0.42), base + H / 2, cz + sz * (d / 2 - 0.42), 0.24, H, 0.24, wall);
+    // grounded cover furniture along the back wall (clear of the door swing,
+    // the loot spot and the corner crate): locker, shelving, table
+    {
+      const backDist = (doorAlongX ? d / 2 : w / 2) - T / 2 - 0.32;
+      const at = (alongOff: number, dist: number): [number, number] =>
+        doorAlongX ? [cx + alongOff, cz - outZ * dist] : [cx - outX * dist, cz + alongOff];
+      const [lx, lz] = at(-alongHalf * 0.45, backDist);
+      this.block("metal", lx, base + 0.95, lz, doorAlongX ? 0.95 : 0.5, 1.9, doorAlongX ? 0.5 : 0.95, 0x5a6068);
+      if (alongHalf > 3.1) {
+        const [shx, shz] = at(0, backDist + 0.05);
+        this.block("wood", shx, base + 0.75, shz, doorAlongX ? 1.4 : 0.45, 1.5, doorAlongX ? 0.45 : 1.4, 0x8a6a48);
+      }
+      if (alongHalf > 3.4) {
+        const [tx, tz] = at(alongHalf * 0.48, backDist + 0.15);
+        this.block("wood", tx, base + 0.77, tz, doorAlongX ? 1.7 : 0.85, 0.07, doorAlongX ? 0.85 : 1.7, 0xa87f52);
+        for (const ox of [-0.7, 0.7]) for (const oz of [-0.3, 0.3])
+          this.block("wood", tx + (doorAlongX ? ox : oz), base + 0.37, tz + (doorAlongX ? oz : ox), 0.07, 0.74, 0.07, 0x74563a, false);
+      }
+    }
+    // chimney stack + TV aerial on the ridge
+    const chimOff = (rng() - 0.5) * (doorAlongX ? w : d) * 0.45;
+    const chimX = doorAlongX ? cx + chimOff : cx;
+    const chimZ = doorAlongX ? cz : cz + chimOff;
+    this.block("brick", chimX, base + H + rise * 0.55, chimZ, 0.52, 1.3, 0.52, 0x9a5a48, false);
+    this.block("concrete", chimX, base + H + rise * 0.55 + 0.68, chimZ, 0.68, 0.1, 0.68, 0x6e6a62, false);
+    if (rng() < 0.6) {
+      const aOff = -chimOff * 0.7;
+      const ax = doorAlongX ? cx + aOff : cx;
+      const az = doorAlongX ? cz : cz + aOff;
+      const rod = new THREE.CylinderGeometry(0.018, 0.018, 1.5, 6);
+      rod.translate(ax, base + H + rise + 0.7, az);
+      this.add("metal", paint(rod, 0x3c4046));
+      this.block("metal", ax, base + H + rise + 1.3, az, doorAlongX ? 0.85 : 0.04, 0.04, doorAlongX ? 0.04 : 0.85, 0x3c4046, false);
+      this.block("metal", ax, base + H + rise + 1.05, az, doorAlongX ? 0.5 : 0.04, 0.04, doorAlongX ? 0.04 : 0.5, 0x3c4046, false);
+    }
     this.footprints.push({ x: cx, z: cz, w, d, color: roof, house: true });
     this.lootSpots.push(new THREE.Vector3(cx - w * 0.2, base, cz - d * 0.18));
     this.crate(cx + w / 2 - 0.75, cz + d / 2 - 0.75, 0.85);
@@ -926,7 +1339,7 @@ export class World {
     for (let i = 0; i < 2; i++) {
       const yB = fy(i);
       const yT = yB + 3.4;
-      const entrance = i === 0 ? [{ at: 0, w: 2.6, y0: yB, y1: yB + 2.6 }] : [];
+      const entrance = i === 0 ? [{ at: 0, w: 2.6, y0: yB, y1: yB + 2.6, double: true }] : [];
       this.outerWalls(cx, cz, yB, yT, W, D, T, "brick", 0xc9977a, {
         S: [...entrance, ...winRow(yB, 18.5, 5.3, (at) => Math.abs(at) < 3.2)],
         N: winRow(yB, 18.5, 5.3),
@@ -969,6 +1382,18 @@ export class World {
     this.block("concrete", cx - 18, roofTop + 0.4, cz - 12.8, 3.4, 0.8, 2.6, 0x8f8a7e);
     this.block("metal", cx + 6, roofTop + 0.5, cz + 4, 2.2, 1.0, 1.6, 0x77828b);
     this.block("metal", cx - 4, roofTop + 0.4, cz - 6, 1.6, 0.8, 1.4, 0x77828b);
+    // HVAC farm, vent stacks, penthouse and dish (clear of the stairwell holes)
+    this.roofProps(cx, cz, roofTop, W, D, 0xc9977a, [
+      { x0: cx - 20.9, x1: cx - 15.2, z0: cz - 14.3, z1: cz - 10.2 },
+      { x0: cx + 15.2, x1: cx + 20.9, z0: cz + 10.2, z1: cz + 14.3 },
+      { x0: cx - 19.7, x1: cx - 16.3, z0: cz - 14.1, z1: cz - 11.5 },
+      { x0: cx + 4.9, x1: cx + 7.1, z0: cz + 3.2, z1: cz + 4.8 },
+      { x0: cx - 4.8, x1: cx - 3.2, z0: cz - 6.7, z1: cz - 5.3 },
+      { x0: cx - 8.8, x1: cx - 7.2, z0: cz + 5.2, z1: cz + 6.8 },
+      { x0: cx + 9.2, x1: cx + 10.8, z0: cz - 8.8, z1: cz - 7.2 },
+    ]);
+    // external ladder up the west wall to the roof
+    this.ladder(cx - W / 2, cz + 9, base - 0.15, roofTop, -1, 0);
     // entrance canopy, steps, path, flagpole, courtyard hedges
     this.slab(cx, cz - D / 2 - 1.3, fy(0) + 3.05, 9, 2.6, "concrete", 0xa8a294);
     for (const sx of [-4.2, 4.2]) this.block("steel", cx + sx, fy(0) + 1.5, cz - D / 2 - 2.4, 0.22, 3.0, 0.22, 0x8a959e);
@@ -1029,8 +1454,8 @@ export class World {
       const narrow = (at: number): WallOp => ({ at, w: 0.9, y0: yB + 1.05, y1: yB + 2.25 });
       const facadeOps: WallOp[] = [];
       for (const uc of unitC) {
-        if (i === 0) facadeOps.push(doorOp(uc, yB));
-        else facadeOps.push({ at: uc, w: 1.5, y0: yB, y1: yB + 2.25 });
+        if (i === 0) facadeOps.push(doorOp(uc, yB, true));
+        else facadeOps.push({ at: uc, w: 1.5, y0: yB, y1: yB + 2.25, steel: true });
         facadeOps.push(narrow(uc - span / 6 - 0.35), narrow(uc + span / 6 + 0.35));
       }
       const backOps = unitC.map((uc) => winOp(uc, yB));
@@ -1085,6 +1510,14 @@ export class World {
     this.parapet(cx, cz, roofY, W, D, 1.1, mat, tint);
     this.block("metal", cx + W * 0.22, roofY + 0.5, cz - D * 0.2, 2.4, 1.0, 1.8, 0x77828b);
     this.block("concrete", cx - W * 0.2, roofY + 0.35, cz + D * 0.25, 1.8, 0.7, 1.5, 0x9a958a);
+    this.roofProps(cx, cz, roofY, W, D, tint, [
+      { x0: cx + hole.x0, x1: cx + hole.x1, z0: cz + hole.z0, z1: cz + hole.z1 },
+      { x0: cx + W * 0.22 - 1.2, x1: cx + W * 0.22 + 1.2, z0: cz - D * 0.2 - 0.9, z1: cz - D * 0.2 + 0.9 },
+      { x0: cx - W * 0.2 - 0.9, x1: cx - W * 0.2 + 0.9, z0: cz + D * 0.25 - 0.75, z1: cz + D * 0.25 + 0.75 },
+      { x0: cx + W * 0.1 - 0.8, x1: cx + W * 0.1 + 0.8, z0: cz - 0.8, z1: cz + 0.8 },
+    ]);
+    // external ladder up the east end wall to the roof
+    this.ladder(cx + W / 2, cz, this.getHeight(cx + W / 2 + 0.4, cz) - 0.1, roofY, 1, 0);
     this.dropLoot(cx + W * 0.1, roofY, cz); // rooftop — high tier
     this.footprints.push({ x: cx, z: cz, w: W, d: D, color: tint, house: false });
   }
@@ -1102,8 +1535,8 @@ export class World {
       const yB = fy(i);
       const yT = yB + 3.25;
       const facadeOps: WallOp[] = i === 0
-        ? [doorOp(0, yB), winOp(-w / 4, yB), winOp(w / 4, yB)]
-        : [{ at: 0, w: 1.6, y0: yB, y1: yB + 2.25 }, winOp(-w / 4, yB), winOp(w / 4, yB)];
+        ? [doorOp(0, yB, mat === "brick"), winOp(-w / 4, yB), winOp(w / 4, yB)]
+        : [{ at: 0, w: 1.6, y0: yB, y1: yB + 2.25, steel: mat === "brick" }, winOp(-w / 4, yB), winOp(w / 4, yB)];
       const backOps: WallOp[] = [winOp(-w / 4, yB), winOp(w / 4, yB)];
       const endOps: WallOp[] = [winOp(0, yB)];
       const sides: Partial<Record<Side, WallOp[]>> = facade === "N"
@@ -1132,6 +1565,11 @@ export class World {
     this.slab(cx, cz, roofY, w + 0.4, d + 0.4, "roof", 0x6e6a62);
     this.parapet(cx, cz, roofY, w + 0.4, d + 0.4, 0.5, mat, tint);
     this.block("concrete", cx + w * 0.3, roofY + 0.55, cz - d * 0.28, 0.7, 1.1, 0.7, 0x9a958a);
+    this.roofProps(cx, cz, roofY, w + 0.4, d + 0.4, tint, [
+      { x0: cx + w * 0.3 - 0.7, x1: cx + w * 0.3 + 0.7, z0: cz - d * 0.28 - 0.7, z1: cz - d * 0.28 + 0.7 },
+    ]);
+    // external ladder up the east end wall (the roof has no interior stairs)
+    this.ladder(cx + w / 2, cz + d / 4, this.getHeight(cx + w / 2 + 0.4, cz + d / 4) - 0.1, roofY, 1, 0);
     this.dropLoot(cx - w * 0.28, fy(0), cz);
     this.dropLoot(cx + w * 0.3, fy(0), cz);
     this.dropLoot(cx + w * 0.28, fy(1), cz);
@@ -1472,11 +1910,12 @@ export class World {
     this.outerWalls(cx, cz, floor, top, W, D, 0.3, "steel", tint, {
       S: [bay(-W * 0.27), bay(W * 0.27), hiWin(0), hiWin(-W * 0.42), hiWin(W * 0.42)],
       N: [bay(0), hiWin(-W * 0.3), hiWin(W * 0.3)],
-      E: [hiWin(-D * 0.22), hiWin(D * 0.22)],
+      E: [hiWin(-D * 0.22), hiWin(D * 0.22), { at: 0, w: 1.05, y0: floor, y1: floor + 2.3, steel: true }],
       W: [hiWin(-D * 0.22), hiWin(D * 0.22)],
     });
     this.slab(cx, cz, top + 0.25, W + 0.3, D + 0.3, "steel", 0x76828c);
     this.parapet(cx, cz, top + 0.25, W + 0.3, D + 0.3, 0.5, "steel", tint);
+    this.roofProps(cx, cz, top + 0.25, W + 0.3, D + 0.3, tint, []);
 
     // mezzanine along the north wall at +3.8m, stairs at both ends, railed front
     const mezY = base + 3.8;
@@ -1585,11 +2024,12 @@ export class World {
     const kFloor = base + 0.15;
     this.slab(kx, kz, kFloor, 7, 5, "concrete", 0x9a958a);
     this.outerWalls(kx, kz, kFloor, base + 3.3, 7, 5, 0.25, "plaster", 0xd8cfb8, {
-      W: [{ at: 0, w: 3, y0: kFloor, y1: kFloor + 2.5 }, doorOp(1.8, kFloor)],
+      W: [{ at: 0, w: 3, y0: kFloor, y1: kFloor + 2.5 }, doorOp(1.8, kFloor, true)],
       S: [winOp(0, kFloor)],
     });
     this.slab(kx, kz, base + 3.55, 7.4, 5.4, "roof", 0x707578);
     this.parapet(kx, kz, base + 3.55, 7.4, 5.4, 0.5, "plaster", 0xcabfa2);
+    this.roofProps(kx, kz, base + 3.55, 7.4, 5.4, 0xd8cfb8, []);
     this.block("wood", kx + 2.6, kFloor + 0.5, kz, 0.7, 1.0, 3.2, 0x8a6a48);
     this.block("metal", kx - 1, kFloor + 0.8, kz + 1.6, 2.2, 1.6, 0.6, 0x77828b);
     this.dropLoot(kx + 1, kFloor, kz); // kiosk — standard
@@ -2216,9 +2656,25 @@ export class World {
       if (c.position.x > 320) c.position.x = -320;
     }
     this.water.position.y = WATER_Y + Math.sin(this.time * 0.9) * 0.05;
-    for (const d of this.doors) {
-      d.amount = damp(d.amount, d.open ? 1 : 0, 7, dt);
-      d.group.rotation.y = d.amount * d.angle;
+    // door swing: damped ease normally, spring overshoot for ~0.55s after a bash
+    {
+      const dtc = Math.min(dt, 0.05);
+      for (const d of this.doors) {
+        if (d.state === "broken") continue;
+        if (d.bashT > 0) {
+          d.bashT -= dtc;
+          d.angVel += ((d.angle - d.ang) * 90 - d.angVel * 10) * dtc;
+          d.ang += d.angVel * dtc;
+          if (d.bashT <= 0) d.angVel = 0;
+        } else {
+          const target = d.state === "open" ? d.angle : d.state === "ajar" ? d.angle * 0.24 : 0;
+          d.ang = damp(d.ang, target, 7.5, dtc);
+        }
+        if (d.shake > 0.02) d.shake = Math.max(0, d.shake - dtc * 3.2);
+        const shudder = d.shake > 0.02 ? Math.sin(this.time * 65) * d.shake * 0.05 : 0;
+        d.group.rotation.y = d.baseYaw + d.ang + shudder;
+        d.amount = d.angle !== 0 ? clamp(Math.abs(d.ang / d.angle), 0, 1.3) : 0;
+      }
     }
     this.updateGrass(focus.x, focus.z);
   }
@@ -2282,17 +2738,231 @@ export class World {
     }
   }
 
-  toggleDoor(i: number) {
+  /** Snapshot encoding: 0 closed, 1 ajar, 2 open, 3 broken, 4 bashed-open (outward). */
+  doorFlag(d: Door): number {
+    if (d.state === "broken") return 3;
+    if (d.state === "ajar") return 1;
+    if (d.state === "open") return d.angle === d.inAngle ? 2 : 4;
+    return 0;
+  }
+
+  private applyDoorState(d: Door, state: DoorState) {
+    d.state = state;
+    d.open = state === "open";
+    // closed/ajar leaves block movement and bullets; open/broken ones do not
+    d.collider.maxY = state === "closed" || state === "ajar" ? d.baseY + d.leafH + 0.25 : d.collider.minY - 1;
+    if (state === "closed") d.angle = d.inAngle; // next opening swings inward again
+  }
+
+  private setDoorBoth(i: number, state: DoorState) {
     const d = this.doors[i];
-    if (d) this.setDoor(i, !d.open);
+    if (!d || d.state === "broken") return;
+    this.applyDoorState(d, state);
+    if (d.partner >= 0) {
+      const p = this.doors[d.partner];
+      if (p && p.state !== "broken") this.applyDoorState(p, state);
+    }
   }
 
   setDoor(i: number, open: boolean) {
+    this.setDoorBoth(i, open ? "open" : "closed");
+  }
+
+  toggleDoor(i: number) {
     const d = this.doors[i];
-    if (!d || d.open === open) return;
-    d.open = open;
-    // an open door stops blocking movement and bullets
-    d.collider.maxY = open ? d.collider.minY - 1 : d.collider.minY + 2.6;
+    if (!d || d.state === "broken") return;
+    this.setDoorBoth(i, d.state === "closed" ? "open" : "closed");
+  }
+
+  /** Crouch-peek: ease a closed leaf ajar (~25°); release closes it again. */
+  setDoorAjar(i: number, ajar: boolean) {
+    const d = this.doors[i];
+    if (!d || d.state === "broken") return;
+    if (ajar) { if (d.state === "closed") this.setDoorBoth(i, "ajar"); }
+    else if (d.state === "ajar") this.setDoorBoth(i, "closed");
+  }
+
+  /**
+   * Sprint bash: spring-fling a closed leaf open (paired doubles burst
+   * outward together). Returns true when the door was shut and burst.
+   */
+  bashDoor(i: number): boolean {
+    const d = this.doors[i];
+    if (!d || d.state !== "closed") return false;
+    const leaves = d.partner >= 0 ? [d, this.doors[d.partner]] : [d];
+    for (const leaf of leaves) {
+      if (!leaf) continue;
+      if (leaf.partner >= 0) leaf.angle = -leaf.inAngle;
+      leaf.angVel = leaf.angle * 9;
+      leaf.bashT = 0.55;
+      this.applyDoorState(leaf, "open");
+    }
+    return true;
+  }
+
+  /** Apply a snapshot door flag (engine receiveSnapshot path). */
+  setDoorState(i: number, flag: number) {
+    const d = this.doors[i];
+    if (!d) return;
+    if (flag === 3) { this.breakDoor(i); return; }
+    if (d.state === "broken") return;
+    d.angle = flag === 4 ? -d.inAngle : d.inAngle;
+    this.applyDoorState(d, flag === 2 || flag === 4 ? "open" : flag === 1 ? "ajar" : "closed");
+  }
+
+  /** Blow a leaf off its hinges: slab hidden, collider permanently gone. */
+  breakDoor(i: number) {
+    const d = this.doors[i];
+    if (!d || d.state === "broken") return;
+    d.state = "broken";
+    d.open = false;
+    d.hp = 0;
+    d.collider.maxY = d.collider.minY - 1;
+    d.group.visible = false;
+    for (const m of d.scorch) m.removeFromParent();
+    d.scorch.length = 0;
+  }
+
+  /** Bullet/blast damage on a leaf; swaps to the cracked visual below 50% HP. */
+  damageDoor(i: number, dmg: number, nearLock = false) {
+    const d = this.doors[i];
+    if (!d || d.state === "broken") return { frac: 0, broke: false, steel: false, lock: false };
+    d.hp = Math.max(0, d.hp - dmg);
+    d.shake = Math.min(1, d.shake + dmg / 55);
+    const frac = d.hp / d.maxHp;
+    if (frac <= 0.5 && !d.cracked) {
+      d.cracked = true;
+      d.mesh.geometry = doorSlabGeometry(d.steel, true, d.leafW, d.leafH);
+    }
+    // a hit near the latch rattles a shut door ajar
+    let lock = false;
+    if (nearLock && d.state === "closed" && d.hp > 0) {
+      lock = true;
+      this.applyDoorState(d, "ajar");
+      d.angVel = d.angle * 2.4;
+      d.bashT = 0.3;
+      if (d.partner >= 0) {
+        const p = this.doors[d.partner];
+        if (p && p.state === "closed") { this.applyDoorState(p, "ajar"); p.angVel = p.angle * 2.4; p.bashT = 0.3; }
+      }
+    }
+    if (d.hp <= 0) {
+      this.breakDoor(i);
+      return { frac: 0, broke: true, steel: d.steel, lock };
+    }
+    return { frac, broke: false, steel: d.steel, lock };
+  }
+
+  /** Set a leaf's hp fraction from the host's verdict (client-side replica). */
+  applyDoorFrac(i: number, frac: number) {
+    const d = this.doors[i];
+    if (!d || d.state === "broken") return;
+    d.hp = Math.max(0, frac * d.maxHp);
+    if (frac <= 0.5 && !d.cracked) {
+      d.cracked = true;
+      d.mesh.geometry = doorSlabGeometry(d.steel, true, d.leafW, d.leafH);
+    }
+  }
+
+  doorShake(i: number, mag: number) {
+    const d = this.doors[i];
+    if (d) d.shake = Math.min(1, Math.max(d.shake, mag));
+  }
+
+  private readonly doorHitOut = { i: -1, t: 0, x: 0, y: 0, z: 0, lock: false };
+  private readonly scorchTmp = new THREE.Vector3();
+
+  /**
+   * Nearest shut/ajar leaf crossed by a ray (bullet door hits). The returned
+   * object is scratch reused across calls — copy values immediately.
+   * `lock` flags a hit near the latch edge (within 0.42m of the free edge).
+   */
+  raycastDoor(origin: THREE.Vector3, dir: THREE.Vector3, maxDist: number) {
+    const hit = this.doorHitOut;
+    hit.i = -1;
+    hit.t = maxDist;
+    hit.lock = false;
+    for (let i = 0; i < this.doors.length; i++) {
+      const d = this.doors[i];
+      if (d.state !== "closed" && d.state !== "ajar") continue;
+      const dx = d.x - origin.x;
+      const dz = d.z - origin.z;
+      const rr = maxDist + 2.5;
+      if (dx * dx + dz * dz > rr * rr) continue;
+      const c = d.collider;
+      let tn = 0, tf = maxDist, ok = true;
+      const slabs: [number, number, number, number][] = [
+        [origin.x, dir.x, c.minX - 0.02, c.maxX + 0.02],
+        [origin.y, dir.y, d.baseY - 0.05, d.baseY + d.leafH + 0.05],
+        [origin.z, dir.z, c.minZ - 0.02, c.maxZ + 0.02],
+      ];
+      for (const [o, dd, lo, hi] of slabs) {
+        if (Math.abs(dd) < 1e-9) { if (o < lo || o > hi) { ok = false; break; } continue; }
+        let ta = (lo - o) / dd;
+        let tb = (hi - o) / dd;
+        if (ta > tb) { const tmp = ta; ta = tb; tb = tmp; }
+        tn = Math.max(tn, ta);
+        tf = Math.min(tf, tb);
+        if (tn > tf) { ok = false; break; }
+      }
+      if (!ok || tn < 0.05 || tn >= hit.t) continue;
+      hit.i = i;
+      hit.t = tn;
+      hit.x = origin.x + dir.x * tn;
+      hit.y = origin.y + dir.y * tn;
+      hit.z = origin.z + dir.z * tn;
+      const pdx = Math.cos(d.baseYaw);
+      const pdz = -Math.sin(d.baseYaw);
+      const alongDist = (hit.x - d.group.position.x) * pdx + (hit.z - d.group.position.z) * pdz;
+      hit.lock = alongDist > d.leafW - 0.42;
+    }
+    return hit;
+  }
+
+  /** Stick a bullet-hole scorch decal on the leaf at a world point (last 3 kept). */
+  addScorch(i: number, wx: number, wy: number, wz: number) {
+    const d = this.doors[i];
+    if (!d || d.state === "broken") return;
+    if (!scorchMat.map) scorchMat.map = Tex.softDotTexture();
+    let m: THREE.Mesh;
+    if (d.scorch.length < 3) {
+      m = new THREE.Mesh(scorchGeo, scorchMat);
+      m.renderOrder = 2;
+      d.scorch.push(m);
+    } else {
+      m = d.scorch[d.scorchIdx++ % 3];
+    }
+    d.mesh.add(m);
+    d.mesh.updateWorldMatrix(true, false);
+    const local = d.mesh.worldToLocal(this.scorchTmp.set(wx, wy, wz));
+    const front = local.z >= 0;
+    m.position.set(
+      clamp(local.x, 0.04, Math.max(0.05, d.leafW - 0.04)),
+      clamp(local.y, 0.05, Math.max(0.06, d.leafH - 0.05)),
+      front ? 0.056 : -0.056,
+    );
+    m.rotation.set(0, front ? 0 : Math.PI, (i * 1.7 + local.x * 7) % 3.1);
+    m.visible = true;
+  }
+
+  /** Nearest ladder whose top is worth climbing from (x, z, feet y), or null. */
+  ladderAt(x: number, z: number, y: number): Ladder | null {
+    let best: Ladder | null = null;
+    let bd = 1.3;
+    for (const l of this.ladders) {
+      if (y >= l.y1 - 0.6 || l.y1 <= y + 1.4) continue;
+      const dd = Math.hypot(x - l.x, z - l.z);
+      if (dd < bd) { bd = dd; best = l; }
+    }
+    return best;
+  }
+
+  /** True when (x, z) sits inside a roofed footprint (interior audio hints). */
+  isInside(x: number, z: number) {
+    for (const f of this.footprints) {
+      if (f.house && Math.abs(x - f.x) < f.w / 2 && Math.abs(z - f.z) < f.d / 2) return true;
+    }
+    return false;
   }
 
   /** Door panel the eye is looking at within maxDist, or -1. */
@@ -2301,6 +2971,7 @@ export class World {
     let bd = maxDist;
     for (let i = 0; i < this.doors.length; i++) {
       const d = this.doors[i];
+      if (d.state === "broken") continue;
       const dx = d.x - origin.x;
       const dy = 1.2 - origin.y;
       const dz = d.z - origin.z;
@@ -2321,6 +2992,7 @@ export class World {
     let best = -1;
     let bd = r * r;
     this.doors.forEach((d, i) => {
+      if (d.state === "broken") return;
       const dd = (d.x - x) ** 2 + (d.z - z) ** 2;
       if (dd < bd) {
         bd = dd;
@@ -2491,7 +3163,22 @@ export class World {
       pane.stage = "intact";
       this.applyPaneStage(pane, "intact");
     }
-    this.doors.forEach((d, i) => { this.setDoor(i, false); d.amount = 0; d.group.rotation.y = 0; });
+    this.doors.forEach((d) => {
+      d.state = "closed";
+      d.open = false;
+      d.hp = d.maxHp;
+      d.cracked = false;
+      d.mesh.geometry = doorSlabGeometry(d.steel, false, d.leafW, d.leafH);
+      d.group.visible = true;
+      d.ang = 0; d.angVel = 0; d.bashT = 0; d.shake = 0;
+      d.angle = d.inAngle;
+      d.amount = 0;
+      d.collider.maxY = d.baseY + d.leafH + 0.25;
+      d.group.rotation.y = d.baseYaw;
+      for (const m of d.scorch) m.removeFromParent();
+      d.scorch.length = 0;
+      d.scorchIdx = 0;
+    });
   }
 
   /* ------------------------------------------------- spatial hash broadphase */

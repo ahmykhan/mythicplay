@@ -380,8 +380,8 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
         {touch && <div className="flex w-full justify-center gap-1">{weaponCards}</div>}
 
         <div className="text-shadow flex items-baseline gap-2 leading-none">
-          <span className={cn("font-display text-4xl sm:text-5xl short:text-3xl", ammo.mag <= def.mag * 0.25 && "text-[#ff6a55]")}>{ammo.mag}</span>
-          <span className="font-display text-xl text-white/65">/ {ammo.reserve}</span>
+          <span className={cn("ammo-num text-4xl sm:text-5xl short:text-3xl", ammo.mag <= def.mag * 0.25 && "text-[#ff6a55]")}>{ammo.mag}</span>
+          <span className="ammo-num text-xl text-white/65">/ {ammo.reserve}</span>
           <span className="text-[11px] font-bold tracking-[0.2em] text-white/60">{def.mode}</span>
           {touch && <span className="ml-1 min-w-0 self-center [width:92px]">{nadeCard}</span>}
         </div>
@@ -390,7 +390,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
         {hud.feed.length > 0 && (
           <ul className="mb-1 flex flex-col items-start gap-1">
             {hud.feed.map((f) => (
-              <li key={f.id} className="feed flex items-center gap-1.5 whitespace-nowrap rounded-sm bg-black/55 px-2 py-0.5 text-xs font-semibold sm:text-sm">
+              <li key={f.id} className="feed flex items-center gap-1.5 whitespace-nowrap rounded-sm bg-black/55 px-2 py-0.5 text-xs font-semibold sm:text-sm" style={{ borderLeft: "3px solid #f2a900" }}>
                 <span className={f.killer === "You" ? "text-pubg" : "text-[#ffb4a8]"}>{f.killer}</span>
                 <span className="text-white/60">[{f.weapon}] eliminated</span>
                 {f.headshot && <span className="text-[#ff6a55]">◉</span>}

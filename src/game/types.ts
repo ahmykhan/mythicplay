@@ -62,7 +62,8 @@ export type Ev =
   | { k: "flare"; x: number; y: number; z: number }
   | { k: "trophy"; id: number; owner: number; x: number; y: number; z: number; veh: number }
   | { k: "trophyHit"; id: number; left: number }
-  | { k: "respawn"; id: number; x: number; y: number; z: number };
+  | { k: "respawn"; id: number; x: number; y: number; z: number }
+  | { k: "doorHit"; i: number; x: number; y: number; z: number; dx: number; dy: number; dz: number; frac: number; broke: boolean; lock: boolean };
 
 /** Requests a player sends to the host. */
 export type Req =
@@ -70,7 +71,8 @@ export type Req =
   | { k: "shot"; w: number; m: V3; ends: V3[] }
   | { k: "nade"; kind: Nade; p: V3; v: V3 }
   | { k: "heal" }
-  | { k: "door"; i: number; loud?: boolean }
+  | { k: "door"; i: number; loud?: boolean; ajar?: boolean }
+  | { k: "doorHit"; i: number; dmg: number; x: number; y: number; z: number; dx: number; dy: number; dz: number; lock?: boolean }
   | { k: "glass"; i: number; u?: number; v?: number; heavy?: boolean; body?: boolean; dir?: V3 }
   | { k: "airdrop" }
   | { k: "vehHit"; v: number; dmg: number; x: number; y: number; z: number }
@@ -82,7 +84,7 @@ export interface Snapshot {
   a: number[][];
   z: number[];
   v: number[][];
-  /** door open flags, in world order */
+  /** door state flags, in world order: 0 closed, 1 ajar, 2 open, 3 broken, 4 bashed-open (outward) */
   d: number[];
 }
 
