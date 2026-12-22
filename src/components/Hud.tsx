@@ -75,29 +75,33 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
     </button>
   );
 
+  // Stacked full-width rows: in a side-by-side row the second (tactical/smoke)
+  // button's content is wider than its slot and spilled off the right edge.
   const nadeCard = (
-    <div className="flex gap-1">
+    <div className="flex w-full min-w-0 flex-col gap-1">
       <button
         type="button"
         tabIndex={-1}
+        aria-label={hud.lethal === "frag" ? `Throw frag grenade, ${hud.frags} left` : `Throw smoke grenade, ${hud.smokes} left`}
         onPointerDown={(e) => e.preventDefault()}
         onClick={() => game.input.press("lethal")}
-        className="pointer-events-auto flex flex-1 items-center justify-center gap-1 rounded-sm border border-white/20 bg-black/55 px-1.5 py-0.5 text-xs font-bold"
+        className="pointer-events-auto flex w-full min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-sm border border-white/20 bg-black/55 px-1.5 py-0.5 text-xs font-bold"
       >
-        <Icon name="grenade" className="h-4 w-4 text-[#ffb45a]" />
-        {hud.lethal === "frag" ? `FRAG ${hud.frags}` : `SMOKE ${hud.smokes}`}
-        {!touch && <kbd className="rounded bg-white/15 px-1 text-[10px]">G</kbd>}
+        <Icon name="grenade" className="h-4 w-4 shrink-0 text-[#ffb45a]" />
+        <span className="min-w-0 truncate">{hud.lethal === "frag" ? `FRAG ${hud.frags}` : `SMOKE ${hud.smokes}`}</span>
+        {!touch && <kbd className="shrink-0 rounded bg-white/15 px-1 text-[10px]">G</kbd>}
       </button>
       <button
         type="button"
         tabIndex={-1}
+        aria-label={hud.tactical === "frag" ? `Throw frag grenade, ${hud.frags} left` : `Throw smoke grenade, ${hud.smokes} left`}
         onPointerDown={(e) => e.preventDefault()}
         onClick={() => game.input.press("tactical")}
-        className="pointer-events-auto flex flex-1 items-center justify-center gap-1 rounded-sm border border-white/20 bg-black/55 px-1.5 py-0.5 text-xs font-bold"
+        className="pointer-events-auto flex w-full min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-sm border border-white/20 bg-black/55 px-1.5 py-0.5 text-xs font-bold"
       >
-        <Icon name="grenade" className="h-4 w-4 text-[#c9ced3]" />
-        {hud.tactical === "frag" ? `FRAG ${hud.frags}` : `SMOKE ${hud.smokes}`}
-        {!touch && <kbd className="rounded bg-white/15 px-1 text-[10px]">T</kbd>}
+        <Icon name="grenade" className="h-4 w-4 shrink-0 text-[#c9ced3]" />
+        <span className="min-w-0 truncate">{hud.tactical === "frag" ? `FRAG ${hud.frags}` : `SMOKE ${hud.smokes}`}</span>
+        {!touch && <kbd className="shrink-0 rounded bg-white/15 px-1 text-[10px]">T</kbd>}
       </button>
     </div>
   );
@@ -355,7 +359,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
           <span className={cn("font-display text-4xl sm:text-5xl short:text-3xl", ammo.mag <= def.mag * 0.25 && "text-[#ff6a55]")}>{ammo.mag}</span>
           <span className="font-display text-xl text-white/65">/ {ammo.reserve}</span>
           <span className="text-[11px] font-bold tracking-[0.2em] text-white/60">{def.mode}</span>
-          {touch && <span className="ml-1 self-center">{nadeCard}</span>}
+          {touch && <span className="ml-1 min-w-0 self-center [width:92px]">{nadeCard}</span>}
         </div>
 
         {/* kill feed: bottom-left, just above the armor panel */}
