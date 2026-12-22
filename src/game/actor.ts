@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import type { WeaponId } from "./config";
 import { WEAPON_ORDER } from "./config";
+import { BOT_VARIANTS } from "./cosmetics";
 import { createParachute, type SoldierKind } from "./models";
 import { Soldier } from "./soldier";
 import type { ActorSeed } from "./types";
@@ -86,7 +87,15 @@ export class Actor {
     this.kind = seed.kind;
     this.bot = seed.bot;
     this.weapon = this.shownWeapon = weapon;
-    this.soldier = new Soldier(seed.kind, weapon);
+    if (seed.bot && seed.kind !== "player") {
+      // bots get a random appearance variant for their kind
+      const variants = BOT_VARIANTS[seed.kind];
+      const vi = Math.floor(Math.random() * variants.length);
+      const v = variants[vi];
+      this.soldier = new Soldier(seed.kind, weapon, { palette: v.palette, key: `bot-${seed.kind}-${vi}`, head: v.head, ghillie: v.ghillie });
+    } else {
+      this.soldier = new Soldier(seed.kind, weapon);
+    }
     this.chute = seed.bot ? createParachute(0x8a3a2a, 0x3a3f46) : createParachute();
     this.chute.visible = false;
   }

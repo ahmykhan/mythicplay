@@ -88,7 +88,9 @@ export class Game {
   private readonly grenades: Grenades;
   private readonly vehicles: Vehicle[];
   private readonly hero = new Soldier("player", "rifle");
-  private readonly planeMesh = createPlane();
+  private readonly plane = createPlane();
+  private readonly planeMesh = this.plane.group;
+  private readonly planeSpin = this.plane.spin;
   private readonly planePos = new THREE.Vector3();
   private readonly container: HTMLElement;
   private readonly resizer: ResizeObserver;
@@ -306,7 +308,7 @@ export class Game {
   private applyHeroCosmetics(preview?: { outfitId?: string | null; gunSkinId?: string | null }) {
     const worn = this.wornCosmetics();
     const outfit = preview?.outfitId ? outfitById(preview.outfitId) : worn.outfit;
-    this.hero.setOutfit(outfit.palette, outfit.id);
+    this.hero.setOutfit(outfit.palette, outfit.id, outfit.head, outfit.ghillie);
     this.hero.applyGunSkin(preview?.gunSkinId ? gunSkinById(preview.gunSkinId).id : worn.gunSkin.id);
   }
 
@@ -1263,6 +1265,7 @@ export class Game {
     this.planeMesh.visible = this.mt < jumpWindow(setup.path)[1] + 5;
     this.planeMesh.position.copy(this.planePos);
     this.planeMesh.rotation.y = flightYaw(setup.path);
+    this.planeSpin(dt);
 
     if (this.client) {
       // a host that vanished without saying goodbye

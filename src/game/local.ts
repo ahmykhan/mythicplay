@@ -111,6 +111,12 @@ export class LocalPlayer {
   private breathT = 0;
   private breathCd = 0;
   private landDip = 0;
+  /** movement slowdown right after a hard landing, decaying over ~0.6s */
+  private stagger = 0;
+  /** previous frame's height while airborne, for measuring touchdown sink speed */
+  private fallY = Number.NaN;
+  /** 1 = third-person landing camera, 0 = first person; eases between the two on touchdown */
+  private landBlend = 0;
   private wallK = 0;
   private t = 0;
 
@@ -161,7 +167,7 @@ export class LocalPlayer {
 
     // cosmetics: outfit on the third-person soldier, gun skin on both gun models
     if (cosmetics) {
-      me.soldier.setOutfit(cosmetics.outfit.palette, cosmetics.outfit.id);
+      me.soldier.setOutfit(cosmetics.outfit.palette, cosmetics.outfit.id, cosmetics.outfit.head, cosmetics.outfit.ghillie);
       me.soldier.applyGunSkin(cosmetics.gunSkinId);
     }
     this.viewGun = new THREE.Mesh(gunSkinGeometry(me.weapon, this.gunSkinId), new THREE.MeshLambertMaterial({ vertexColors: true }));
@@ -361,10 +367,16 @@ export class LocalPlayer {
     }
     const dive = me.air === FALL && move.y > 0 ? clamp(-this.pitch / 1.1, 0, 1) : 0;
     const wasFalling = me.air === FALL;
+    // sink speed entering this frame (the landing frame itself is truncated by the ground)
+    const sinkNow = Number.isNaN(this.fallY) || dt <= 0 ? 0 : Math.max(0, (this.fallY - me.pos.y) / dt);
+    this.fallY = me.pos.y;
     const landed = descend(me, this.d.world, dt, fx * move.y - fz * move.x, fz * move.y + fx * move.x, dive);
     if (wasFalling && me.air === CHUTE) this.d.audio.land();
     if (landed) {
       me.landedAt = f.mt;
+      this.fallY = Number.NaN;
+      // touching down from a dive staggers you briefly; a chute landing barely does
+      this.stagger = clamp((sinkNow - 4) / 10, 0, 0.85);
       this.grounded = true;
       this.vy = 0;
       this.pitch = -0.05;
@@ -540,9 +552,11 @@ export class LocalPlayer {
       }
     }
 
+    this.stagger = Math.max(0, this.stagger - dt * 1.5);
     let speed = me.stance === 2 ? 1.2 : me.stance === 1 ? 2.6 : this.aimT > 0.5 ? 3.0 : this.tacSprint ? 9.3 : this.sprinting ? 8.0 : 5.3;
     if (this.perk === "lightweight") speed *= 1.08;
     if (this.heal >= 0) speed = Math.min(speed, 2);
+    if (this.stagger > 0.01) speed *= 1 - Math.min(0.9, this.stagger);
     const fx = Math.sin(this.yaw);
     const fz = Math.cos(this.yaw);
     const px = me.pos.x;
@@ -555,9 +569,17 @@ export class LocalPlayer {
     me.mz = moving > 0.05 ? move.y / moving : 1;
     me.yaw = this.yaw;
     me.pitch = this.pitch;
-    me.lean = me.stance < 2 && !this.sprinting && !f.blocked ? input.lean() : 0;
+    const leanRaw = me.stance < 2 && !this.sprinting && !f.blocked ? input.lean() : 0;
+    if (leanRaw !== 0) {
+      // leaning toward a nearby wall fades out instead of pushing your head through it
+      const side = leanRaw > 0 ? 1 : -1;
+      this.v1.set(-Math.cos(this.yaw) * side, 0, Math.sin(this.yaw) * side);
+      const origin = this.v2.set(me.pos.x, me.pos.y + eyeHeight(me.stanceT), me.pos.z);
+      const hit = world.raycast(origin, this.v1, 0.9, 0);
+      me.lean = leanRaw * clamp((hit - 0.25) / 0.42, 0, 1);
+    } else me.lean = 0;
 
-    if (jump && this.grounded) {
+    if (jump && this.grounded && this.stagger < 0.3) {
       if (!this.tryMantle()) {
         this.vy = 6.8;
         this.grounded = false;
@@ -571,6 +593,7 @@ export class LocalPlayer {
       if (!this.grounded) {
         this.adsBlockT = 0.4;
         this.landDip = 1;
+        this.stagger = Math.max(this.stagger, clamp((-this.vy - 7) / 18, 0, 0.5));
       }
       me.pos.y = ground;
       this.vy = 0;
@@ -986,6 +1009,8 @@ export class LocalPlayer {
     this.aimT = damp(this.aimT, wantsAim ? 1 : 0, 2.6 / def.adsTime, dt);
     const scoped = onFoot && this.scoped;
     const eyeAim = me.alive && me.air === GROUND && me.veh < 0;
+    // third person only while dropping in; ease back to first person after touchdown
+    this.landBlend = damp(this.landBlend, eyeAim ? 0 : 1, 7, dt);
     this.aimBasis();
     const lean = me.alive ? me.leanT : 0;
     this.slideK = damp(this.slideK, this.slideT > 0 ? 1 : 0, 12, dt);
@@ -1005,8 +1030,14 @@ export class LocalPlayer {
         const hit = world.raycast(pivot, toCam, len, 0.5);
         if (hit < len) cam.copy(pivot).addScaledVector(toCam, Math.max(0.05, hit - 0.05));
       }
-      this.view.visible = !scoped;
-      me.soldier.root.visible = false;
+      // just landed: pull back toward the third-person landing framing, then settle into first person
+      if (!scoped && this.landBlend > 0.02) {
+        cam.addScaledVector(this.forward, -7 * this.landBlend);
+        cam.y += 1.15 * this.landBlend;
+        cam.y = Math.max(cam.y, world.getHeight(cam.x, cam.z) + 0.2);
+      }
+      this.view.visible = !scoped && this.landBlend <= 0.25;
+      me.soldier.root.visible = !scoped && this.landBlend > 0.25;
     } else {
       const offset = this.v2.copy(this.forward);
       if (!me.alive) {

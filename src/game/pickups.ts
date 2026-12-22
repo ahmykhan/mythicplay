@@ -23,9 +23,10 @@ const PLANE_LEAD = 130;
 export class Pickups {
   readonly items = new Map<number, LootItem>();
   airdrop: Airdrop | null = null;
-  private readonly plane = createPlane();
+  private readonly planeObj = createPlane();
+  private readonly plane = this.planeObj.group;
   private readonly crate = createAirdropCrate();
-  private readonly chute = createParachute(0xc23b2c, 0xe8e4d8);
+  private readonly chute = createParachute(0xc23b2c, 0xe8e4d8, false);
   private smoke = 0;
   private time = 0;
   private readonly scene: THREE.Scene;
@@ -77,6 +78,7 @@ export class Pickups {
 
   update(dt: number) {
     this.time += dt;
+    this.planeObj.spin(dt);
     let i = 0;
     for (const item of this.items.values()) {
       const mesh = item.obj.children[0];
