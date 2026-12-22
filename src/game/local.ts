@@ -1032,23 +1032,24 @@ export class LocalPlayer {
   }
 
   /**
-   * Bullet origin and direction. Normally the camera ray projected onto the eye
-   * plane, so the crosshair is exact. When the camera is jammed against cover
-   * the ray starts at the eye, aimed at the crosshair point — so bullets no
-   * longer die on the small obstacle you're standing next to.
+   * Bullet origin and direction: the camera centre ray itself, so shots land
+   * exactly on the crosshair/scope centre at every range. The origin is slid
+   * along that same ray to the eye plane (or just ahead of the camera in FPP,
+   * where the eye plane sits behind it) so cover between a pulled-back camera
+   * and the player doesn't eat the shot. The direction follows the real camera
+   * orientation, including scoped breathing sway.
+   *
+   * (Previously FPP shots converged from the eye to a point 10 m ahead of the
+   * camera; with the camera offset ~0.16 m right of the eye that threw long
+   * sniper shots noticeably right of the scope centre.)
    */
   private aimRay(origin: THREE.Vector3, dir: THREE.Vector3) {
     const me = this.me;
     const cam = this.d.camera.position;
-    origin.set(me.pos.x, me.pos.y + eyeHeight(me.stanceT), me.pos.z);
-    const depth = origin.clone().sub(cam).dot(this.forward);
-    if (depth < 0.6) {
-      dir.copy(cam).addScaledVector(this.forward, 10).sub(origin).normalize();
-      origin.addScaledVector(dir, 0.05);
-    } else {
-      origin.copy(cam).addScaledVector(this.forward, depth);
-      dir.copy(this.forward);
-    }
+    this.d.camera.getWorldDirection(dir);
+    const eye = this.v2.set(me.pos.x, me.pos.y + eyeHeight(me.stanceT), me.pos.z);
+    const depth = eye.sub(cam).dot(dir);
+    origin.copy(cam).addScaledVector(dir, Math.max(depth, 0.05));
   }
 
   private grow() {
