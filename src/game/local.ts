@@ -95,6 +95,8 @@ export class LocalPlayer {
   uavCharges = 1;
   private stimAnimT = 0;
   private stimApplied = false;
+  /** silent plate timer while driving (consumables work in-vehicle, FPP viewmodels stay hidden in TPP) */
+  private plateDriveT = 0;
   private readonly stimVm = createStimViewmodel();
   private readonly plateAnim = new WarzonePlateAnimation();
   aimT = 0;
@@ -494,9 +496,8 @@ export class LocalPlayer {
     me.pos.y = world.getHeight(me.pos.x, me.pos.z);
     if (me.pos.y < -1) this.driveSpeed *= 0.9;
     me.speed = Math.abs(this.driveSpeed);
-    // engine note follows throttle + road speed
-    const rpm = 0.14 + Math.min(1, Math.abs(this.driveSpeed) / 19) * 0.72 + (move.y > 0.1 ? 0.14 : 0);
-    audio.engine(rpm, 1);
+    // engine note follows road speed (gears) + throttle load
+    audio.engine(Math.min(1, Math.abs(this.driveSpeed) / 19), 1, 0, 0, Math.max(0, Math.min(1, move.y)));
   }
 
   private exitVehicle() {
@@ -508,6 +509,10 @@ export class LocalPlayer {
     this.driveSpeed = 0;
     this.d.world.moveCircle(me.pos, -Math.cos(me.yaw) * 1.9, Math.sin(me.yaw) * 1.9, 0.45, 1.8);
     me.pos.y = this.d.world.getHeight(me.pos.x, me.pos.z);
+    if (this.plateT >= 0) {
+      this.plateAnim.start(true); // resume plating visibly now we're back in FPP
+      this.plateDriveT = 0;
+    }
     this.d.audio.swap();
   }
 
@@ -617,7 +622,7 @@ export class LocalPlayer {
     // sprinting builds into a tac-sprint; once cancelled it stays off until the weapon is raised
     // the cancel must also survive while aim/fire stays held — otherwise sprint re-engages
     // the instant sprint-out expires (before ADS can rise) and the two loop forever
-    if (!move.sprint || move.y < 0.4 || (this.sprintOut <= 0 && !input.aiming() && !input.firing())) this.sprintCancel = false;
+    if (!move.sprint || move.y < 0.4 || (this.reloadT <= 0 && this.sprintOut <= 0 && !input.aiming() && !input.firing())) this.sprintCancel = false;
     this.sprinting = !this.sprintCancel && move.sprint && move.y > 0.4 && this.aimT < 0.5 && this.heal < 0 && !this.firing && me.stance === 0 && this.slideT <= 0;
     this.sprintTime = this.sprinting ? this.sprintTime + dt : 0;
     // double-tap Shift engages tactical sprint immediately; otherwise it builds up while sprinting
@@ -827,7 +832,13 @@ export class LocalPlayer {
         me.reload = -1;
         me.aiming = false;
         this.reloadT = 0;
-        this.heal = -1;
+        // consumables keep working in the vehicle, but silently: no FPP plate
+        // "shield" or syringe in the TPP driving view (heal/UAV run as normal)
+        if (this.plateT >= 0) {
+          this.plateAnim.cancel();
+          this.plateDriveT = 0;
+        }
+        this.stimVm.visible = false;
         this.aimT = 0;
         this.driveSpeed = 0;
         input.aimToggle = false;
@@ -850,6 +861,15 @@ export class LocalPlayer {
     const id = this.me.weapon;
     if (this.reloadT > 0 || this.mag[id] >= WEAPONS[id].mag || this.reserve[id] <= 0) return;
     this.reloadT = WEAPONS[id].reload * (this.perk === "fastHands" ? 0.75 : 1);
+    // Reloading breaks sprint: drop straight to a normal walk until the reload
+    // finishes (and release a shift-locked sprint so W stays a walk afterwards).
+    if (this.sprinting || this.tacSprint) {
+      this.sprintCancel = true;
+      this.sprintTime = 0;
+      this.sprinting = false;
+      this.tacSprint = false;
+      this.d.input.sprintLocked = false;
+    }
     this.heal = -1;
     this.stopPlating();
     this.inspectT = 0;
@@ -1007,6 +1027,11 @@ export class LocalPlayer {
     const def = WEAPONS[me.weapon];
     let s = lerp(def.hipSpread, def.adsSpread, this.aimT);
     const stance = me.stance === 2 ? 0.45 : me.stance === 1 ? 0.72 : 1;
+    // scoped bolt-action: near-perfect accuracy on the ground — no bloom or
+    // move-speed randomness throwing shots left/right (airborne still wild)
+    if (me.weapon === "sniper" && this.aimT > 0.5 && this.slideT <= 0) {
+      return this.grounded ? def.adsSpread * stance : def.adsSpread * stance + 0.035;
+    }
     s *= stance * (1 + clamp(me.speed / 5, 0, 1.5) * (this.aimT > 0.5 ? 0.35 : 0.8));
     if (this.slideT > 0) s *= 2.2;
     if (!this.grounded) s += 0.035;
@@ -1021,23 +1046,26 @@ export class LocalPlayer {
   }
 
   /**
-   * Bullet origin and direction. Normally the camera ray projected onto the eye
-   * plane, so the crosshair is exact. When the camera is jammed against cover
-   * the ray starts at the eye, aimed at the crosshair point — so bullets no
-   * longer die on the small obstacle you're standing next to.
+   * Bullet origin and direction: shots land exactly on the crosshair/scope
+   * centre at every range. Direction is the current yaw/pitch centre ray
+   * (stable — visual-only effects like breathing sway, shake and last
+   * frame's camera orientation must not throw shots around). The origin is
+   * slid along that same ray to the eye plane (or just ahead of the camera
+   * in FPP, where the eye plane sits behind it) so cover between a
+   * pulled-back camera and the player doesn't eat the shot.
+   *
+   * (Previously FPP shots converged from the eye to a point 10 m ahead of the
+   * camera; with the camera offset ~0.16 m right of the eye that threw long
+   * sniper shots noticeably right of the scope centre.)
    */
   private aimRay(origin: THREE.Vector3, dir: THREE.Vector3) {
     const me = this.me;
     const cam = this.d.camera.position;
-    origin.set(me.pos.x, me.pos.y + eyeHeight(me.stanceT), me.pos.z);
-    const depth = origin.clone().sub(cam).dot(this.forward);
-    if (depth < 0.6) {
-      dir.copy(cam).addScaledVector(this.forward, 10).sub(origin).normalize();
-      origin.addScaledVector(dir, 0.05);
-    } else {
-      origin.copy(cam).addScaledVector(this.forward, depth);
-      dir.copy(this.forward);
-    }
+    this.aimBasis();
+    dir.copy(this.forward);
+    const eye = this.v2.set(me.pos.x, me.pos.y + eyeHeight(me.stanceT), me.pos.z);
+    const depth = eye.sub(cam).dot(dir);
+    origin.copy(cam).addScaledVector(dir, Math.max(depth, 0.05));
   }
 
   private grow() {
@@ -1139,7 +1167,10 @@ export class LocalPlayer {
     const kick = def.recoil * (this.aimT > 0.5 ? 0.7 : 1) * (me.stance === 2 ? 0.45 : me.stance === 1 ? 0.75 : 1);
     this.pitch = Math.min(0.95, this.pitch + kick);
     this.recoil += kick;
-    this.yaw += (rand(-0.3, 0.3) + 0.28 * this.recoilSide) * kick;
+    // horizontal recoil is a small deterministic alternating drift (tiny when
+    // scoped with the sniper) — never random, so shots stay predictable
+    const driftScale = me.weapon === "sniper" && this.aimT > 0.5 ? 0.25 : 1;
+    this.yaw += 0.22 * this.recoilSide * kick * driftScale;
     this.recoilSide *= -1;
     this.bloom = Math.min(this.bloom + def.recoil * 1.2, 0.04);
     const heavy = me.weapon === "shotgun" || me.weapon === "sniper";
@@ -1159,10 +1190,17 @@ export class LocalPlayer {
   private stopPlating() {
     this.plateAnim.cancel();
     this.plateT = -1;
+    this.plateDriveT = 0;
   }
 
   private updateHealing(dt: number) {
     const me = this.me;
+    // driving uses the third-person camera: consumables still work, but the
+    // first-person plate/stim viewmodels stay hidden (no FPP shield in TPP)
+    if (me.veh >= 0) {
+      this.stimVm.visible = false;
+      this.plateAnim.group.visible = false;
+    }
     // stim: 0.65s syringe jab -> +35 HP now, then a 2.5s speed/stamina surge with HP regen
     if (this.d.input.consume("stim") && this.stims > 0 && this.stimAnimT <= 0 && !me.downed) {
       this.stims--;
@@ -1216,14 +1254,32 @@ export class LocalPlayer {
       if (this.plateT >= 0) this.stopPlating();
       else if (this.plates > 0 && me.armor < MAX_ARMOR) {
         this.plateT = 0;
-        this.plateAnim.start(false);
+        if (me.veh < 0) this.plateAnim.start(false);
+        else {
+          this.plateDriveT = 0;
+          this.plateAnim.group.visible = false;
+        }
         this.heal = -1;
         this.reloadT = 0;
       }
     }
     this.plateFlashT = Math.max(0, this.plateFlashT - dt * 2.2);
     if (this.plateT >= 0) {
-      if (this.d.input.aiming()) this.stopPlating(); // ADS cancels instantly, like Warzone
+      if (me.veh >= 0) {
+        // silent in-vehicle plating: same cadence, no FPP shield in the TPP view
+        this.plateAnim.group.visible = false;
+        this.plateDriveT += dt;
+        if (this.plateDriveT >= 0.9) {
+          this.plateDriveT = 0;
+          if (this.plates > 0 && me.armor < MAX_ARMOR) {
+            this.plates--;
+            me.armor = Math.min(MAX_ARMOR, me.armor + PLATE_ARMOR);
+            this.plateFlashT = 1;
+            this.d.audio.plateSfx("plateInserted");
+          }
+          if (this.plates <= 0 || me.armor >= MAX_ARMOR) this.stopPlating();
+        }
+      } else if (this.d.input.aiming()) this.stopPlating(); // ADS cancels instantly, like Warzone
       else {
         // plates chain seamlessly (weapon stays dropped) until armor is full or plates run out
         const ev = this.plateAnim.update(dt, this.plates > 0 && me.armor < MAX_ARMOR, clamp(me.speed / 8, 0, 1), this.t);
@@ -1244,7 +1300,8 @@ export class LocalPlayer {
   }
 
   get plateProgress() {
-    return this.plateT >= 0 ? this.plateAnim.progress : -1;
+    if (this.plateT < 0) return -1;
+    return this.me.veh >= 0 ? clamp(this.plateDriveT / 0.9, 0, 1) : this.plateAnim.progress;
   }
 
   /** 0..1 white flash on the armor segment that just filled (HUD). */
@@ -1308,8 +1365,8 @@ export class LocalPlayer {
     // third-person pose flags for the landing camera / other viewers
     me.poseSlide = this.slideT > 0;
     me.poseTac = this.tacSprint;
-    me.posePlating = this.plateT >= 0;
-    me.plateProg = this.plateT >= 0 ? this.plateAnim.progress : -1;
+    me.posePlating = this.plateT >= 0 && me.veh < 0;
+    me.plateProg = me.posePlating ? this.plateAnim.progress : -1;
     const pivot = this.v1.set(me.pos.x, me.pos.y + eyeHeight(me.stanceT) - this.slideK * 0.3, me.pos.z);
     // subtle procedural head-bob while moving on foot (fades out in ADS)
     if (onFoot && this.grounded) {
@@ -1398,8 +1455,8 @@ export class LocalPlayer {
           if (this.breathT <= 0) this.breathCd = 2.5;
         }
         const sway = this.breathT > 0 ? 0.12 : 1;
-        camera.rotateX(Math.sin(this.t * 0.9) * 0.0016 * sway);
-        camera.rotateY(Math.sin(this.t * 0.7 + 1.3) * 0.002 * sway);
+        camera.rotateX(Math.sin(this.t * 0.9) * 0.0007 * sway);
+        camera.rotateY(Math.sin(this.t * 0.7 + 1.3) * 0.0009 * sway);
       }
     }
 

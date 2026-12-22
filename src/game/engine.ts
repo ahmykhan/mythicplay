@@ -135,6 +135,9 @@ export class Game {
   /* networking */
   private host: HostSession | null = null;
   private voice: VoiceChat | null = null;
+  private farPrevVeh: Vehicle | null = null;
+  private farPrev01 = 0;
+  private farLoad = 0;
   private client: ClientSession | null = null;
   private lobby: LobbyPlayer[] = [];
   private myId = 0;
@@ -1419,8 +1422,17 @@ export class Game {
       }
       if (bestV) {
         const rel = wrapAngle(Math.atan2(bestV.pos.x - local.me.pos.x, bestV.pos.z - local.me.pos.z) - local.me.yaw);
-        const rpm = 0.15 + Math.min(1, Math.abs(bestV.speed) / 19) * 0.7;
-        this.audio.engine(rpm, (1 - bestD / 130) * 0.9, Math.sin(rel), 1);
+        const spd01 = Math.min(1, Math.abs(bestV.speed) / 19);
+        if (this.farPrevVeh !== bestV) {
+          this.farPrevVeh = bestV;
+          this.farPrev01 = spd01;
+          this.farLoad = 0;
+        }
+        // estimate throttle from acceleration for the exhaust/load character
+        const accel = Math.max(0, Math.min(1, ((spd01 - this.farPrev01) / Math.max(dt, 1e-3)) * 2.6));
+        this.farLoad += (accel - this.farLoad) * 0.25;
+        this.farPrev01 = spd01;
+        this.audio.engine(spd01, (1 - bestD / 130) * 0.9, Math.sin(rel), 1, this.farLoad);
       } else this.audio.engine(0, 0, 0, 1);
     } else if (local) this.audio.engine(0, 0, 0, 1);
     this.grenades.update(dt, this.mt);
