@@ -323,20 +323,19 @@ kbd.key {
 /* reflex red-dot sight shown while aiming (non-scoped weapons) */
 .reddot {
   position: relative;
-  width: 120px;
-  height: 120px;
-  border: 3px solid rgba(10, 10, 10, 0.6);
+  width: 34px;
+  height: 34px;
   border-radius: 50%;
-  background: radial-gradient(circle, rgba(0, 0, 0, 0.12) 0 58%, rgba(0, 0, 0, 0.35) 72%, transparent 75%);
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.15), inset 0 0 18px rgba(0, 0, 0, 0.4);
+  border: 1.5px solid rgba(0, 0, 0, 0.35);
+  box-shadow: inset 0 0 6px rgba(0, 0, 0, 0.12);
 }
 .reddot span {
   position: absolute;
   left: 50%;
   top: 50%;
-  width: 7px;
-  height: 7px;
-  margin: -3.5px 0 0 -3.5px;
+  width: 5px;
+  height: 5px;
+  margin: -2.5px 0 0 -2.5px;
   border-radius: 50%;
   background: #ff2222;
   box-shadow: 0 0 6px 2px rgba(255, 30, 30, 0.8);
