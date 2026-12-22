@@ -80,7 +80,7 @@ export class Game {
   private readonly audio = new AudioEngine();
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene = new THREE.Scene();
-  private readonly camera = new THREE.PerspectiveCamera(62, 1, 0.1, 900);
+  private readonly camera = new THREE.PerspectiveCamera(62, 1, 0.1, 2200);
   private readonly world: World;
   private readonly effects: Effects;
   private readonly zone: Zone;

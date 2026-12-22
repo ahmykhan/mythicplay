@@ -115,27 +115,27 @@ export interface Theme {
 
 export const THEMES: Theme[] = [
   {
-    name: "Clear Noon", skyTop: 0x3d7ccc, skyHorizon: 0xbdd6ea, fog: 0xb5cbdc, fogNear: 65, fogFar: 240,
+    name: "Clear Noon", skyTop: 0x3d7ccc, skyHorizon: 0xbdd6ea, fog: 0xb5cbdc, fogNear: 170, fogFar: 640,
     sunColor: 0xfff0d2, sunIntensity: 2.7, sunDir: [0.45, 0.75, 0.35],
     hemiSky: 0xcfe3ff, hemiGround: 0x8a9066, hemiIntensity: 1.7, exposure: 1.2,
   },
   {
-    name: "Golden Hour", skyTop: 0x4a6cae, skyHorizon: 0xf4bd74, fog: 0xdcae80, fogNear: 50, fogFar: 215,
+    name: "Golden Hour", skyTop: 0x4a6cae, skyHorizon: 0xf4bd74, fog: 0xdcae80, fogNear: 130, fogFar: 560,
     sunColor: 0xffc070, sunIntensity: 3.1, sunDir: [-0.68, 0.5, 0.3],
     hemiSky: 0xffd9ab, hemiGround: 0x8a7652, hemiIntensity: 1.75, exposure: 1.2,
   },
   {
-    name: "Foggy Marsh", skyTop: 0x8797a2, skyHorizon: 0xbfc6c3, fog: 0xaeb8b5, fogNear: 14, fogFar: 105,
+    name: "Foggy Marsh", skyTop: 0x8797a2, skyHorizon: 0xbfc6c3, fog: 0xaeb8b5, fogNear: 36, fogFar: 270,
     sunColor: 0xe8eef0, sunIntensity: 1.4, sunDir: [0.2, 0.62, -0.6],
     hemiSky: 0xdde6ea, hemiGround: 0x4c5340, hemiIntensity: 1.8, exposure: 1.12,
   },
   {
-    name: "Crimson Dusk", skyTop: 0x2b2f66, skyHorizon: 0xe4744c, fog: 0x9c5c58, fogNear: 40, fogFar: 190,
+    name: "Crimson Dusk", skyTop: 0x2b2f66, skyHorizon: 0xe4744c, fog: 0x9c5c58, fogNear: 105, fogFar: 500,
     sunColor: 0xff9a66, sunIntensity: 3.0, sunDir: [0.7, 0.45, -0.35],
     hemiSky: 0xe8b4c4, hemiGround: 0x7d5e50, hemiIntensity: 2.15, exposure: 1.28,
   },
   {
-    name: "Night Raid", skyTop: 0x060c20, skyHorizon: 0x23345a, fog: 0x172238, fogNear: 25, fogFar: 150,
+    name: "Night Raid", skyTop: 0x060c20, skyHorizon: 0x23345a, fog: 0x172238, fogNear: 65, fogFar: 390,
     sunColor: 0xa9c0ff, sunIntensity: 1.35, sunDir: [-0.3, 0.7, -0.45],
     hemiSky: 0x6a86c4, hemiGround: 0x1b241c, hemiIntensity: 2.1, exposure: 1.45,
   },

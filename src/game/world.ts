@@ -2,15 +2,15 @@ import * as THREE from "three";
 import type { Theme } from "./config";
 import { merge, paint } from "./models";
 import * as Tex from "./textures";
-import { TAU, clamp, damp, fbm, hash2, lerp, mulberry32, smoothstep } from "./utils";
+import { TAU, clamp, damp, fbm, hash2, lerp, mulberry32, pick, smoothstep } from "./utils";
 
-export const HALF = 120;
+export const HALF = 300;
 const CELL = 2;
 const N = (HALF * 2) / CELL;
-export const PLAY_RADIUS = 96;
+export const PLAY_RADIUS = 255;
 const WATER_Y = -1.35;
 const MASK = HALF * 2;
-export const SHOWCASE = { x: -7, z: -15 };
+export const SHOWCASE = { x: -14, z: -30 };
 
 export type Collider =
   | { t: "box"; minX: number; maxX: number; minY: number; maxY: number; minZ: number; maxZ: number; bullet?: boolean }
@@ -45,22 +45,32 @@ interface Footprint {
 
 type Side = "N" | "S" | "E" | "W";
 
-const POI_DEFS = [
-  { name: "POCHIN VILLAGE", x: -38, z: -16, r: 19 },
-  { name: "SUPPLY DEPOT", x: 34, z: -36, r: 16 },
-  { name: "THE SCHOOL", x: 36, z: 30, r: 17 },
-  { name: "OLD FARM", x: -32, z: 40, r: 18 },
-  { name: "CROSSROADS", x: 2, z: 2, r: 13 },
+/** `h` overrides the flattened pad height (mountain summit) */
+const POI_DEFS: { name: string; x: number; z: number; r: number; h?: number }[] = [
+  { name: "OVERLOOK RIDGE", x: -165, z: -158, r: 46, h: 31 },
+  { name: "IRONWORKS", x: -198, z: 78, r: 44 },
+  { name: "THE ACADEMY", x: 155, z: -65, r: 40 },
+  { name: "DOWNTOWN", x: -45, z: 150, r: 42 },
+  { name: "THE RUINS", x: 175, z: 138, r: 40 },
+  { name: "FUEL STOP", x: 12, z: 228, r: 20 },
+  { name: "OLD FARM", x: -172, z: 162, r: 24 },
+  { name: "EAST VILLAS", x: 218, z: 28, r: 24 },
+  { name: "CROSSROADS", x: 0, z: 8, r: 16 },
 ];
 
-const ROADS: [number, number, number, number][] = [
-  [-38, -16, 2, 2],
-  [2, 2, 36, 27],
-  [34, -36, 2, 2],
-  [2, 2, -30, 39],
-  [-38, -16, -30, 39],
-  [34, -36, 36, 27],
-];
+/** Ring road through every POI (angular order) plus spokes into Crossroads. */
+const ROADS: [number, number, number, number][] = (() => {
+  const hub = POI_DEFS.find((p) => p.name === "CROSSROADS")!;
+  const ring = POI_DEFS.filter((p) => p !== hub).sort(
+    (a, b) => Math.atan2(a.z - hub.z, a.x - hub.x) - Math.atan2(b.z - hub.z, b.x - hub.x),
+  );
+  const segs: [number, number, number, number][] = [];
+  for (let i = 0; i < ring.length; i++) {
+    const a = ring[i], b = ring[(i + 1) % ring.length];
+    segs.push([a.x, a.z, b.x, b.z], [a.x, a.z, hub.x, hub.z]);
+  }
+  return segs;
+})();
 
 function roadDistance(x: number, z: number) {
   let best = 1e9;
@@ -76,7 +86,27 @@ function roadDistance(x: number, z: number) {
   return Math.sqrt(best);
 }
 
-const baseHeight = (x: number, z: number) => (fbm(x * 0.026 + 11.3, z * 0.026 + 4.7, 4) - 0.5) * 9 + 0.9;
+/** NW mountain: flattened summit plateau, gentler valley side, steeper outer cliff falloff. */
+const ridgeHeight = (x: number, z: number) => {
+  const dx = x + 165;
+  const dz = z + 158;
+  const run = dx + dz < 0 ? 105 : 165;
+  return 34 * (1 - smoothstep(40, run, Math.hypot(dx, dz)));
+};
+
+/** Dry canal running north-south at x=20, softened to causeways at the three bridge crossings. */
+export const CANAL_X = 20;
+const BRIDGE_Z = [-95, 10, 175];
+const canalCut = (x: number, z: number) => {
+  const depth = 4.2 * (1 - smoothstep(4.5, 11, Math.abs(x - CANAL_X)));
+  if (depth <= 0) return 0;
+  let bd = 1e9;
+  for (const bz of BRIDGE_Z) bd = Math.min(bd, Math.hypot(x - CANAL_X, z - bz));
+  return depth * smoothstep(7, 16, bd);
+};
+
+const baseHeight = (x: number, z: number) =>
+  (fbm(x * 0.026 + 11.3, z * 0.026 + 4.7, 4) - 0.5) * 9 + 0.9 + ridgeHeight(x, z) - canalCut(x, z);
 
 const tmpColor = new THREE.Color();
 
@@ -115,7 +145,7 @@ export class World {
   readonly smokes: { x: number; y: number; z: number; r: number; until: number }[] = [];
 
   constructor(scene: THREE.Scene) {
-    this.pois = POI_DEFS.map((p) => ({ ...p, h: clamp(baseHeight(p.x, p.z), 0.4, 1.8) }));
+    this.pois = POI_DEFS.map((p) => ({ ...p, h: p.h ?? clamp(baseHeight(p.x, p.z), 0.4, 1.8) }));
     this.buildHeights();
     this.buildTerrain();
     this.buildStructures();
@@ -139,8 +169,8 @@ export class World {
       if (w > 0) h = lerp(h, p.h, w);
     }
     const s = 1 - smoothstep(4, 14, Math.hypot(x - SHOWCASE.x, z - SHOWCASE.z));
-    if (s > 0) h = lerp(h, this.pois[4].h, s);
-    return lerp(h, -4.5, smoothstep(97, 114, Math.hypot(x, z)));
+    if (s > 0) h = lerp(h, this.pois.find((p) => p.name === "CROSSROADS")!.h, s);
+    return lerp(h, -4.5, smoothstep(PLAY_RADIUS - 12, HALF - 10, Math.hypot(x, z)));
   }
 
   private buildHeights() {
@@ -501,79 +531,88 @@ export class World {
   }
 
   private buildStructures() {
-    // Pochin Village
-    this.house(-47, -23, 7, 6, "E", 0xdccfb3, 0x9c4532);
-    this.house(-31, -25, 6, 7, "N", 0xc98f66, 0x565c66, "brick");
-    this.house(-46, -7, 6, 6, "S", 0xb6c6ab, 0x7c4330);
-    this.house(-29, -7, 8, 6, "W", 0xe3c382, 0x8c3526);
-    this.sandbags(-38.5, -22, true, 3.2);
-    this.crate(-38, -6.5);
-    this.crate(-36.8, -6.4, 0.9);
-    this.fence(-55, -30, -55, -18);
-    this.fence(-55, -30, -45, -30);
+    // NOTE: detailed POI architecture lands in the POI-builder pass; this pass
+    // seeds cover/loot at the new 600m layout so the island is playable at scale.
+    const poi = (name: string) => this.pois.find((p) => p.name === name)!;
 
-    // Supply Depot
-    this.container(27, -42, false, 0xa83c2e);
-    this.container(27, -33, false, 0x2f6696);
-    this.container(42, -37, true, 0x3e7d4b);
-    this.container(42, -37, true, 0xc7822e, 1);
-    this.container(35, -26, false, 0x8b939c);
-    this.sandbags(33, -31, true, 3.2);
-    this.sandbags(21.5, -37, false, 3.8);
-    this.crate(36, -44);
-    this.crate(37.25, -43.9);
-    this.crate(36.6, -44, 1.0, 1.15);
-    this.crate(31, -38);
-    this.lootSpots.push(new THREE.Vector3(34, this.getHeight(34, -40), -40), new THREE.Vector3(39, this.getHeight(39, -30), -30));
+    const ridge = poi("OVERLOOK RIDGE");
+    this.house(ridge.x - 11, ridge.z + 12, 6, 6, "S", 0x9aa0a4, 0x565c66, "concrete");
+    this.sandbags(ridge.x + 14, ridge.z - 10, true, 3.4);
+    this.crate(ridge.x + 8, ridge.z + 16);
+    this.crate(ridge.x + 9.2, ridge.z + 16.2, 0.9);
 
-    // The School
-    this.house(39, 34, 14, 9, "S", 0xd8a989, 0x55606e, "brick");
-    const sb = this.getHeight(39, 34);
-    this.block("plaster", 40, sb + 1.6, 36.2, 0.25, 3.2, 4.4, 0xd8d0c0);
-    this.lootSpots.push(new THREE.Vector3(43.5, sb, 33));
-    this.house(25, 25, 5.5, 5.5, "E", 0xd6d2c4, 0x3f6a7a);
-    this.sandbags(35, 23, true, 4.2);
-    this.crate(46, 23);
-    this.crate(31, 42);
-    this.crate(32.2, 42.1, 0.9);
+    const iron = poi("IRONWORKS");
+    this.container(iron.x - 14, iron.z - 8, false, 0xa83c2e);
+    this.container(iron.x - 14, iron.z + 3, false, 0x2f6696);
+    this.container(iron.x + 13, iron.z - 6, true, 0x3e7d4b);
+    this.container(iron.x + 13, iron.z - 6, true, 0xc7822e, 1);
+    this.crate(iron.x + 2, iron.z + 12);
+    this.crate(iron.x + 3.2, iron.z + 12.2, 0.9);
+    this.sandbags(iron.x - 4, iron.z + 18, true, 3.6);
 
-    // Old Farm
-    this.house(-39, 45, 9, 7, "E", 0xb9553d, 0x494540, "wood");
-    this.house(-23, 47, 6, 6, "S", 0xe2dac8, 0x74482f);
-    this.hayBale(-30, 34);
-    this.hayBale(-28.6, 34.2);
-    this.hayBale(-29.3, 34.1, false, 1.15);
-    this.hayBale(-22, 36, true);
-    this.hayBale(-36, 33, true);
-    this.fence(-47, 31, -37, 31);
-    this.fence(-26, 29, -17, 29);
-    this.fence(-17, 29, -17, 41);
+    const acad = poi("THE ACADEMY");
+    this.house(acad.x, acad.z, 14, 9, "S", 0xd8a989, 0x55606e, "brick");
+    this.house(acad.x - 18, acad.z + 10, 5.5, 5.5, "E", 0xd6d2c4, 0x3f6a7a);
+    this.sandbags(acad.x - 6, acad.z + 16, true, 4.2);
+    this.crate(acad.x + 12, acad.z + 14);
 
-    // Crossroads
-    this.watchtower(9, -6);
-    this.sandbags(-3, 8, true, 3.6);
-    this.sandbags(9, 6, false, 3.2);
-    this.container(-13, -2, true, 0x2f6a8a);
-    this.crate(5, 11);
-    this.crate(6.3, 11.2);
-    this.lootSpots.push(new THREE.Vector3(1, this.getHeight(1, 6), 6));
+    const down = poi("DOWNTOWN");
+    this.house(down.x - 12, down.z - 6, 7, 6, "E", 0xdccfb3, 0x9c4532);
+    this.house(down.x + 10, down.z + 4, 6, 7, "N", 0xc98f66, 0x565c66, "brick");
+    this.house(down.x + 2, down.z - 16, 6, 6, "S", 0xb6c6ab, 0x7c4330);
+    this.crate(down.x - 4, down.z + 14);
 
-    // scattered cover in the wild
-    this.container(-12, 24, false, 0x9a5b2a);
-    this.container(15, -18, true, 0x3c6b45);
-    this.container(-17, -44, false, 0x7a2f2a);
-    this.container(58, -4, true, 0x506578);
-    this.container(-60, 16, false, 0x77733f);
-    this.container(9, 52, true, 0x8a3a30);
-    this.container(5, -62, false, 0x46566a);
-    this.sandbags(20, 9, false, 3.6);
-    this.sandbags(-20, 8, true, 3.6);
-    this.sandbags(12, -48, true, 3);
-    this.crate(20, -8);
-    this.crate(-22, -30);
-    this.crate(-6, 40);
-    this.crate(48, 10);
-    this.crate(-50, 22);
+    const ruins = poi("THE RUINS");
+    this.house(ruins.x - 10, ruins.z, 8, 6, "W", 0xb9553d, 0x494540, "brick");
+    this.house(ruins.x + 12, ruins.z + 8, 6, 6, "S", 0xe2dac8, 0x74482f);
+    this.sandbags(ruins.x, ruins.z - 14, false, 3.8);
+    this.crate(ruins.x + 4, ruins.z - 8);
+
+    const fuel = poi("FUEL STOP");
+    this.container(fuel.x - 8, fuel.z + 6, false, 0x8b939c);
+    this.crate(fuel.x + 7, fuel.z - 5);
+    this.crate(fuel.x + 8.2, fuel.z - 4.8, 0.9);
+
+    const farm = poi("OLD FARM");
+    this.house(farm.x - 6, farm.z, 9, 7, "E", 0xb9553d, 0x494540, "wood");
+    this.house(farm.x + 10, farm.z + 6, 6, 6, "S", 0xe2dac8, 0x74482f);
+    this.hayBale(farm.x + 2, farm.z - 12);
+    this.hayBale(farm.x + 3.5, farm.z - 11, true);
+    this.hayBale(farm.x - 12, farm.z + 8, true);
+    this.fence(farm.x - 16, farm.z + 12, farm.x + 14, farm.z + 12);
+
+    const villas = poi("EAST VILLAS");
+    this.house(villas.x - 8, villas.z, 7, 6, "W", 0xe3c382, 0x8c3526);
+    this.house(villas.x + 10, villas.z - 6, 6, 6, "E", 0xd8a989, 0x55606e, "brick");
+    this.crate(villas.x, villas.z + 12);
+
+    const cross = poi("CROSSROADS");
+    this.watchtower(cross.x + 13, cross.z - 8);
+    this.sandbags(cross.x - 6, cross.z + 9, true, 3.6);
+    this.sandbags(cross.x + 9, cross.z + 11, false, 3.2);
+    this.container(cross.x - 12, cross.z - 4, true, 0x2f6a8a);
+    this.crate(cross.x + 4, cross.z + 5);
+
+    for (const p of this.pois) {
+      this.lootSpots.push(
+        new THREE.Vector3(p.x + 4, this.getHeight(p.x + 4, p.z + 3), p.z + 3),
+        new THREE.Vector3(p.x - 6, this.getHeight(p.x - 6, p.z - 5), p.z - 5),
+      );
+    }
+
+    // scattered cover across the island (kept off the canal cutting)
+    const rng = mulberry32(4711);
+    for (let i = 0; i < 16; i++) {
+      const a = rng() * Math.PI * 2;
+      const r = 95 + rng() * 135;
+      const x = Math.cos(a) * r;
+      const z = Math.sin(a) * r;
+      if (Math.abs(x - CANAL_X) < 14) continue;
+      const roll = rng();
+      if (roll < 0.4) this.container(x, z, rng() > 0.5, pick([0xa83c2e, 0x2f6696, 0x3e7d4b, 0xc7822e, 0x506578]));
+      else if (roll < 0.7) this.sandbags(x, z, rng() > 0.5, 3 + rng() * 1.4);
+      else this.crate(x, z);
+    }
   }
 
   private flushStructures() {
@@ -605,9 +644,9 @@ export class World {
     const scatter = (count: number, accept: (x: number, z: number) => boolean) => {
       const out: { x: number; y: number; z: number; s: number; r: number; k: number }[] = [];
       for (let t = 0; t < count * 40 && out.length < count; t++) {
-        const x = (rng() * 2 - 1) * 104;
-        const z = (rng() * 2 - 1) * 104;
-        if (Math.hypot(x, z) > 104) continue;
+        const x = (rng() * 2 - 1) * (PLAY_RADIUS + 4);
+        const z = (rng() * 2 - 1) * (PLAY_RADIUS + 4);
+        if (Math.hypot(x, z) > PLAY_RADIUS + 4) continue;
         const y = this.getHeight(x, z);
         if (y < -0.75 || !accept(x, z)) continue;
         out.push({ x, y, z, s: rng(), r: rng() * TAU, k: rng() });
@@ -706,8 +745,8 @@ export class World {
         this.treeDots.push([p.x, p.z]);
       });
     };
-    addTrees(pine, scatter(230, treeSpot));
-    addTrees(oak, scatter(80, treeSpot));
+    addTrees(pine, scatter(620, treeSpot));
+    addTrees(oak, scatter(220, treeSpot));
 
     // rocks
     const rockGeo = new THREE.IcosahedronGeometry(1, 1);
@@ -717,7 +756,7 @@ export class World {
       rp.setXYZ(i, rp.getX(i) * f, rp.getY(i) * f, rp.getZ(i) * f);
     }
     rockGeo.computeVertexNormals();
-    const rocks = scatter(95, (x, z) => roadDistance(x, z) > 3 && clearOfShowcase(x, z) && !this.isBlocked(x, z, 2));
+    const rocks = scatter(260, (x, z) => roadDistance(x, z) > 3 && clearOfShowcase(x, z) && !this.isBlocked(x, z, 2));
     instance(paint(rockGeo, 0x8b877d), new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true }), rocks, (p) => {
       const s = 0.45 + p.s * p.s * 1.5;
       dummy.scale.set(s, s * 0.8, s * 1.05);
@@ -732,7 +771,7 @@ export class World {
       blob(0.48, -0.45, 0.28, -0.1, 0x3d5f24),
       blob(0.35, 0.05, 0.7, 0.1, 0x5f8633),
     ]);
-    const bushes = scatter(300, (x, z) => roadDistance(x, z) > 2.6 && Math.hypot(x - SHOWCASE.x, z - SHOWCASE.z) > 6 && !this.isBlocked(x, z, 1));
+    const bushes = scatter(800, (x, z) => roadDistance(x, z) > 2.6 && Math.hypot(x - SHOWCASE.x, z - SHOWCASE.z) > 6 && !this.isBlocked(x, z, 1));
     instance(bush, leafMat, bushes, (p) => dummy.scale.setScalar(0.65 + p.s * 0.7), false);
   }
 
@@ -872,7 +911,7 @@ export class World {
           #include <colorspace_fragment>
         }`,
     });
-    this.sky = new THREE.Mesh(new THREE.SphereGeometry(600, 32, 16), skyMat);
+    this.sky = new THREE.Mesh(new THREE.SphereGeometry(1600, 32, 16), skyMat);
     this.sky.renderOrder = -10;
     this.sky.frustumCulled = false;
     this.group.add(this.sky);
@@ -1212,7 +1251,7 @@ export class World {
 
   /** North-up overview used by the minimap: 2 px per metre, +Z at the top, +X at the left. */
   private buildMap() {
-    const S = HALF * 4;
+    const S = HALF * 2;
     const canvas = document.createElement("canvas");
     canvas.width = canvas.height = S;
     const g = canvas.getContext("2d")!;

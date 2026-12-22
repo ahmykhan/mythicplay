@@ -91,7 +91,7 @@ export interface MapData {
 export function drawMinimap(canvas: HTMLCanvasElement, d: MapData, full: boolean) {
   const { g, w, h } = prepare(canvas);
   if (!w) return;
-  const range = full ? 106 : 48;
+  const range = full ? HALF * 2 + 30 : 48;
   const cx = full ? 0 : d.x;
   const cz = full ? 0 : d.z;
   const s = w / (range * 2);
