@@ -909,6 +909,158 @@ export class World {
     this.crate(p.x + 16, p.z + 6);
   }
 
+  private buildRuins(p: { x: number; z: number }) {
+    const base = this.getHeight(p.x, p.z);
+    // jagged broken wall: sub-runs of differing heights [from, to, height] in wall fractions
+    const jag = (cx0: number, cz0: number, along: "x" | "z", total: number, segs: [number, number, number][], yB: number, mat: string, color: number) => {
+      for (const [a, b, h] of segs) {
+        const mid = ((a + b) / 2) * total;
+        const len = (b - a) * total;
+        if (along === "x") this.wallRun(cx0 + mid, cz0, yB, yB + h, "x", len, 0.3, mat, color);
+        else this.wallRun(cx0, cz0 + mid, yB, yB + h, "z", len, 0.3, mat, color);
+      }
+    };
+    const rubble = (cx0: number, cz0: number, n: number, spread: number) => {
+      const rng = mulberry32(Math.round(cx0 * 7 + cz0 * 13));
+      for (let i = 0; i < n; i++) {
+        const x = cx0 + (rng() - 0.5) * spread;
+        const z = cz0 + (rng() - 0.5) * spread;
+        const sz = 0.5 + rng() * 1.1;
+        this.block("concrete", x, base + sz / 2 + rng() * 0.25, z, sz, sz * (0.6 + rng() * 0.6), sz * (0.7 + rng() * 0.6), 0x9a958a, false);
+      }
+    };
+
+    // Shell A — roofless, walls broken to varied heights, breach in the south wall
+    const ax = p.x - 12;
+    const az = p.z - 4;
+    const aFloor = base + 0.15;
+    this.slab(ax, az, aFloor, 14, 10, "concrete", 0x8f8a7e);
+    jag(ax, az + 5 - 0.15, "x", 14, [[-0.5, -0.16, 2.0], [-0.16, 0.2, 3.3], [0.2, 0.5, 1.45]], aFloor, "brick", 0xa8553d);
+    this.wallRun(ax, az - 5 + 0.15, aFloor, aFloor + 2.1, "x", 14, 0.3, "brick", 0xa8553d, [{ at: -2, w: 1.9, y0: aFloor, y1: aFloor + 2.1 }]);
+    jag(ax - 7 + 0.15, az, "z", 10, [[-0.5, 0.1, 1.15], [0.1, 0.5, 2.2]], aFloor, "brick", 0x9e5040);
+    jag(ax + 7 - 0.15, az, "z", 10, [[-0.5, 0.05, 2.4], [0.05, 0.5, 1.15]], aFloor, "brick", 0xa8553d);
+    rubble(ax, az, 5, 9);
+    this.crate(ax + 4, az + 2);
+    this.dropLoot(ax, aFloor, az); // shell A — standard
+
+    // Shell B — north/east walls stand two floors; floor slab half-blown; collapsed ramp to the ledge
+    const bx2 = p.x + 8;
+    const bz2 = p.z - 10;
+    const bFloor = base + 0.15;
+    this.slab(bx2, bz2, bFloor, 16, 12, "concrete", 0x8f8a7e);
+    this.wallRun(bx2, bz2 + 6 - 0.15, bFloor, bFloor + 6.8, "x", 16, 0.3, "brick", 0xb05a3e, [winOp(-4.5, bFloor), winOp(0.5, bFloor), winOp(4.5, bFloor), winOp(-4.5, bFloor + 3.4), winOp(0.5, bFloor + 3.4), winOp(4.5, bFloor + 3.4)]);
+    jag(bx2 + 8 - 0.15, bz2, "z", 12, [[-0.5, 0.15, 6.8], [0.15, 0.5, 2.0]], bFloor, "brick", 0xa8553d);
+    jag(bx2, bz2 - 6 + 0.15, "x", 16, [[-0.5, -0.1, 1.15], [-0.1, 0.3, 1.9], [0.3, 0.5, 1.15]], bFloor, "brick", 0x9e5040);
+    jag(bx2 - 8 + 0.15, bz2, "z", 12, [[-0.5, 0.2, 1.7], [0.2, 0.5, 1.15]], bFloor, "brick", 0xa8553d);
+    // surviving half of the floor-2 slab along the north wall
+    this.slab(bx2, bz2 + 3.4, bFloor + 3.4, 15.4, 5.2, "concrete", 0x97917f);
+    this.block("concrete", bx2 - 8 + 0.4, bFloor + 3.4 - 1.7, bz2 + 1.2, 0.5, 3.4, 0.5, 0x8f8a7e); // snapped support stub
+    // collapsed access ramp climbing from the breach to the ledge
+    this.buildStairs(bx2 + 2, bz2 - 3.4, 2.0, "z", 1, bFloor, bFloor + 3.4, "concrete", 0x9a958a);
+    rubble(bx2 - 3, bz2 - 1, 6, 8);
+    this.block("concrete", bx2 - 5, bFloor + 0.45, bz2 + 4.6, 2.6, 0.9, 1.8, 0x97917f); // fallen slab chunk
+    this.dropLoot(bx2 - 4, bFloor + 3.4, bz2 + 4); // ledge — standard
+    this.dropLoot(bx2 + 5, bFloor, bz2 - 3); // ground floor — standard
+
+    // freestanding jagged panels with blown-out windows
+    for (const [dx, dz, along] of [[-4, 10, "x"], [16, -4, "z"], [-16, 8, "z"]] as const) {
+      const wx = p.x + dx;
+      const wz = p.z + dz;
+      const gy = this.getHeight(wx, wz);
+      if (along === "x") this.wallRun(wx, wz, gy, gy + 2.9, "x", 5, 0.3, "brick", 0xa8553d, [winOp(-1.2, gy)]);
+      else this.wallRun(wx, wz, gy, gy + 2.9, "z", 5, 0.3, "brick", 0xa8553d, [winOp(0.8, gy)]);
+    }
+    // the intact 3-floor ruin — a scorched apartment tower locals use as a sniper nest
+    this.apartBlock(p.x + 14, p.z + 16, 18, 11, 3, "brick", 0x96755a, "N");
+    this.sandbags(p.x - 2, p.z + 12, true, 4.2);
+    rubble(p.x - 10, p.z + 16, 5, 10);
+  }
+
+  private buildFarm(p: { x: number; z: number }) {
+    this.house(p.x - 6, p.z, 9, 7, "E", 0xb9553d, 0x494540, "wood");
+    this.house(p.x + 11, p.z + 7, 6, 6, "S", 0xe2dac8, 0x74482f);
+    // barn with loft
+    const bx = p.x + 9;
+    const bz = p.z - 9;
+    const bb = this.getHeight(bx, bz);
+    const floor = bb + 0.15;
+    this.slab(bx, bz, floor, 12.4, 8.4, "concrete", 0x8f8a7e);
+    this.outerWalls(bx, bz, floor, bb + 4.2, 12, 8, 0.25, "wood", 0x9a7a52, {
+      S: [{ at: 0, w: 3.6, y0: floor, y1: floor + 3.6 }, { at: -4.2, w: 1.1, y0: floor + 2.6, y1: floor + 3.5 }],
+      N: [{ at: 3.5, w: 1.1, y0: floor + 2.6, y1: floor + 3.5 }],
+    });
+    const rise = 1.9;
+    const span = 4 + 0.5;
+    const ang = Math.atan2(rise, span);
+    const slope = Math.hypot(span, rise) + 0.1;
+    for (const dir of [-1, 1]) {
+      const g = this.boxGeo(12.8, 0.14, slope, 2.2);
+      g.rotateX(dir * ang);
+      g.translate(bx, bb + 4.2 + rise / 2, bz + (dir * span) / 2);
+      this.add("roof", paint(g, 0x6e3a2a));
+    }
+    this.block("roof", bx, bb + 4.2 + rise + 0.06, bz, 12.8, 0.16, 0.3, 0x6e3a2a, false);
+    // loft over the west half, reached by a stair flight along the north wall
+    this.slab(bx - 3.4, bz, bb + 2.7, 5.2, 7.4, "wood", 0xa8895e);
+    this.buildStairs(bx + 3.6, bz + 2.9, 1.4, "x", -1, floor, bb + 2.7, "wood", 0xa8895e);
+    this.railing(bx - 0.9, bz, bb + 2.7, "z", 7.4, "wood", 0xa8895e, 0.95);
+    this.hayBale(bx + 2.5, bz - 1.5);
+    this.hayBale(bx + 1.2, bz + 1.8, true);
+    this.hayBale(bx - 4.2, bz - 2, false, 2.7);
+    this.crate(bx - 2, bz + 3);
+    this.dropLoot(bx - 4, bb + 2.7, bz); // barn loft — standard
+    // silo
+    const sx = p.x - 14;
+    const sz = p.z - 9;
+    const sy = this.getHeight(sx, sz);
+    const silo = new THREE.CylinderGeometry(1.7, 1.7, 8.2, 14);
+    silo.translate(sx, sy + 4.1, sz);
+    this.add("steel", paint(silo, 0xaab0b4));
+    this.colliders.push({ t: "cyl", x: sx, z: sz, r: 1.7, minY: sy, maxY: sy + 8.2 });
+    const cap = new THREE.ConeGeometry(1.95, 1.2, 14);
+    cap.translate(sx, sy + 8.8, sz);
+    this.add("steel", paint(cap, 0x7d8894));
+    this.fence(p.x - 18, p.z + 12, p.x - 2, p.z + 12);
+    this.fence(p.x + 4, p.z + 12, p.x + 17, p.z + 12);
+    this.hayBale(p.x - 3, p.z - 13);
+    this.hayBale(p.x + 16, p.z + 3, true);
+  }
+
+  private buildVillas(p: { x: number; z: number }) {
+    this.house(p.x - 9, p.z - 3, 7.5, 6, "W", 0xe3c382, 0x8c3526);
+    this.house(p.x + 10, p.z - 6, 6.5, 6, "E", 0xd8a989, 0x55606e, "brick");
+    this.house(p.x + 2, p.z + 12, 6, 5.5, "N", 0xdccdb2, 0x4a6a5a);
+    const gy = this.getHeight(p.x, p.z);
+    // garden walls + pool + patio
+    this.wallRun(p.x - 9, p.z + 3.5, gy, gy + 1.15, "x", 12, 0.25, "concrete", 0xb0a890);
+    this.wallRun(p.x + 12.5, p.z - 1, gy, gy + 1.15, "z", 9, 0.25, "concrete", 0xb0a890);
+    this.block("concrete", p.x + 1, gy + 0.12, p.z + 5, 8, 0.24, 5, 0xbfb49c);
+    this.block("concrete", p.x - 10, gy + 0.3, p.z + 9, 7.5, 0.6, 4, 0xcac0aa);
+    this.block("concrete", p.x - 10, gy + 0.55, p.z + 9, 6.4, 0.12, 3.1, 0x3f8aa8);
+    this.watchtower(p.x + 17, p.z + 10);
+    this.crate(p.x - 3, p.z - 9);
+    this.sandbags(p.x + 6, p.z + 3, true, 3.2);
+  }
+
+  private buildCrossroads(p: { x: number; z: number }) {
+    this.house(p.x - 7, p.z - 6, 5.5, 5, "E", 0xcabfa2, 0x6e5a44, "wood");
+    this.watchtower(p.x + 10, p.z - 7);
+    this.sandbags(p.x - 5, p.z + 8, true, 3.6);
+    this.sandbags(p.x + 8, p.z + 9, false, 3.2);
+    this.container(p.x - 11, p.z - 4, true, 0x2f6a8a);
+    this.crate(p.x + 3, p.z + 4);
+    // checkpoint barriers with a gap in the middle
+    const gy = this.getHeight(p.x, p.z);
+    for (const bx of [-6.5, -4.2, 4.2, 6.5]) this.block("concrete", p.x + bx, gy + 0.5, p.z + 11, 2.0, 1.0, 0.6, 0xa8a294);
+    // fuel barrels
+    for (const [dx, dz] of [[6, 1], [6.9, 0.4], [6.4, 2.0]] as const) {
+      const barrel = new THREE.CylinderGeometry(0.32, 0.32, 0.95, 10);
+      barrel.translate(p.x + dx, gy + 0.48, p.z + dz);
+      this.add("rust", paint(barrel, 0x8a4a30));
+      this.colliders.push({ t: "cyl", x: p.x + dx, z: p.z + dz, r: 0.34, minY: gy, maxY: gy + 0.95 });
+    }
+  }
+
   private buildRidge(p: { x: number; z: number }) {
     const base = this.getHeight(p.x, p.z); // summit pad (~31m)
     const floor = base + 0.15;
@@ -1131,41 +1283,20 @@ export class World {
     this.buildDowntown(down);
 
     const ruins = poi("THE RUINS");
-    this.house(ruins.x - 10, ruins.z, 8, 6, "W", 0xb9553d, 0x494540, "brick");
-    this.house(ruins.x + 12, ruins.z + 8, 6, 6, "S", 0xe2dac8, 0x74482f);
-    this.sandbags(ruins.x, ruins.z - 14, false, 3.8);
-    this.crate(ruins.x + 4, ruins.z - 8);
+    this.buildRuins(ruins);
 
     const fuel = poi("FUEL STOP");
     this.buildFuelStop(fuel);
     this.buildBridges();
 
     const farm = poi("OLD FARM");
-    this.house(farm.x - 6, farm.z, 9, 7, "E", 0xb9553d, 0x494540, "wood");
-    this.house(farm.x + 10, farm.z + 6, 6, 6, "S", 0xe2dac8, 0x74482f);
-    this.hayBale(farm.x + 2, farm.z - 12);
-    this.hayBale(farm.x + 3.5, farm.z - 11, true);
-    this.hayBale(farm.x - 12, farm.z + 8, true);
-    this.fence(farm.x - 16, farm.z + 12, farm.x + 14, farm.z + 12);
+    this.buildFarm(farm);
 
     const villas = poi("EAST VILLAS");
-    this.house(villas.x - 8, villas.z, 7, 6, "W", 0xe3c382, 0x8c3526);
-    this.house(villas.x + 10, villas.z - 6, 6, 6, "E", 0xd8a989, 0x55606e, "brick");
-    this.crate(villas.x, villas.z + 12);
+    this.buildVillas(villas);
 
     const cross = poi("CROSSROADS");
-    this.watchtower(cross.x + 13, cross.z - 8);
-    this.sandbags(cross.x - 6, cross.z + 9, true, 3.6);
-    this.sandbags(cross.x + 9, cross.z + 11, false, 3.2);
-    this.container(cross.x - 12, cross.z - 4, true, 0x2f6a8a);
-    this.crate(cross.x + 4, cross.z + 5);
-
-    for (const p of this.pois) {
-      this.lootSpots.push(
-        new THREE.Vector3(p.x + 4, this.getHeight(p.x + 4, p.z + 3), p.z + 3),
-        new THREE.Vector3(p.x - 6, this.getHeight(p.x - 6, p.z - 5), p.z - 5),
-      );
-    }
+    this.buildCrossroads(cross);
 
     // scattered cover across the island (kept off the canal cutting)
     const rng = mulberry32(4711);
