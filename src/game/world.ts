@@ -8,7 +8,7 @@ export const HALF = 300;
 const CELL = 2;
 const N = (HALF * 2) / CELL;
 export const PLAY_RADIUS = 255;
-const WATER_Y = -1.35;
+export const WATER_Y = -1.35;
 const MASK = HALF * 2;
 export const SHOWCASE = { x: -14, z: -30 };
 
@@ -115,27 +115,49 @@ function roadDistance(x: number, z: number) {
   return Math.sqrt(best);
 }
 
-/** NW mountain: flattened summit plateau, gentler valley side, steeper outer cliff falloff. */
+/**
+ * Mountain massifs built from ridged multifractal noise (1-|noise| crests) so the
+ * slopes break into rocky spurs and gullies instead of one smooth dome: the NW
+ * summit massif, a SW shoulder, and a lower eastern highland.
+ */
 const ridgeHeight = (x: number, z: number) => {
   const dx = x + 165;
   const dz = z + 158;
   const run = dx + dz < 0 ? 105 : 165;
-  return 34 * (1 - smoothstep(40, run, Math.hypot(dx, dz)));
+  const d = Math.hypot(dx, dz);
+  const d2 = Math.hypot(x + 222, z + 98);
+  const d3 = Math.hypot(x - 235, z + 150);
+  const fall = 1 - smoothstep(38, run, d);
+  const sh = 1 - smoothstep(18, 88, d2);
+  const eh = 1 - smoothstep(15, 95, d3);
+  if (fall <= 0 && sh <= 0 && eh <= 0) return 0;
+  const rn = clamp(1 - Math.abs(2 * fbm(x * 0.011 + 3.1, z * 0.011 + 8.4, 4) - 1), 0, 1);
+  const rn2 = fbm(x * 0.03 + 1.7, z * 0.03 + 5.2, 3);
+  const crest = Math.pow(rn, 1.7) * 0.8 + rn2 * 0.35;
+  return 31 * fall * (0.42 + 0.9 * crest) + 13 * sh * (0.45 + 0.75 * crest) + 15 * eh * (0.4 + 0.8 * crest);
 };
 
-/** Dry canal running north-south at x=20, softened to causeways at the three bridge crossings. */
+/** Dry canal running north-south at x=20, filled to causeways at the five bridge crossings. */
 export const CANAL_X = 20;
-const BRIDGE_Z = [-95, 10, 175];
+const BRIDGE_Z = [-95, -40, 10, 95, 175];
 const canalCut = (x: number, z: number) => {
   const depth = 4.2 * (1 - smoothstep(4.5, 11, Math.abs(x - CANAL_X)));
   if (depth <= 0) return 0;
   let bd = 1e9;
   for (const bz of BRIDGE_Z) bd = Math.min(bd, Math.hypot(x - CANAL_X, z - bz));
-  return depth * smoothstep(7, 16, bd);
+  return depth * smoothstep(9, 20, bd);
+};
+
+/** Bank height at a bridge crossing (natural terrain just west of the cut), cached. */
+const bridgeBankCache = new Map<number, number>();
+const bridgeBankH = (zb: number) => {
+  let v = bridgeBankCache.get(zb);
+  if (v === undefined) bridgeBankCache.set(zb, (v = (fbm((CANAL_X - 13) * 0.026 + 11.3, zb * 0.026 + 4.7, 4) - 0.5) * 9 + 0.9 + ridgeHeight(CANAL_X - 13, zb)));
+  return v;
 };
 
 const baseHeight = (x: number, z: number) =>
-  (fbm(x * 0.026 + 11.3, z * 0.026 + 4.7, 4) - 0.5) * 9 + 0.9 + ridgeHeight(x, z) - canalCut(x, z);
+  (fbm(x * 0.026 + 11.3, z * 0.026 + 4.7, 4) - 0.5) * 9 + 0.9 + ridgeHeight(x, z);
 
 const tmpColor = new THREE.Color();
 
@@ -199,13 +221,42 @@ export class World {
 
   private rawHeight(x: number, z: number) {
     let h = baseHeight(x, z);
+    // canal profile: sunken bed with raised levee banks, faded out at crossings
+    const cdx = Math.abs(x - CANAL_X);
+    if (cdx < 16) {
+      let bd = 1e9;
+      for (const bz of BRIDGE_Z) bd = Math.min(bd, Math.abs(z - bz));
+      const fade = smoothstep(9, 18, bd);
+      if (fade > 0) {
+        const bed = -3.8 * (1 - smoothstep(4.5, 7.5, cdx));
+        const levee = 1.9 * Math.exp(-((cdx - 8) * (cdx - 8)) / 8) * smoothstep(3.5, 6, cdx);
+        h += (bed + levee) * fade;
+      }
+    }
     for (const p of this.pois) {
       const w = 1 - smoothstep(p.r * 0.92, p.r + 11, Math.hypot(x - p.x, z - p.z));
       if (w > 0) h = lerp(h, p.h, w);
     }
     const s = 1 - smoothstep(4, 14, Math.hypot(x - SHOWCASE.x, z - SHOWCASE.z));
     if (s > 0) h = lerp(h, this.pois.find((p) => p.name === "CROSSROADS")!.h, s);
-    return lerp(h, -4.5, smoothstep(PLAY_RADIUS - 12, HALF - 10, Math.hypot(x, z)));
+    // bridge causeways: a level shelf at bank height carries each road/deck
+    // across the canal, so approaches and decks always meet flush
+    for (const bz of BRIDGE_Z) {
+      const dzb = Math.abs(z - bz);
+      if (dzb < 10) {
+        const w = (1 - smoothstep(5, 11, dzb)) * (1 - smoothstep(12, 22, Math.abs(x - CANAL_X)));
+        if (w > 0) h = lerp(h, bridgeBankH(bz), w);
+      }
+    }
+    const r0 = Math.hypot(x, z);
+    const shoreT = smoothstep(PLAY_RADIUS + 14, HALF - 6, r0);
+    // keep the playable island dry: soft-clamp terrain above the water plane
+    // (the canal bed sits a little lower so it still reads as a sunken channel)
+    const cut = canalCut(x, z);
+    const floorY = lerp(lerp(-0.72, -1.05, clamp(cut / 4.2, 0, 1)), -6, shoreT);
+    h = floorY + 0.4 * Math.log1p(Math.exp((h - floorY) / 0.4));
+    // beach ring stays dry to just past the play radius, then drops to the seabed
+    return lerp(h, -4.5, smoothstep(PLAY_RADIUS + 16, HALF - 6, r0));
   }
 
   private buildHeights() {
@@ -235,7 +286,7 @@ export class World {
     return h11 + (1 - u) * (h01 - h11) + (1 - v) * (h10 - h11);
   }
 
-  private groundColor(x: number, z: number, h: number, out: THREE.Color) {
+  private groundColor(x: number, z: number, h: number, out: THREE.Color, slope = 0) {
     const n1 = fbm(x * 0.07, z * 0.07, 3);
     const n2 = fbm(x * 0.018 + 31, z * 0.018 - 12, 3);
     out.setHex(0x546d2e).lerp(tmpColor.setHex(0x7c9142), smoothstep(0.35, 0.65, n1));
@@ -247,6 +298,12 @@ export class World {
     const rd = roadDistance(x, z) + (n1 - 0.5) * 2.8;
     out.lerp(tmpColor.setHex(0x9c805c), 1 - smoothstep(1.4, 3.0, rd));
     out.lerp(tmpColor.setHex(0xc6b17c), 1 - smoothstep(-1.0, -0.35, h));
+    // exposed rock on steep faces (ridge spurs, canal walls) and high scree
+    const rockAmt = clamp(smoothstep(0.4, 0.95, slope) + smoothstep(23, 38, h) * 0.5, 0, 1);
+    if (rockAmt > 0) out.lerp(tmpColor.setHex(0x7e7668), rockAmt * 0.85);
+    // dry concrete canal bed and walls
+    const cut = canalCut(x, z);
+    if (cut > 0.3) out.lerp(tmpColor.setHex(0x8f8b82), clamp(cut / 3, 0, 1) * 0.8);
     return out;
   }
 
@@ -264,7 +321,15 @@ export class World {
         const h = this.heights[k];
         pos.set([x, h, z], k * 3);
         uv.set([x / 7, z / 7], k * 2);
-        this.groundColor(x, z, h, c).multiplyScalar(0.92 + hash2(i, j) * 0.18);
+        const i0 = Math.max(0, i - 1);
+        const i1 = Math.min(N, i + 1);
+        const j0 = Math.max(0, j - 1);
+        const j1 = Math.min(N, j + 1);
+        const slope = Math.hypot(
+          (this.heights[j * (N + 1) + i1] - this.heights[j * (N + 1) + i0]) / ((i1 - i0) * CELL),
+          (this.heights[j1 * (N + 1) + i] - this.heights[j0 * (N + 1) + i]) / ((j1 - j0) * CELL),
+        );
+        this.groundColor(x, z, h, c, slope).multiplyScalar(0.92 + hash2(i, j) * 0.18);
         col.set([c.r, c.g, c.b], k * 3);
       }
     }
@@ -1255,13 +1320,30 @@ export class World {
     this.sandbags(p.x - 6, p.z - 6, true, 3.4);
   }
 
-  /** Canal crossings: asphalt decks with parapets at the causeways + two culvert slabs. */
+  /**
+   * Canal crossings: the terrain itself is levelled into a causeway shelf at
+   * bank height, and each deck is an asphalt wearing slab laid flush on it —
+   * approaches, deck and parapets always meet at the same level.
+   */
   private buildBridges() {
-    for (const z of [...BRIDGE_Z, -40, 95]) {
-      const top = Math.max(this.getHeight(CANAL_X - 7, z), this.getHeight(CANAL_X + 7, z)) + 0.12;
-      this.block("asphalt", CANAL_X, top - 0.125, z, 15, 0.25, 5.4, 0x6f6f72);
-      this.railing(CANAL_X, z - 2.55, top, "x", 15, "concrete", 0x9a958a);
-      this.railing(CANAL_X, z + 2.55, top, "x", 15, "concrete", 0x9a958a);
+    for (const z of BRIDGE_Z) {
+      const top = bridgeBankH(z) + 0.1;
+      this.block("asphalt", CANAL_X, top - 0.125, z, 21, 0.25, 6.4, 0x6f6f72);
+      this.railing(CANAL_X, z - 3.05, top, "x", 21, "concrete", 0x9a958a);
+      this.railing(CANAL_X, z + 3.05, top, "x", 21, "concrete", 0x9a958a);
+      // approach aprons blending the deck into the banks
+      for (const sx of [-1, 1]) {
+        this.block("asphalt", CANAL_X + sx * 13.5, top - 0.16, z, 6.5, 0.18, 6.4, 0x6f6f72);
+        // wing walls tying the causeway into the canal walls
+        this.block("concrete", CANAL_X + sx * 10.2, top - 1.1, z - 3.5, 1.4, 2.2, 0.8, 0x9a958a);
+        this.block("concrete", CANAL_X + sx * 10.2, top - 1.1, z + 3.5, 1.4, 2.2, 0.8, 0x9a958a);
+      }
+      // streetlights at opposite corners
+      for (const [sx, sz] of [[-11.8, -3.7], [11.8, 3.7]] as const) {
+        const lx = CANAL_X + sx;
+        this.block("steel", lx, top + 2.4, z + sz, 0.16, 4.8, 0.16, 0x707b84);
+        this.block("metal", lx, top + 4.85, z + sz, 0.55, 0.16, 0.5, 0xffe9b0, false);
+      }
     }
   }
 
@@ -1569,7 +1651,7 @@ export class World {
 
   private buildBackdrop() {
     const water = new THREE.Mesh(
-      new THREE.PlaneGeometry(1000, 1000),
+      new THREE.PlaneGeometry(1800, 1800),
       new THREE.MeshLambertMaterial({ color: 0x2c6680, transparent: true, opacity: 0.9 }),
     );
     water.rotation.x = -Math.PI / 2;
@@ -1577,16 +1659,27 @@ export class World {
     this.water = water;
     this.group.add(water);
 
+    // distant island silhouettes across the sea (well beyond the play area;
+    // scene fog hazes them like real headlands)
     const rng = mulberry32(77);
     const peaks: THREE.BufferGeometry[] = [];
-    for (let i = 0; i < 30; i++) {
-      const a = (i / 30) * TAU + rng() * 0.2;
-      const r = 180 + rng() * 40;
-      const h = 22 + rng() * 38;
-      const g = new THREE.ConeGeometry(28 + rng() * 30, h, 6 + Math.floor(rng() * 3));
+    for (let i = 0; i < 16; i++) {
+      const a = (i / 16) * TAU + rng() * 0.35;
+      const r = 430 + rng() * 130;
+      const h = 45 + rng() * 75;
+      const rad = 60 + rng() * 90;
+      const px = Math.cos(a) * r;
+      const pz = Math.sin(a) * r;
+      const g = new THREE.ConeGeometry(rad, h, 7 + Math.floor(rng() * 3));
       g.rotateY(rng() * TAU);
-      g.translate(Math.cos(a) * r, h / 2 - 5, Math.sin(a) * r);
-      peaks.push(paint(g, rng() > 0.5 ? 0x5b6d55 : 0x6a7564));
+      g.translate(px, h / 2 - 14, pz);
+      peaks.push(paint(g, 0x6e7f88));
+      if (rng() > 0.45) {
+        const g2 = new THREE.ConeGeometry(rad * 0.55, h * 0.62, 6);
+        g2.rotateY(rng() * TAU);
+        g2.translate(px + (rng() - 0.5) * rad * 1.2, h * 0.31 - 14, pz + (rng() - 0.5) * rad * 1.2);
+        peaks.push(paint(g2, 0x64767f));
+      }
     }
     this.group.add(new THREE.Mesh(merge(peaks), new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true })));
 

@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { MAX_ARMOR, PLATE_ARMOR, type EnemyKind, type LevelConfig, type WeaponId } from "./config";
 import { Actor, CHUTE, FALL, GROUND, PLANE, bodyHeight, descend, eyeHeight } from "./actor";
 import { clamp, pick, rand, randInt, wrapAngle } from "./utils";
-import type { World } from "./world";
+import { WATER_Y, type World } from "./world";
 
 export interface BotContext {
   time: number;
@@ -341,7 +341,7 @@ export class Bot {
     }
     // follow floors/stairs/ramps, not just terrain, so bots can fight across
     // levels; stepping off an edge starts a fall instead of teleporting down
-    const sup = world.supportHeight(a.pos.x, a.pos.z, a.pos.y);
+    const sup = Math.max(world.supportHeight(a.pos.x, a.pos.z, a.pos.y), WATER_Y - 1.15);
     if (sup >= a.pos.y - 1.2) a.pos.y = sup;
     else a.pos.y = Math.max(sup, a.pos.y - 16 * dt);
     a.speed = dt > 0 ? moved / dt : 0;

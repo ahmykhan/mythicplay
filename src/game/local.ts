@@ -11,7 +11,7 @@ import { slotOrder, type Loadout } from "./loadout";
 import type { Vehicle } from "./props";
 import type { Nade, Perk, Req } from "./types";
 import { TAU, clamp, damp, lerp, rand, wrapAngle } from "./utils";
-import type { World } from "./world";
+import { WATER_Y, type World } from "./world";
 
 const HEAL_TIME = 2.8;
 const PLATE_TIME = 1.5;
@@ -690,7 +690,7 @@ export class LocalPlayer {
     }
     this.vy -= (this.vy > 0 ? MOVE.gravityUp : MOVE.gravityDown) * dt; // heavier fall than rise
     me.pos.y += this.vy * dt;
-    const ground = world.supportHeight(me.pos.x, me.pos.z, me.pos.y);
+    const ground = Math.max(world.supportHeight(me.pos.x, me.pos.z, me.pos.y), WATER_Y - 1.15); // wade, never sink
     if (me.pos.y <= ground || (this.grounded && this.vy <= 0 && me.pos.y - ground < 0.45)) {
       if (!this.grounded && this.vy < -4) audio.land();
       if (!this.grounded) {

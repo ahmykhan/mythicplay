@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import * as Tex from "./textures";
 import { TAU, lerp, rand } from "./utils";
+import { PLAY_RADIUS } from "./world";
 
 export interface Circle {
   x: number;
@@ -77,6 +78,13 @@ export class Zone {
     const a = rand(0, TAU);
     const d = Math.sqrt(Math.random()) * slack;
     this.next = { x: this.current.x + Math.cos(a) * d, z: this.current.z + Math.sin(a) * d, r: p.r };
+    // keep the closing circle on the island: never centre it off the play area
+    const maxD = Math.max(0, PLAY_RADIUS - 6 - p.r);
+    const cd = Math.hypot(this.next.x, this.next.z);
+    if (cd > maxD && cd > 0) {
+      this.next.x *= maxD / cd;
+      this.next.z *= maxD / cd;
+    }
   }
 
   update(dt: number): "shrink" | "settled" | null {
@@ -125,8 +133,8 @@ export class Zone {
 
   private sync() {
     const { x, z, r } = this.current;
-    this.mesh.position.set(x, 9, z);
-    this.mesh.scale.set(r, 28, r);
+    this.mesh.position.set(x, 16, z);
+    this.mesh.scale.set(r, 84, r); // spans y -26..58 so the wall clears the summit ridge
     this.map.repeat.set(Math.max(10, Math.round(r * 0.7)), 1);
   }
 }
