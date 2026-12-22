@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import type { Effects } from "./effects";
-import { ball, createBuggy, gunMaterial, merge } from "./models";
+import { ball, gunMaterial, merge } from "./models";
 import type { Nade, V3 } from "./types";
 import { rand } from "./utils";
 import type { World } from "./world";
@@ -153,64 +153,4 @@ export class Grenades {
   }
 }
 
-const cornerV = new THREE.Vector3();
-const WHEEL_CORNERS: [number, number][] = [
-  [-0.98, -1.05],
-  [0.98, -1.05],
-  [-0.98, 1.1],
-  [0.98, 1.1],
-];
 
-export class Vehicle {
-  readonly mesh = createBuggy();
-  readonly pos = new THREE.Vector3();
-  yaw: number;
-  speed = 0;
-  driver = -1;
-  private readonly world: World;
-
-  constructor(scene: THREE.Scene, world: World, x: number, z: number, yaw: number) {
-    this.world = world;
-    this.pos.set(x, world.getHeight(x, z), z);
-    this.yaw = yaw;
-    scene.add(this.mesh);
-    this.sync();
-  }
-
-  reset(x: number, z: number, yaw: number) {
-    this.pos.set(x, this.world.getHeight(x, z), z);
-    this.yaw = yaw;
-    this.speed = 0;
-    this.driver = -1;
-    this.sync();
-  }
-
-  /** Place the mesh, tilted to follow the terrain, lifted so no wheel
-   *  corner sinks into the ground on uneven slopes (half-buried car bug). */
-  sync() {
-    const fx = Math.sin(this.yaw);
-    const fz = Math.cos(this.yaw);
-    const h = (f: number, s: number) => this.world.getHeight(this.pos.x + fx * f - fz * s, this.pos.z + fz * f + fx * s);
-    this.mesh.position.copy(this.pos);
-    this.mesh.rotation.set(-Math.atan2(h(1.2, 0) - h(-1.2, 0), 2.4), this.yaw, Math.atan2(h(0, -1) - h(0, 1), 2));
-    let lift = 0;
-    for (const [lx, lz] of WHEEL_CORNERS) {
-      cornerV.set(lx, 0, lz).applyEuler(this.mesh.rotation);
-      const wy = this.pos.y + cornerV.y;
-      const gy = this.world.supportHeight(this.pos.x + cornerV.x, this.pos.z + cornerV.z, wy);
-      lift = Math.max(lift, gy - wy);
-    }
-    if (lift > 0) this.mesh.position.y += lift;
-  }
-}
-
-export const VEHICLE_SPOTS: [number, number, number][] = [
-  [6, 14, -0.6], // Crossroads
-  [-43, 153, 1.57], // Downtown street
-  [150, -84, 0.1], // Academy front path
-  [-188, 86, 2.2], // Ironworks yard
-  [4, 224, -0.4], // Fuel Stop forecourt
-  [172, 146, 1.0], // Ruins clearing
-  [-156, -144, 2.8], // Overlook Ridge summit
-  [214, 38, -1.2], // East Villas lane
-];

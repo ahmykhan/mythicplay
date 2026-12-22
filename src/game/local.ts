@@ -9,7 +9,7 @@ import { createStimViewmodel, MUZZLE_Z } from "./models";
 import type { Action, Input } from "./input";
 import type { LootType } from "./models";
 import { slotOrder, type Loadout } from "./loadout";
-import type { Vehicle } from "./props";
+import { raycastVehicles, seatOccupant, type Vehicle } from "./vehicles";
 import type { Pickups } from "./pickups";
 import type { Nade, Perk, Req } from "./types";
 import { TAU, clamp, damp, lerp, rand, wrapAngle } from "./utils";
@@ -151,7 +151,9 @@ export class LocalPlayer {
   private keyHold = 0;
   private step = 0;
   private orbit = 0;
-  private driveSpeed = 0;
+  /**0..1 how far the local passenger is leaned out of the door/window (vehicle seats) */
+  leanAlpha = 0;
+  private leanToggle = false;
   private firing = false;
   private sprintTime = 0;
   private sprintOut = 0;
@@ -407,7 +409,10 @@ export class LocalPlayer {
       this.state = "fall";
       return;
     }
-    if (me.veh >= 0) this.updateDriving(dt, f);
+    if (me.veh >= 0) {
+      this.updateVehicle(dt, f);
+      if (me.veh >= 0 && me.seat > 0) this.updateWeapons(dt, f); // passengers keep their guns; the driver works the wheel
+    }
     else if (me.downed) this.updateDowned(dt, f);
     else {
       this.updateMovement(dt, f);
@@ -499,66 +504,257 @@ export class LocalPlayer {
     }
   }
 
-  private updateDriving(dt: number, f: LocalFrame) {
+  /* -------------------------------------------------------------- vehicles */
+
+  /** Nearest open seat index of a vehicle (closeness to its door point), -1 if none. */
+  private openSeatFor(v: Vehicle, vi: number) {
     const me = this.me;
-    const { input, world, vehicles, audio } = this.d;
-    const v = vehicles[me.veh];
-    input.consume("jump");
-    if (!v || input.consume("use")) {
+    const tmp = new THREE.Vector3();
+    let best = -1;
+    let bestD = Infinity;
+    for (let s = 0; s < v.spec.seats.length; s++) {
+      if (seatOccupant(this.d.actors, vi, s)) continue;
+      v.seatWorld(s, 0, tmp);
+      const n = v.doorNormal(s, this.v2);
+      const d = Math.hypot(tmp.x + n.x * 0.9 - me.pos.x, tmp.z + n.z * 0.9 - me.pos.z);
+      if (d < bestD) {
+        bestD = d;
+        best = s;
+      }
+    }
+    return best;
+  }
+
+  private seatIsOpen(vi: number, seat: number) {
+    return seat === this.me.seat || !seatOccupant(this.d.actors, vi, seat);
+  }
+
+  /** Tab cycles seats; Ctrl+1..4 jumps straight to one. (Plain 1/2 stay weapons.) */
+  private handleSeatKeys(vi: number, v: Vehicle) {
+    const input = this.d.input;
+    const me = this.me;
+    if (input.consume("inventory")) {
+      // Tab is queued as "inventory"; the engine leaves it alone while riding
+      for (let k = 1; k <= v.spec.seats.length; k++) {
+        const idx = (me.seat + k) % v.spec.seats.length;
+        if (this.seatIsOpen(vi, idx)) {
+          this.switchSeat(v, idx);
+          return;
+        }
+      }
+    }
+    for (let s = 1; s <= 4; s++) {
+      if (input.consume(`seat${s}` as Action)) {
+        const idx = s - 1;
+        if (idx < v.spec.seats.length && this.seatIsOpen(vi, idx)) this.switchSeat(v, idx);
+      }
+    }
+  }
+
+  private switchSeat(v: Vehicle, idx: number) {
+    const me = this.me;
+    me.seat = idx;
+    v.seats[idx] = me.id;
+    this.leanToggle = false;
+    this.leanAlpha = v.spec.seats[idx].arcHalf === Infinity ? 1 : 0;
+    if (idx === 0) {
+      me.yaw = v.yaw;
+      this.yaw = v.yaw;
+      this.pitch = 0;
+      me.pos.copy(v.pos);
+      this.d.audio.ignition();
+    } else {
+      v.seatWorld(idx, 0, me.pos);
+      this.d.audio.swap();
+    }
+  }
+
+  /**
+   * In-vehicle tick. Seat 0 drives: the vehicle physics run here and the
+   * driver actor carries the vehicle exactly like the old buggy did, so the
+   * host/guest snapshot glue needs no special cases. Passengers stay seated
+   * at their seat transform, aim in world space (clamped to their door arc),
+   * and lean out with C (toggle) or by holding RMB.
+   */
+  private updateVehicle(dt: number, f: LocalFrame) {
+    const me = this.me;
+    const { input, audio } = this.d;
+    const vi = me.veh;
+    const v = this.d.vehicles[vi];
+    if (!v) {
+      me.veh = -1;
+      me.seat = -1;
+      return;
+    }
+    if (v.exploded) {
+      this.forceExitVehicle();
+      return;
+    }
+    this.handleSeatKeys(vi, v);
+    if (me.veh < 0) return;
+    if (input.consume("use")) {
       this.exitVehicle();
       return;
     }
-    const move = f.blocked ? { x: 0, y: 0, sprint: false } : input.move();
-    const top = move.sprint ? 19 : 14;
-    if (move.y > 0.1) this.driveSpeed = Math.min(top, this.driveSpeed + 9 * move.y * dt);
-    else if (move.y < -0.1) this.driveSpeed = Math.max(-6, this.driveSpeed + 16 * move.y * dt);
-    this.driveSpeed = damp(this.driveSpeed, 0, Math.abs(move.y) > 0.1 ? 0.15 : 0.9, dt);
-    const turn = -move.x * 1.9 * clamp(Math.abs(this.driveSpeed) / 6, 0, 1) * Math.sign(this.driveSpeed || 1) * dt;
-    me.yaw += turn;
-    this.yaw += turn;
-    if (input.lookSource !== "mouse") this.yaw += wrapAngle(me.yaw - this.yaw) * Math.min(1, dt * 2);
-    const px = me.pos.x;
-    const pz = me.pos.z;
-    const sx = Math.sin(me.yaw) * this.driveSpeed * dt;
-    const sz = Math.cos(me.yaw) * this.driveSpeed * dt;
-    world.moveCircle(me.pos, sx, sz, 1.15, 1.6);
-    const moved = Math.hypot(me.pos.x - px, me.pos.z - pz);
-    if (moved < Math.hypot(sx, sz) * 0.6) this.driveSpeed *= 0.35;
-    me.pos.y = world.supportHeight(me.pos.x, me.pos.z, me.pos.y);
-    if (me.pos.y < -1) this.driveSpeed *= 0.9;
-    me.speed = Math.abs(this.driveSpeed);
-    // keep the vehicle state glued to the driver on every client (guests have
-    // no Match to do this — without it your own buggy stays at the spawn spot
-    // while you drive away seated in thin air)
-    v.pos.copy(me.pos);
-    v.yaw = me.yaw;
-    v.speed = me.speed;
-    v.driver = me.id;
-    // engine note follows road speed (gears) + throttle load
-    audio.engine(Math.min(1, Math.abs(this.driveSpeed) / 19), 1, 0, 0, Math.max(0, Math.min(1, move.y)));
+
+    if (me.seat === 0) {
+      input.consume("jump"); // Space is the handbrake here, not a jump
+      const move = f.blocked ? { x: 0, y: 0, sprint: false } : input.move();
+      v.step(dt, move.y, move.x, input.jumpHeld());
+      me.pos.copy(v.pos);
+      me.yaw = v.yaw;
+      me.pitch = 0;
+      me.aiming = false;
+      me.speed = v.speed;
+      me.stance = 0;
+      if (input.lookSource !== "mouse") this.yaw += wrapAngle(me.yaw - this.yaw) * Math.min(1, dt * 2);
+      this.leanAlpha = 0;
+      // engine note follows road speed (gears) + throttle load; tires screech on drift
+      audio.engine(Math.min(1, v.speed / 19), 1, 0, 0, Math.max(0, move.y));
+      audio.screech(v.driftAmt, 1, 0, 0);
+    } else {
+      const sd = v.spec.seats[me.seat];
+      if (input.consume("crouch")) this.leanToggle = !this.leanToggle;
+      const exposed = sd.arcHalf === Infinity;
+      const leanTarget = exposed ? 1 : this.leanToggle || input.rmbHeld() ? 1 : 0;
+      this.leanAlpha = damp(this.leanAlpha, leanTarget, 7, dt);
+      if (!exposed) this.yaw = v.clampAimYaw(me.seat, this.yaw);
+      // rig follows the seat out the door as the lean comes up
+      v.seatWorld(me.seat, exposed ? 0 : 0.42 * this.leanAlpha, me.pos);
+      const blend = v.yaw + wrapAngle(this.yaw - v.yaw) * this.leanAlpha;
+      me.yaw += wrapAngle(blend - me.yaw) * Math.min(1, dt * 14);
+      me.pitch = this.pitch * this.leanAlpha;
+      me.speed = 0;
+      me.stance = 0;
+      me.aiming = exposed ? input.aiming() : this.leanAlpha > 0.5;
+    }
   }
 
+  /**
+   * F to enter: claim the closest open seat. An enemy holding Seat 0 blocks
+   * entry entirely — no hijacking the vehicle out from under its driver.
+   */
+  private tryEnterVehicle() {
+    const me = this.me;
+    const vi = this.nearVehicle;
+    const v = this.d.vehicles[vi];
+    if (!v || v.exploded) return;
+    const drv = seatOccupant(this.d.actors, vi, 0);
+    if (drv && drv.teamId !== me.teamId) {
+      this.d.say("DRIVER SEATED", "Can't hijack a vehicle with an enemy driver", "warn");
+      this.d.audio.swap();
+      return;
+    }
+    const seat = this.openSeatFor(v, vi);
+    if (seat < 0) return;
+    me.veh = vi;
+    me.seat = seat;
+    v.seats[seat] = me.id;
+    me.stance = 0;
+    me.stanceT = 0;
+    me.lean = 0;
+    me.reload = -1;
+    me.aiming = false;
+    this.reloadT = 0;
+    this.leanToggle = false;
+    // consumables keep working in the vehicle, but silently: no FPP plate
+    // "shield" or syringe in the TPP driving view (heal/UAV run as normal)
+    if (this.plateT >= 0) {
+      this.plateAnim.cancel();
+      this.plateDriveT = 0;
+    }
+    this.stimVm.visible = false;
+    this.aimT = 0;
+    this.d.input.aimToggle = false;
+    this.d.input.sprintLocked = false;
+    if (seat === 0) {
+      me.yaw = this.yaw = v.yaw;
+      this.pitch = 0;
+      me.pos.copy(v.pos);
+      this.leanAlpha = 0;
+      this.d.audio.ignition();
+      this.d.audio.reload();
+    } else {
+      this.leanAlpha = v.spec.seats[seat].arcHalf === Infinity ? 1 : 0;
+      v.seatWorld(seat, 0.42 * this.leanAlpha, me.pos);
+      this.d.audio.swap();
+    }
+  }
+
+  /**
+   * F to exit: an ordered radial clearance probe — own door, opposite door,
+   * rear, front, then the roof as a last resort — so stepping out flush
+   * against a wall never clips the player into solid geometry.
+   */
   private exitVehicle() {
     const me = this.me;
-    this.d.audio.engine(0, 0);
     const v = this.d.vehicles[me.veh];
-    if (v) {
-      v.driver = -1;
-      v.speed = 0;
-      v.pos.copy(me.pos);
-      v.yaw = me.yaw;
+    if (!v) {
+      me.veh = -1;
+      me.seat = -1;
+      return;
     }
-    this.d.input.sprintLocked = false;
+    const world = this.d.world;
+    const sd = v.spec.seats[me.seat] ?? v.spec.seats[0];
+    const c = Math.cos(v.yaw);
+    const s = Math.sin(v.yaw);
+    const doorX = v.spec.hitHalfW + 0.62;
+    const endZ = v.spec.hitHalfL + 0.75;
+    const cands: [number, number][] = [
+      [sd.side * doorX, sd.z],
+      [-sd.side * doorX, sd.z],
+      [0, -endZ],
+      [0, endZ],
+    ];
+    let placed = false;
+    for (const [lx, lz] of cands) {
+      const wx = v.pos.x + c * lx + s * lz;
+      const wz = v.pos.z - s * lx + c * lz;
+      const sup = world.supportHeight(wx, wz, v.pos.y + 2.2);
+      if (sup < v.pos.y - 1.8 || sup > v.pos.y + 1.2) continue;
+      if (!world.hasHeadroom(wx, wz, sup)) continue;
+      const p = new THREE.Vector3(wx, sup, wz);
+      const bx = p.x;
+      const bz = p.z;
+      world.moveCircle(p, 0, 0, 0.45, 1.8);
+      if (Math.hypot(p.x - bx, p.z - bz) > 0.25) continue;
+      me.pos.copy(p);
+      placed = true;
+      break;
+    }
+    if (!placed) me.pos.set(v.pos.x, v.pos.y + v.spec.hitH + 0.02, v.pos.z); // roof: gravity settles us
+    const wasDriver = me.seat === 0;
     me.veh = -1;
+    me.seat = -1;
     me.speed = 0;
-    this.driveSpeed = 0;
-    this.d.world.moveCircle(me.pos, -Math.cos(me.yaw) * 1.9, Math.sin(me.yaw) * 1.9, 0.45, 1.8);
-    me.pos.y = this.d.world.supportHeight(me.pos.x, me.pos.z, me.pos.y);
+    this.vy = 0;
+    this.leanAlpha = 0;
+    this.leanToggle = false;
+    this.d.input.sprintLocked = false;
+    if (wasDriver) {
+      this.d.audio.engine(0, 0);
+      this.d.audio.screech(0, 0);
+    }
     if (this.plateT >= 0) {
       this.plateAnim.start(true); // resume plating visibly now we're back in FPP
       this.plateDriveT = 0;
     }
     this.d.audio.swap();
+  }
+
+  /** Eject right now (explosion / host correction), probe-permitting. */
+  forceExitVehicle() {
+    if (this.me.veh >= 0) this.exitVehicle();
+  }
+
+  /** Host knockback impulse (roadkill tiers): world-space velocity shove. */
+  knockback(x: number, y: number, z: number) {
+    const me = this.me;
+    if (!me.alive || me.veh >= 0) return;
+    this.velX += x;
+    this.velZ += z;
+    if (y > 0) this.vy = Math.max(this.vy, y);
+    this.grounded = false;
   }
 
   /** Downed players crawl toward their team-mates. */
@@ -943,32 +1139,11 @@ export class LocalPlayer {
     }
 
     vehicles.forEach((v, i) => {
-      if (v.driver < 0 && v.pos.distanceTo(me.pos) < 3.2) this.nearVehicle = i;
+      if (!v.exploded && v.pos.distanceTo(me.pos) < 3.4 && this.openSeatFor(v, i) >= 0) this.nearVehicle = i;
     });
     if (input.consume("use") && !f.blocked) {
       if (this.nearVehicle >= 0) {
-        const v = vehicles[this.nearVehicle];
-        me.veh = this.nearVehicle;
-        me.pos.copy(v.pos);
-        me.yaw = this.yaw = v.yaw;
-        me.stance = 0;
-        me.lean = 0;
-        me.reload = -1;
-        me.aiming = false;
-        this.reloadT = 0;
-        // consumables keep working in the vehicle, but silently: no FPP plate
-        // "shield" or syringe in the TPP driving view (heal/UAV run as normal)
-        if (this.plateT >= 0) {
-          this.plateAnim.cancel();
-          this.plateDriveT = 0;
-        }
-        this.stimVm.visible = false;
-        this.aimT = 0;
-        this.driveSpeed = 0;
-        input.aimToggle = false;
-        input.sprintLocked = false;
-        audio.reload();
-        audio.ignition();
+        this.tryEnterVehicle();
       } else {
         const di = this.doorTarget();
         if (di >= 0) {
@@ -1099,7 +1274,8 @@ export class LocalPlayer {
     }
     if (this.mag[id] === 0 && this.cooldown < -0.15 && this.switchT <= 0 && this.heal < 0) this.startReload();
     me.reload = this.reloadT > 0 ? 1 - this.reloadT / (def.reload * (this.perk === "fastHands" ? 0.75 : 1)) : -1;
-    me.aiming = this.aimT > 0.4 || this.firing;
+    // vehicle passengers manage their own aiming pose (lean-out), set in updateVehicle
+    if (me.veh < 0) me.aiming = this.aimT > 0.4 || this.firing;
   }
 
   /** Warzone-style ping: single tap marks what you're looking at; double-tap (within 350ms) on an enemy pins a 4s red danger tracker. */
@@ -1289,6 +1465,13 @@ export class LocalPlayer {
     const me = this.me;
     const { world, effects, audio, camera } = this.d;
     const def = WEAPONS[me.weapon];
+    if (me.veh >= 0) {
+      // the driver keeps both hands on the wheel; cabin passengers fire only
+      // leaned out of their door (exterior muzzle), rack gunners anytime
+      if (me.seat === 0) return;
+      const sd = this.d.vehicles[me.veh]?.spec.seats[me.seat];
+      if (sd && Number.isFinite(sd.arcHalf) && this.leanAlpha < 0.5) return;
+    }
     this.mag[me.weapon]--;
     this.cooldown = def.interval;
     this.d.stats.shots++;
@@ -1300,6 +1483,7 @@ export class LocalPlayer {
     const spread = this.spread();
     const muzzle = this.viewMuzzle.getWorldPosition(new THREE.Vector3());
     const struck = new Map<Actor, { damage: number; head: boolean; pos: THREE.Vector3 }>();
+    const vehDmg = new Map<number, { dmg: number; point: THREE.Vector3 }>();
     const ends: [number, number, number][] = [];
     const dir = new THREE.Vector3();
     const enemies = this.enemies();
@@ -1378,6 +1562,19 @@ export class LocalPlayer {
             this.d.req({ k: "glass", i: paneIdx, u, v, heavy, dir: [dir.x, dir.y, dir.z] });
           }
         }
+        // vehicle hulls eat bullets outright (the cabin is cover) — the
+        // leaned-out passenger's head past the inset hitbox stays targetable
+        const vh = raycastVehicles(this.d.vehicles, origin, dir, best, me.veh);
+        if (vh && vh.t < best) {
+          end.copy(origin).addScaledVector(dir, vh.t);
+          const vdist = vh.point.distanceTo(me.pos);
+          const vfall = vdist > def.falloff ? Math.max(0.45, 1 - ((vdist - def.falloff) / (def.range - def.falloff)) * 0.6) : 1;
+          const prevV = vehDmg.get(vh.i);
+          vehDmg.set(vh.i, { dmg: (prevV?.dmg ?? 0) + def.damage * vfall * mult * glassMult, point: vh.point });
+          effects.burst(vh.point, 0xffc46b, 5, 2.8, 0.05);
+          effects.puff(vh.point, 0x8a8f94, 0.3, 0.5, 0.8, 0.5, 1.6);
+          break;
+        }
         if (target) {
           end.copy(origin).addScaledVector(dir, best);
           const dist = target.pos.distanceTo(me.pos);
@@ -1411,6 +1608,9 @@ export class LocalPlayer {
     const w = WEAPON_ORDER.indexOf(me.weapon);
     this.d.req({ k: "shot", w, m: [muzzle.x, muzzle.y, muzzle.z], ends });
     if (struck.size) this.d.stats.hits++;
+    for (const [vi, hit] of vehDmg) {
+      this.d.req({ k: "vehHit", v: vi, dmg: hit.dmg, x: hit.point.x, y: hit.point.y, z: hit.point.z });
+    }
     for (const [target, hit] of struck) {
       this.d.marker(hit.head ? "head" : target.armor > 0 ? "armor" : "hit");
       this.d.dmg(hit.pos, hit.damage, hit.head);
@@ -1614,7 +1814,9 @@ export class LocalPlayer {
     const { camera, world, input } = this.d;
     const def = WEAPONS[me.weapon];
     const onFoot = me.alive && me.air === GROUND && me.veh < 0 && !me.downed;
-    const wantsAim = onFoot && !f.blocked && input.aiming() && this.switchT <= 0 && this.sprintOut <= 0 && this.adsBlockT <= 0 && this.mantleT <= 0; // ADS allowed mid-reload; firing stays gated
+    const passenger = me.veh >= 0 && me.seat > 0;
+    const atvRear = passenger && this.d.vehicles[me.veh]?.kind === "atv"; // exposed rack gunner may ADS
+    const wantsAim = (onFoot || atvRear) && !f.blocked && input.aiming() && this.switchT <= 0 && this.sprintOut <= 0 && this.adsBlockT <= 0 && this.mantleT <= 0; // ADS allowed mid-reload; firing stays gated
     // heavier weapons take longer to bring up to the eye
     this.aimT = damp(this.aimT, wantsAim ? 1 : 0, 2.6 / def.adsTime, dt);
     const scoped = onFoot && this.scoped;
@@ -1659,6 +1861,23 @@ export class LocalPlayer {
       }
       this.view.visible = !scoped && this.landBlend <= 0.25;
       me.soldier.root.visible = !scoped && this.landBlend > 0.25;
+    } else if (passenger) {
+      // first person from the seat head position; me.pos already rides the
+      // lean shift out to the door normal, so rig and camera move together
+      const v = this.d.vehicles[me.veh];
+      const sd = v.spec.seats[me.seat];
+      pivot.set(me.pos.x, me.pos.y + sd.eye, me.pos.z);
+      cam.copy(pivot).addScaledVector(this.right, 0.14).addScaledVector(this.forward, 0.06);
+      // keep the eye out of the door frame when leaned
+      const toCam = this.v2.copy(cam).sub(pivot);
+      const len = toCam.length();
+      if (len > 0.001) {
+        toCam.divideScalar(len);
+        const hit = world.raycast(pivot, toCam, len, 0.5);
+        if (hit < len) cam.copy(pivot).addScaledVector(toCam, Math.max(0.05, hit - 0.05));
+      }
+      this.view.visible = this.leanAlpha > 0.55 || !Number.isFinite(sd.arcHalf);
+      me.soldier.root.visible = false;
     } else {
       const offset = this.v2.copy(this.forward);
       if (!me.alive) {

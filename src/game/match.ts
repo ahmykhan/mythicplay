@@ -5,7 +5,7 @@ import { MAX_ARMOR, PLATE_ARMOR, WEAPONS, WEAPON_ORDER, type EnemyKind, type Lev
 import { alongFlight, jumpWindow, planeAt } from "./flight";
 import type { LootType } from "./models";
 import type { Pickups } from "./pickups";
-import type { Vehicle } from "./props";
+import { BURN_TIME, DISABLED_FRAC, raycastVehicles, type Vehicle } from "./vehicles";
 import type { Ev, MatchSetup, Req, Snapshot } from "./types";
 import { TAU, clamp, mulberry32, rand } from "./utils";
 import type { World } from "./world";
@@ -234,6 +234,12 @@ export class Match {
           this.d.emit({ k: "glassBreak", i: r.i, x: pane.x, y: pane.y, z: pane.z, stage: stage === "cracked" ? "cracked" : "broken", u: r.u, v: r.v, dir: r.dir });
         }
       }
+    } else if (r.k === "vehHit") {
+      // host owns hull HP: validate loosely (range + sane damage), then apply
+      const v = this.d.vehicles[r.v];
+      if (v && !v.exploded && a.pos.distanceTo(v.pos) < 320) {
+        if (v.applyDamage(clamp(r.dmg, 0, 250))) this.explodeVehicle(r.v, a);
+      }
     } else if (r.k === "airdrop") {
       a.wantDrop = 2;
     }
@@ -270,10 +276,22 @@ export class Match {
         }
       }
     }
+    // hulls between the muzzle and the target eat the burst (cabin = cover)
+    let vehStop: THREE.Vector3 | null = null;
+    const vh = raycastVehicles(this.d.vehicles, m, bdir, range, a.veh);
+    if (vh && vh.t < range - 0.4) {
+      dmgMult = 0;
+      vehStop = vh.point;
+      if (this.d.vehicles[vh.i].applyDamage(damage)) this.explodeVehicle(vh.i, a);
+    }
     // far fights skip tracer geometry entirely (>110m): cheaper frames, same fight
     const ends: [number, number, number][] = [];
     for (let i = 0; i < (weapon === "shotgun" && range <= 110 ? 4 : range <= 110 ? 1 : 0); i++) {
       const end = chest.clone();
+      if (vehStop && i === 0) {
+        ends.push([vehStop.x, vehStop.y, vehStop.z]);
+        continue;
+      }
       if (!hit || i > 0) {
         const miss = weapon === "shotgun" ? 0.8 : 1.3;
         end.x += rand(-miss, miss);
@@ -342,7 +360,7 @@ export class Match {
     }
     this.separate();
     if (this.over) return;
-    this.updateVehicles();
+    this.updateVehicles(dt);
 
     const landing = mt > this.window[1];
     if (landing && zone.update(dt) === "shrink") {
@@ -475,33 +493,147 @@ export class Match {
     }
   }
 
-  private updateVehicles() {
+  private updateVehicles(dt: number) {
     const { vehicles, actors } = this.d;
+    // seats are actor claims: rebuild, void duplicate claims, and clear
+    // anyone sitting in a hull whose Seat 0 is held by the other team
+    const rebuild = () => {
+      for (const v of vehicles) v.seats.fill(-1);
+      for (const a of actors) {
+        if (a.veh < 0) {
+          a.seat = -1;
+          continue;
+        }
+        const v = vehicles[a.veh];
+        if (!v || a.seat < 0 || a.seat >= v.seats.length || v.exploded || !a.alive) {
+          a.veh = -1;
+          a.seat = -1;
+          continue;
+        }
+        if (v.seats[a.seat] >= 0 && v.seats[a.seat] !== a.id) {
+          a.veh = -1;
+          a.seat = -1;
+          continue;
+        }
+        v.seats[a.seat] = a.id;
+      }
+    };
+    rebuild();
+    for (const [i, v] of vehicles.entries()) {
+      const drv = actors[v.driverId];
+      if (!drv) continue;
+      for (const a of actors) {
+        if (a.veh === i && a.id !== drv.id && a.teamId !== drv.teamId) {
+          a.veh = -1;
+          a.seat = -1;
+        }
+      }
+    }
+    rebuild();
+
     vehicles.forEach((v, i) => {
-      const driver = actors[v.driver];
-      if (driver && (!driver.alive || driver.veh !== i)) {
-        v.driver = -1;
-        v.speed = 0;
+      const drv = actors[v.driverId];
+      if (drv && drv.alive && drv.veh === i) {
+        v.ownerTeam = drv.teamId;
+        v.lastDriver = drv.id;
+        if (dt > 0) {
+          // trail velocity: the coast integration needs it the moment the
+          // driver hops out or gets dropped
+          const cap = v.spec.maxSpeed * 1.2;
+          v.velX = clamp((drv.pos.x - v.prevX) / dt, -cap, cap);
+          v.velZ = clamp((drv.pos.z - v.prevZ) / dt, -cap, cap);
+        }
+        v.pos.copy(drv.pos);
+        v.yaw = drv.yaw;
+        v.speed = drv.speed;
+        v.prevX = v.pos.x;
+        v.prevZ = v.pos.z;
+        v.sync(dt);
+      } else {
+        v.step(dt, 0, 0, false); // driverless hull coasts to a stop
+        v.prevX = v.pos.x;
+        v.prevZ = v.pos.z;
+        v.sync(dt);
       }
+      v.drainFuel(dt);
+      // thermite hook (see vehicles.ts): burning zones set heatDps on the hull (190 DPS)
+      if (!v.exploded && v.heatDps > 0 && v.applyDamage(v.heatDps * dt)) {
+        this.explodeVehicle(i, null);
+      }
+      if (!v.exploded && v.hp > 0 && v.hpFrac <= DISABLED_FRAC) {
+        v.burnT += dt;
+        if (v.burnT >= BURN_TIME) this.explodeVehicle(i, null);
+      }
+      this.roadkill(v);
     });
-    for (const a of actors) {
-      if (a.bot || !a.alive || a.veh < 0) continue;
-      const v = vehicles[a.veh];
-      if (!v || (v.driver >= 0 && v.driver !== a.id)) {
-        a.veh = -1;
-        continue;
+  }
+
+  /** Hull cooked off: occupants eat the fireball, neighbours are hurt and
+   *  shoved, seats clear, and every client plays the explosion. */
+  private explodeVehicle(i: number, by: Actor | null) {
+    const v = this.d.vehicles[i];
+    if (!v || v.exploded) return;
+    v.explodeVisual();
+    const cx = v.pos.x;
+    const cz = v.pos.z;
+    for (const a of this.d.actors) {
+      if (!a.alive) continue;
+      const occupant = a.veh === i;
+      const d = Math.hypot(a.pos.x - cx, a.pos.z - cz);
+      if (occupant) {
+        this.damage(a, 260, by, false, "Vehicle fire", true);
+      } else if (d < 6.5 && a.air !== PLANE) {
+        this.damage(a, 20 + 100 * (1 - d / 6.5), by, false, "Vehicle fire");
+        if (!a.bot) {
+          const inv = 1 / Math.max(d, 0.5);
+          const push = 3 + 6 * (1 - d / 6.5);
+          this.d.emit({ k: "knock", id: a.id, x: (a.pos.x - cx) * inv * push, y: 3.2, z: (a.pos.z - cz) * inv * push });
+        }
       }
-      v.driver = a.id;
-      v.pos.copy(a.pos);
-      v.yaw = a.yaw;
-      v.speed = a.speed;
-      v.sync();
-      if (v.speed < 7) continue;
-      for (const o of actors) {
-        if (o === a || !o.alive || o.air !== GROUND || o.pos.distanceTo(a.pos) > 2) continue;
-        if (this.time - (this.runOver.get(o.id) ?? -9) < 1) continue;
-        this.runOver.set(o.id, this.time);
-        this.damage(o, v.speed * 7, a, false, "Buggy");
+      if (occupant) {
+        a.veh = -1;
+        a.seat = -1;
+      }
+    }
+    v.seats.fill(-1);
+    this.d.emit({ k: "vehBoom", v: i, x: cx, y: v.pos.y + 1, z: cz });
+    for (const b of this.bots.values()) b.hear(v.pos, 30);
+  }
+
+  /** Positional shove for bots; a velocity impulse over the wire for humans. */
+  private shove(o: Actor, dxn: number, dzn: number, power: number, up: number) {
+    if (o.bot) {
+      this.d.world.moveCircle(o.pos, dxn * power * 0.16, dzn * power * 0.16, 0.45, 1.8);
+    } else {
+      this.d.emit({ k: "knock", id: o.id, x: dxn * power, y: up, z: dzn * power });
+    }
+  }
+
+  /** Tiered vehicle-vs-infantry contact: nudge, maul, or lethal. */
+  private roadkill(v: Vehicle) {
+    if (v.exploded || v.speed < 2.2) return;
+    const rad = v.spec.radius + 0.55;
+    const sp = v.speed;
+    const drv = this.d.actors[v.driverId] ?? this.d.actors[v.lastDriver] ?? null;
+    const vlen = Math.hypot(v.velX, v.velZ) || 1;
+    const dxn = v.velX / vlen;
+    const dzn = v.velZ / vlen;
+    for (const o of this.d.actors) {
+      if (!o.alive || o.air !== GROUND) continue;
+      if (o.veh >= 0 && this.d.vehicles[o.veh] === v) continue; // its own crew is never run down
+      if (v.ownerTeam >= 0 && o.teamId === v.ownerTeam) continue; // friendlies are never run down
+      const d = Math.hypot(o.pos.x - v.pos.x, o.pos.z - v.pos.z);
+      if (d > rad) continue;
+      if (this.time - (this.runOver.get(o.id) ?? -9) < 0.6) continue;
+      this.runOver.set(o.id, this.time);
+      if (sp < 5) {
+        this.shove(o, dxn, dzn, 1.4, 0); // nudge
+      } else if (sp < 11) {
+        this.damage(o, 16 + (sp - 5) * 6, drv, false, "Roadkill");
+        this.shove(o, dxn, dzn, 4.5 + sp * 0.45, 2.6);
+      } else {
+        this.damage(o, 999, drv, false, "Roadkill");
+        this.shove(o, dxn, dzn, 9, 3.4);
       }
     }
   }
@@ -512,7 +644,7 @@ export class Match {
       mt,
       a: this.d.actors.map((a) => a.pack(mt)),
       z: [z.current.x, z.current.z, z.current.r, z.next.x, z.next.z, z.next.r, z.shrinking ? 1 : 0, z.finished ? 1 : 0, Math.max(0, z.timer)],
-      v: this.d.vehicles.map((v) => [v.pos.x, v.pos.z, v.yaw, v.driver, v.speed, Math.round(v.pos.y * 100) / 100]),
+      v: this.d.vehicles.map((v) => [v.pos.x, v.pos.z, v.yaw, v.driverId, v.speed, Math.round(v.pos.y * 100) / 100, Math.round(v.hp), Math.round(v.fuel)]),
       d: this.d.world.doors.map((d) => (d.open ? 1 : 0)),
     };
   }

@@ -471,35 +471,141 @@ export function createLoot(type: LootType) {
   return group;
 }
 
-export function createBuggy() {
-  const paintJob = 0xb5872c;
-  const x90: V3 = [0, 0, Math.PI / 2];
-  const geo = merge([
-    box(1.7, 0.35, 3.0, paintJob, [0, 0.65, 0]),
-    box(1.5, 0.35, 0.8, paintJob, [0, 0.92, 1.05]),
-    box(1.6, 0.5, 0.5, 0x3b3f36, [0, 1.0, -1.2]),
-    box(0.55, 0.12, 0.55, 0x222222, [0, 0.9, -0.35]),
-    box(0.55, 0.6, 0.12, 0x222222, [0, 1.2, -0.65]),
-    ...[-0.8, 0.8].flatMap((x) => [
-      box(0.09, 1.15, 0.09, 0x2a2a2a, [x, 1.4, -0.85]),
-      box(0.09, 0.9, 0.09, 0x2a2a2a, [x, 1.3, 0.55], [-0.35, 0, 0]),
-      box(0.09, 0.09, 1.35, 0x2a2a2a, [x, 1.95, -0.2]),
-    ]),
-    box(1.7, 0.09, 0.09, 0x2a2a2a, [0, 1.95, -0.85]),
-    box(1.7, 0.09, 0.09, 0x2a2a2a, [0, 1.95, 0.45]),
-    cyl(0.22, 0.22, 0.05, 0x222222, [0, 1.22, 0.45], [1.2, 0, 0], 12),
-    ...[-1, 1].flatMap((sx) =>
-      [-1.05, 1.1].flatMap((z) => [
-        cyl(0.48, 0.48, 0.34, 0x151515, [sx * 0.98, 0.48, z], x90, 14),
-        cyl(0.2, 0.2, 0.36, 0x9a9a9a, [sx * 0.99, 0.48, z], x90, 8),
-      ]),
-    ),
-    box(0.3, 0.16, 0.05, 0xfff2b0, [-0.5, 0.95, 1.47]),
-    box(0.3, 0.16, 0.05, 0xfff2b0, [0.5, 0.95, 1.47]),
-  ]);
-  const mesh = new THREE.Mesh(geo, characterMaterial);
+/** One spinnable wheel: a Group whose rotation.x rolls it, tyre + hub merged. */
+function vehicleWheel(r: number, w: number) {
+  const spin = new THREE.Group();
+  const tyre = paint(new THREE.CylinderGeometry(r, r, w, 14).rotateZ(Math.PI / 2), 0x171717);
+  const hub = paint(new THREE.CylinderGeometry(r * 0.45, r * 0.45, w + 0.03, 8).rotateZ(Math.PI / 2), 0x8f8f8a);
+  const mesh = new THREE.Mesh(merge([tyre, hub]), characterMaterial);
   mesh.castShadow = true;
-  mesh.receiveShadow = true;
-  mesh.rotation.order = "YXZ";
-  return mesh;
+  spin.add(mesh);
+  return spin;
+}
+
+function vehicleFinish(group: THREE.Group, spin: THREE.Group[], steer: THREE.Group[]) {
+  group.rotation.order = "YXZ";
+  group.userData.spin = spin;
+  group.userData.steer = steer;
+  group.traverse((o) => {
+    if (o instanceof THREE.Mesh) {
+      o.castShadow = true;
+      o.receiveShadow = true;
+    }
+  });
+  return group;
+}
+
+/** Quad bike: rider up front, exposed standing gunner on the rear rack. */
+export function createATV() {
+  const paintJob = 0x9a8548; // desert tan
+  const dark = 0x2c2c28;
+  const mat = characterMaterial.clone();
+  const body = new THREE.Mesh(
+    merge([
+      box(1.02, 0.09, 1.35, dark, [0, 0.4, 0]), // floorboards
+      box(0.8, 0.4, 0.75, paintJob, [0, 0.72, 0.6], [-0.15, 0, 0]), // front cowl
+      box(0.72, 0.05, 0.42, dark, [0, 0.94, 0.92]), // front rack
+      box(0.44, 0.2, 0.5, paintJob, [0, 0.86, 0.18]), // tank
+      box(0.48, 0.18, 0.95, 0x37302a, [0, 0.88, -0.28]), // saddle
+      box(0.7, 0.35, 0.5, paintJob, [0, 0.62, -0.85]), // rear body
+      box(0.88, 0.06, 0.6, dark, [0, 0.82, -0.95]), // rear rack (gunner stands here)
+      box(0.26, 0.07, 0.8, paintJob, [-0.52, 0.66, 0.72]),
+      box(0.26, 0.07, 0.8, paintJob, [0.52, 0.66, 0.72]),
+      box(0.26, 0.07, 0.8, paintJob, [-0.52, 0.66, -0.72]),
+      box(0.26, 0.07, 0.8, paintJob, [0.52, 0.66, -0.72]),
+      cyl(0.035, 0.035, 0.42, dark, [0, 1.0, 0.5], [0.3, 0, 0], 8), // steering stem
+      box(0.66, 0.05, 0.05, dark, [0, 1.16, 0.44]), // handlebar
+      box(0.14, 0.06, 0.06, 0x171717, [-0.33, 1.16, 0.44]),
+      box(0.14, 0.06, 0.06, 0x171717, [0.33, 1.16, 0.44]),
+      box(0.3, 0.14, 0.05, 0xfff2b0, [0, 0.82, 1.0], [-0.15, 0, 0]), // headlight
+      box(0.7, 0.08, 0.08, dark, [0, 0.52, 1.14]), // bullbar
+      box(0.08, 0.3, 0.08, dark, [-0.3, 0.62, 1.1]),
+      box(0.08, 0.3, 0.08, dark, [0.3, 0.62, 1.1]),
+      cyl(0.04, 0.05, 0.45, 0x8a8a8a, [0.3, 0.55, -1.05], [Math.PI / 2, 0, 0], 8), // exhaust
+    ]),
+    mat,
+  );
+  const group = new THREE.Group();
+  group.add(body);
+  const spin: THREE.Group[] = [];
+  for (const [x, z] of [[0.52, 0.72], [-0.52, 0.72], [0.52, -0.72], [-0.52, -0.72]] as const) {
+    const w = vehicleWheel(0.34, 0.24);
+    // wheels share the charrable material
+    (w.children[0] as THREE.Mesh).material = mat;
+    w.position.set(x, 0.34, z);
+    group.add(w);
+    spin.push(w);
+  }
+  return vehicleFinish(group, spin, []);
+}
+
+/** 4-seat soft-top SUV: open window apertures between pillars for lean-outs. */
+export function createSUV() {
+  const paintJob = 0x5d6a58; // sage green-grey
+  const dark = 0x23261f;
+  const seatC = 0x3d3a30;
+  const mat = characterMaterial.clone();
+  const parts = [
+    box(1.9, 0.55, 4.3, paintJob, [0, 0.68, 0]), // lower body
+    box(1.84, 0.18, 1.15, paintJob, [0, 1.0, 1.6], [-0.06, 0, 0]), // hood
+    box(1.95, 0.28, 0.18, dark, [0, 0.5, 2.2]), // bumpers
+    box(1.95, 0.28, 0.18, dark, [0, 0.52, -2.2]),
+    box(1.2, 0.3, 0.06, 0x1e2120, [0, 0.82, 2.16]), // grille
+    box(0.34, 0.16, 0.05, 0xfff2b0, [-0.68, 0.84, 2.16]), // headlights
+    box(0.34, 0.16, 0.05, 0xfff2b0, [0.68, 0.84, 2.16]),
+    box(0.3, 0.14, 0.05, 0xb03a30, [-0.72, 0.85, -2.16]), // taillights
+    box(0.3, 0.14, 0.05, 0xb03a30, [0.72, 0.85, -2.16]),
+    box(0.06, 0.2, 2.6, dark, [-0.97, 0.42, 0]), // rocker steps
+    box(0.06, 0.2, 2.6, dark, [0.97, 0.42, 0]),
+    // cabin pillars (open apertures between them = the lean-out windows)
+    box(0.09, 0.95, 0.09, paintJob, [-0.86, 1.42, 1.18], [0.38, 0, 0]), // A-pillars
+    box(0.09, 0.95, 0.09, paintJob, [0.86, 1.42, 1.18], [0.38, 0, 0]),
+    box(0.08, 0.82, 0.08, paintJob, [-0.9, 1.4, -0.05]), // B-pillars
+    box(0.08, 0.82, 0.08, paintJob, [0.9, 1.4, -0.05]),
+    box(0.1, 0.85, 0.16, paintJob, [-0.88, 1.4, -1.62]), // C-pillars
+    box(0.1, 0.85, 0.16, paintJob, [0.88, 1.4, -1.62]),
+    box(1.84, 0.09, 2.85, paintJob, [0, 1.82, -0.22]), // roof
+    box(0.05, 0.05, 2.2, dark, [-0.7, 1.9, -0.22]), // roof rails
+    box(0.05, 0.05, 2.2, dark, [0.7, 1.9, -0.22]),
+    box(1.7, 0.22, 0.4, dark, [0, 1.05, 1.22]), // dash
+    cyl(0.19, 0.19, 0.04, 0x1c1c1c, [0.48, 1.12, 1.02], [1.1, 0, 0], 12), // steering wheel
+    box(0.3, 0.3, 0.9, dark, [0, 0.85, 0.55]), // console
+    // front seats (cushion + backrest)
+    box(0.56, 0.16, 0.55, seatC, [-0.48, 0.78, 0.8]),
+    box(0.56, 0.62, 0.14, seatC, [-0.48, 1.08, 0.52], [-0.12, 0, 0]),
+    box(0.56, 0.16, 0.55, seatC, [0.48, 0.78, 0.8]),
+    box(0.56, 0.62, 0.14, seatC, [0.48, 1.08, 0.52], [-0.12, 0, 0]),
+    // rear bench
+    box(1.5, 0.18, 0.55, seatC, [0, 0.78, -0.8]),
+    box(1.5, 0.6, 0.14, seatC, [0, 1.08, -1.08], [-0.12, 0, 0]),
+    box(0.16, 0.1, 0.04, dark, [-1.02, 1.32, 1.15]), // mirrors
+    box(0.16, 0.1, 0.04, dark, [1.02, 1.32, 1.15]),
+    cyl(0.045, 0.045, 0.3, 0x8a8a8a, [-0.7, 0.32, -2.25], [Math.PI / 2, 0, 0], 8), // exhaust
+  ];
+  const body = new THREE.Mesh(merge(parts), mat);
+  const group = new THREE.Group();
+  group.add(body);
+  const spin: THREE.Group[] = [];
+  const steer: THREE.Group[] = [];
+  for (const [x, z, front] of [[0.82, 1.42, true], [-0.82, 1.42, true], [0.82, -1.42, false], [-0.82, -1.42, false]] as const) {
+    const w = vehicleWheel(0.42, 0.3);
+    (w.children[0] as THREE.Mesh).material = mat;
+    w.position.set(x, 0.42, z);
+    if (front) {
+      const pivot = new THREE.Group();
+      pivot.position.copy(w.position);
+      w.position.set(0, 0, 0);
+      pivot.add(w);
+      group.add(pivot);
+      steer.push(pivot);
+    } else {
+      group.add(w);
+    }
+    spin.push(w);
+  }
+  // rear-mounted spare
+  const spare = new THREE.Mesh(paint(new THREE.CylinderGeometry(0.4, 0.4, 0.24, 14).rotateX(Math.PI / 2), 0x171717), mat);
+  spare.position.set(0, 0.95, -2.32);
+  group.add(spare);
+  return vehicleFinish(group, spin, steer);
 }

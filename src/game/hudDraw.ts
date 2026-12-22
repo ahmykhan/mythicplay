@@ -383,3 +383,108 @@ export function drawGasHaze(canvas: HTMLCanvasElement, k: number, timeSec: numbe
 function clamp01(v: number) {
   return Math.max(0, Math.min(1, v));
 }
+
+export interface VehicleHudState {
+  kind: "atv" | "suv";
+  seat: number;
+  seatCount: number;
+  occupied: boolean[];
+  hpFrac: number;
+  fuelFrac: number;
+  kmh: number;
+  disabled: boolean;
+  burning: boolean;
+}
+
+function rrPath(g: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
+  g.beginPath();
+  g.moveTo(x + r, y);
+  g.lineTo(x + w - r, y);
+  g.arcTo(x + w, y, x + w, y + r, r);
+  g.lineTo(x + w, y + h - r);
+  g.arcTo(x + w, y + h, x + w - r, y + h, r);
+  g.lineTo(x + r, y + h);
+  g.arcTo(x, y + h, x, y + h - r, r);
+  g.lineTo(x, y + r);
+  g.arcTo(x, y, x + r, y, r);
+  g.closePath();
+}
+
+/**
+ * Compact bottom-center vehicle panel while riding: kind, seat pips
+ * (D = driver), hull + fuel bars, and road speed. The hull bar flashes
+ * while the wreck is burning down.
+ */
+export function drawVehicleHud(canvas: HTMLCanvasElement, s: VehicleHudState, timeSec: number) {
+  const { g, w, h } = prepare(canvas);
+  if (!w) return;
+  const pw = 372;
+  const ph = 64;
+  const x = Math.round(w / 2 - pw / 2);
+  const y = Math.round(h - ph - 24);
+  const flash = Math.sin(timeSec * 9) > 0;
+
+  g.fillStyle = "rgba(8,12,8,0.62)";
+  rrPath(g, x, y, pw, ph, 8);
+  g.fill();
+  g.strokeStyle = "rgba(255,255,255,0.16)";
+  g.lineWidth = 1;
+  g.stroke();
+
+  // kind label + seat pips
+  g.textAlign = "left";
+  g.fillStyle = "#e8f0dc";
+  g.font = "700 13px system-ui, sans-serif";
+  g.fillText(s.kind.toUpperCase(), x + 12, y + 19);
+  for (let i = 0; i < s.seatCount; i++) {
+    const px = x + 12 + i * 23;
+    const py = y + 27;
+    g.fillStyle = s.occupied[i] ? "rgba(159,216,74,0.9)" : "rgba(255,255,255,0.10)";
+    rrPath(g, px, py, 19, 19, 4);
+    g.fill();
+    if (i === s.seat) {
+      g.strokeStyle = "#ffffff";
+      g.lineWidth = 1.6;
+      g.stroke();
+    }
+    g.fillStyle = s.occupied[i] ? "#101609" : "rgba(255,255,255,0.55)";
+    g.font = "700 11px system-ui, sans-serif";
+    g.fillText(i === 0 ? "D" : String(i), px + 6, py + 14);
+  }
+
+  // hull + fuel bars
+  const bx = x + 120;
+  const bw = 148;
+  const bar = (by: number, frac: number, color: string) => {
+    g.fillStyle = "rgba(255,255,255,0.12)";
+    rrPath(g, bx, by, bw, 9, 3);
+    g.fill();
+    if (frac > 0.005) {
+      g.fillStyle = color;
+      rrPath(g, bx, by, Math.max(6, bw * Math.min(1, frac)), 9, 3);
+      g.fill();
+    }
+  };
+  g.font = "600 8px system-ui, sans-serif";
+  g.fillStyle = "rgba(255,255,255,0.6)";
+  g.fillText("HULL", bx, y + 12);
+  g.fillText("FUEL", bx, y + 37);
+  const hpColor = s.burning ? (flash ? "#ff4a2c" : "#ffb59a") : s.hpFrac > 0.65 ? "#9fd84a" : s.hpFrac > 0.35 ? "#e8c33a" : s.hpFrac > 0.12 ? "#e07b2a" : "#ff4a2c";
+  bar(y + 16, s.hpFrac, hpColor);
+  bar(y + 41, s.fuelFrac, s.fuelFrac <= 0.12 ? "#c26a3a" : "#e8a33a");
+  if (s.disabled) {
+    g.fillStyle = flash ? "#ff5a3c" : "rgba(255,140,110,0.85)";
+    g.font = "800 10px system-ui, sans-serif";
+    g.fillText(s.burning ? "BURNING — BAIL OUT" : "DISABLED", bx, y + 12 - 0);
+  }
+
+  // road speed
+  g.textAlign = "right";
+  g.fillStyle = "#ffffff";
+  g.font = "800 30px system-ui, sans-serif";
+  g.fillText(String(Math.round(s.kmh)), x + pw - 46, y + 40);
+  g.fillStyle = "rgba(255,255,255,0.65)";
+  g.font = "600 10px system-ui, sans-serif";
+  g.fillText("km/h", x + pw - 12, y + 40);
+  g.textAlign = "left";
+}

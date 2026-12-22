@@ -329,7 +329,7 @@ export class Soldier {
     this.neck.rotation.z = -o.lean * 0.12;
 
     // weapon
-    const armed = ground;
+    const armed = ground || (drive && o.aiming); // leaned-out passengers hold their gun up
     this.gunHolder.visible = armed;
     const aim = o.aiming ? 1 : 0;
     const dip = o.reload >= 0 ? Math.sin(Math.min(1, o.reload) * Math.PI) : 0;

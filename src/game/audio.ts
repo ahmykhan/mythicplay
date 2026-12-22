@@ -25,6 +25,8 @@ interface EngineVoice {
   crackle: GainNode;
   gain: GainNode; // voice master (caller volume)
   pan: StereoPannerNode;
+  screechFilter: BiquadFilterNode;
+  screechGain: GainNode;
   eng01: number; // smoothed in-gear RPM 0..1
   gear: number;
   prevLoad: number;
@@ -469,7 +471,8 @@ export class AudioEngine {
     const f1 = formant(320, 1.0, 1.5);
     const f2 = formant(700, 1.4, 0.8);
 
-    // gentle saturation for exhaust grit
+    // two saturation stages for exhaust grit: soft tanh body, then a harder
+    // clip that only bites at high RPM/load
     const shaper = ctx.createWaveShaper();
     const curve = new Float32Array(256);
     for (let i = 0; i < 256; i++) {
@@ -478,6 +481,14 @@ export class AudioEngine {
     }
     shaper.curve = curve;
     shaper.oversample = "2x";
+    const shaper2 = ctx.createWaveShaper();
+    const curve2 = new Float32Array(256);
+    for (let i = 0; i < 256; i++) {
+      const x = (i / 128) - 1;
+      curve2[i] = Math.tanh(2.4 * x) * 0.85;
+    }
+    shaper2.curve = curve2;
+    shaper2.oversample = "2x";
 
     const gain = ctx.createGain();
     gain.gain.value = 0;
@@ -486,7 +497,9 @@ export class AudioEngine {
     filter.connect(f1);
     f1.connect(f2);
     f2.connect(shaper);
-    shaper.connect(gain);
+    shaper.connect(shaper2);
+    shaper2.connect(gain);
+
 
     // exhaust bark: looped noise through a bandpass, level follows load
     const noiseSrc = (offset: number) => {
@@ -521,7 +534,19 @@ export class AudioEngine {
     crackle.gain.value = 1;
     crackle.connect(gain);
 
+    // tire screech: looped noise through a resonant bandpass, driven by the
+    // lateral-slip amount (handbrake drifts); shares the voice pan bus
+    const screechFilter = ctx.createBiquadFilter();
+    screechFilter.type = "bandpass";
+    screechFilter.frequency.value = 900;
+    screechFilter.Q.value = 3.2;
+    const screechGain = ctx.createGain();
+    screechGain.gain.value = 0;
+    noiseSrc(0.7).connect(screechFilter);
+    screechFilter.connect(screechGain);
+
     gain.connect(pan);
+    screechGain.connect(pan);
     pan.connect(this.master!);
     osc.start();
     osc2.start();
@@ -529,6 +554,7 @@ export class AudioEngine {
     lfo.start();
     return {
       osc, osc2, sub, subGain, mix, filter, exhaustFilter, exhaust, windFilter, wind, crackle, gain, pan,
+      screechFilter, screechGain,
       eng01: 0.22, gear: 1, prevLoad: 0, crackleUntil: 0, lastVol: 0,
     };
   }
@@ -609,6 +635,26 @@ export class AudioEngine {
     v.gain.gain.setTargetAtTime(Math.max(0, vol) * (0.13 + e * 0.07 + ld * 0.02), t, 0.09);
     v.pan.pan.setTargetAtTime(Math.max(-1, Math.min(1, pan)), t, 0.1);
     v.lastVol = Math.max(0, vol);
+    if (Math.max(0, vol) <= 0.001) v.screechGain.gain.setTargetAtTime(0, t, 0.08);
+  }
+
+  /**
+   * Tire screech for handbrake drifts. `amount` 0..1 is the lateral-slip
+   * amount; voice 0 = own vehicle (driver), voice 1 = nearest heard vehicle.
+   */
+  screech(amount: number, vol: number, pan = 0, voice = 0) {
+    if (!this.ctx || !this.master) return;
+    let v = voice === 0 ? this.engOwn : this.engFar;
+    if (!v) {
+      v = this.makeEngineVoice();
+      if (voice === 0) this.engOwn = v;
+      else this.engFar = v;
+    }
+    const t = this.ctx.currentTime;
+    const a = Math.max(0, Math.min(1, amount));
+    v.screechFilter.frequency.setTargetAtTime(650 + a * 750, t, 0.06);
+    v.screechGain.gain.setTargetAtTime(a * a * Math.max(0, vol) * 0.2, t, 0.07);
+    v.pan.pan.setTargetAtTime(Math.max(-1, Math.min(1, pan)), t, 0.1);
   }
 
   /** Starter motor cranking, then the engine catches with a flare and a pop. */

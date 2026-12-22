@@ -48,7 +48,9 @@ export type Ev =
   | { k: "downed"; id: number }
   | { k: "revived"; id: number }
   | { k: "armorBreak"; id: number; x: number; z: number; by: number }
-  | { k: "glassBreak"; i: number; x: number; y: number; z: number; stage?: "cracked" | "broken"; u?: number; v?: number; dir?: V3 };
+  | { k: "glassBreak"; i: number; x: number; y: number; z: number; stage?: "cracked" | "broken"; u?: number; v?: number; dir?: V3 }
+  | { k: "vehBoom"; v: number; x: number; y: number; z: number }
+  | { k: "knock"; id: number; x: number; y: number; z: number };
 
 /** Requests a player sends to the host. */
 export type Req =
@@ -58,7 +60,8 @@ export type Req =
   | { k: "heal" }
   | { k: "door"; i: number; loud?: boolean }
   | { k: "glass"; i: number; u?: number; v?: number; heavy?: boolean; body?: boolean; dir?: V3 }
-  | { k: "airdrop" };
+  | { k: "airdrop" }
+  | { k: "vehHit"; v: number; dmg: number; x: number; y: number; z: number };
 
 export interface Snapshot {
   mt: number;

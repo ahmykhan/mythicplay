@@ -8,7 +8,7 @@ import { gunSkinById, isGunSkinOwned, isOutfitOwned, outfitById } from "./cosmet
 import { Effects } from "./effects";
 import { flightYaw, jumpWindow, makeFlight, planeAt } from "./flight";
 import { friendKey, friendTag, PresenceService, roomInviteLink, type FriendEntry } from "./friends";
-import { drawCompass, drawGasHaze, drawGasMask, drawMinimap, type MapData } from "./hudDraw";
+import { drawCompass, drawGasHaze, drawGasMask, drawMinimap, drawVehicleHud, type MapData } from "./hudDraw";
 import { Input, type Action } from "./input";
 import { loadLoadout, saveLoadout, type Loadout } from "./loadout";
 import { LocalPlayer, type LocalFrame } from "./local";
@@ -18,7 +18,8 @@ import { ClientSession, HostSession } from "./net";
 import { VoiceChat, type VoiceRosterPeer, type VoiceSnap } from "./voice";
 import type { Peer } from "peerjs";
 import { Pickups } from "./pickups";
-import { Grenades, VEHICLE_SPOTS, Vehicle } from "./props";
+import { Grenades } from "./props";
+import { DISABLED_FRAC, VEHICLE_SPOTS, spawnVehicle, type Vehicle } from "./vehicles";
 import { Soldier } from "./soldier";
 import { createStore, type FeedEntry, type FriendStatus, type HudState, type Phase, type PopItem, type PopKind, type Results, type Settings, type Store, type Toast } from "./store";
 import type { ActorSeed, Ev, FriendPresenceState, LobbyPlayer, MatchMode, MatchSetup, NetMsg, Req, Snapshot } from "./types";
@@ -38,6 +39,7 @@ export interface Overlay {
   pings: HTMLDivElement | null;
   gasmask: HTMLCanvasElement | null;
   gasHaze: HTMLCanvasElement | null;
+  veh: HTMLCanvasElement | null;
 }
 
 interface Snap {
@@ -79,7 +81,7 @@ function roomCodeFromUrl() {
 export class Game {
   readonly store: Store<HudState>;
   readonly input = new Input();
-  readonly overlay: Overlay = { compass: null, minimap: null, bigmap: null, crosshair: null, damage: null, tags: null, dmgnums: null, pings: null, gasmask: null, gasHaze: null };
+  readonly overlay: Overlay = { compass: null, minimap: null, bigmap: null, crosshair: null, damage: null, tags: null, dmgnums: null, pings: null, gasmask: null, gasHaze: null, veh: null };
   readonly accounts = new Accounts();
 
   private readonly audio = new AudioEngine();
@@ -92,6 +94,7 @@ export class Game {
   private readonly pickups: Pickups;
   private readonly grenades: Grenades;
   private readonly vehicles: Vehicle[];
+  private readonly scratchV = new THREE.Vector3();
   private readonly hero = new Soldier("player", "rifle");
   private readonly plane = createPlane();
   private readonly planeMesh = this.plane.group;
@@ -197,7 +200,7 @@ export class Game {
       this.audio.glass(clamp(1 - d / 70, 0.08, 1), this.panTo(pos.x, pos.z));
       this.effects.burst(pos, 0xbfe3f2, 10, 2.4, 0.06);
     });
-    this.vehicles = VEHICLE_SPOTS.map(([x, z, yaw]) => new Vehicle(this.scene, this.world, x, z, yaw));
+    this.vehicles = VEHICLE_SPOTS.map((sp) => spawnVehicle(this.scene, this.world, sp.kind, sp.x, sp.z, sp.yaw));
     this.planeMesh.visible = false;
     this.scene.add(this.hero.root, this.planeMesh, this.camera);
 
@@ -551,7 +554,7 @@ export class Game {
     this.grenades.clear();
     this.effects.clear();
     this.zone.hide();
-    this.vehicles.forEach((v, i) => v.reset(...VEHICLE_SPOTS[i]));
+    this.vehicles.forEach((v, i) => v.reset(VEHICLE_SPOTS[i].x, VEHICLE_SPOTS[i].z, VEHICLE_SPOTS[i].yaw));
     this.planeMesh.visible = false;
     this.tagEls.forEach((el) => el.remove());
     this.tagEls.clear();
@@ -931,11 +934,19 @@ export class Game {
     this.zone.setRemote(z[0], z[1], z[2], z[3], z[4], z[5], z[6] === 1, z[7] === 1, z[8]);
     s.d.forEach((open, i) => this.world.setDoor(i, open === 1));
     const me = this.local?.me;
-    s.v.forEach(([x, z2, yaw, driver, speed, y], i) => {
+    s.v.forEach(([x, z2, yaw, driver, speed, y, hp, fuel], i) => {
       const v = this.vehicles[i];
-      v.driver = driver;
+      if (!v) return;
+      if (hp !== undefined) v.hp = hp;
+      if (fuel !== undefined) v.fuel = fuel;
+      const wasExploded = v.exploded;
+      if (v.hp <= 0 && !wasExploded) v.explodeVisual();
       if (me && me.veh === i) {
-        if (driver >= 0 && driver !== me.id) me.veh = -1;
+        // host correction (someone else holds the wheel) or the hull just
+        // cooked off under us: eject through the radial clearance probe
+        if ((me.seat === 0 && driver >= 0 && driver !== me.id) || (!wasExploded && v.exploded)) {
+          this.local?.forceExitVehicle();
+        }
         return;
       }
       v.pos.set(x, y !== undefined ? y : this.world.getHeight(x, z2), z2);
@@ -1080,6 +1091,23 @@ export class Game {
           const d = victim.pos.distanceTo(me.pos);
           if (d < 35) this.audio.armorBreak(Math.max(0.15, 1 - d / 35) * 0.8, this.panTo(victim.pos.x, victim.pos.z));
         }
+        break;
+      }
+      case "vehBoom": {
+        const p = new THREE.Vector3(e.x, e.y, e.z);
+        const d = p.distanceTo(this.camera.position);
+        const vol = clamp(1 - d / 90, 0.1, 1);
+        this.effects.burst(p, 0xff8c3a, 42, 9, 0.18);
+        this.effects.burst(p, 0x3a3128, 34, 7, 0.16);
+        this.effects.muzzle(p, 6, true);
+        this.effects.puff(p, 0x2a2a2a, 3.2, 2.2, 1.4, 0.8, 1.5);
+        this.audio.boom(vol, this.panTo(e.x, e.z));
+        this.vehicles[e.v]?.explodeVisual();
+        if (this.local && this.local.me.veh === e.v) this.local.forceExitVehicle();
+        break;
+      }
+      case "knock": {
+        if (this.local && e.id === this.local.me.id) this.local.knockback(e.x, e.y, e.z);
         break;
       }
       case "kill":
@@ -1441,7 +1469,7 @@ export class Game {
       if (this.store.get().phase === "paused") return;
     }
     if (this.input.consume("map")) this.toggleMap();
-    if (this.input.consume("inventory")) {
+    if (!(local && local.me.veh >= 0) && this.input.consume("inventory")) {
       this.invOpen = !this.invOpen;
       this.store.set({ invOpen: this.invOpen });
     }
@@ -1490,24 +1518,44 @@ export class Game {
 
     for (const a of this.actors) a.animate(dt, this.wall, this.camera.position);
     local?.updateCamera(dt, frame);
-    // glue every driven vehicle to its (interpolated/local) driver actor so
-    // the car and the seated driver can never drift apart on any client
+    // rebuild every vehicle's seats from actor claims, glue driven hulls to
+    // their (interpolated/local) driver actor so car and driver never drift
+    // apart, and wear hull damage as smoke/fire puffs
     for (const [i, v] of this.vehicles.entries()) {
-      const drv = this.actors.find((a) => a.alive && a.veh === i);
-      if (drv) {
-        v.driver = drv.id;
-        v.pos.copy(drv.pos);
-        v.yaw = drv.yaw;
-        v.speed = drv.speed;
+      v.seats.fill(-1);
+      for (const a of this.actors) {
+        if (a.alive && a.veh === i && a.seat >= 0 && a.seat < v.seats.length) v.seats[a.seat] = a.id;
       }
-      v.sync();
+      const drv = this.actors[v.driverId];
+      if (drv) {
+        drv.poseDrive = true;
+        if (!(local && drv === local.me)) {
+          v.pos.copy(drv.pos);
+          v.yaw = drv.yaw;
+          v.speed = drv.speed;
+        }
+        // the driver sprite sits on the actual driver seat (the actor origin
+        // stays at the hull centre for snapshot glue)
+        v.seatWorld(0, 0, this.scratchV);
+        drv.soldier.root.position.copy(this.scratchV);
+      }
+      for (let sIdx = 1; sIdx < v.seats.length; sIdx++) {
+        const occ = this.actors[v.seats[sIdx]];
+        if (occ) occ.poseDrive = v.spec.seats[sIdx].poseDrive;
+      }
+      v.sync(dt);
+      this.vehicleSmoke(v, dt);
     }
-    // the nearest other driven buggy gets a distance/pan engine voice
-    if (local && local.me.veh < 0) {
+    // the nearest other driven vehicle gets a distance/pan engine voice;
+    // a passenger hears their own hull at cabin volume instead
+    if (local && local.me.veh >= 0 && local.me.seat > 0) {
+      const pv = this.vehicles[local.me.veh];
+      this.audio.engine(Math.min(1, pv.speed / 19), 0.45, 0, 1, 0.3);
+    } else if (local && local.me.veh < 0) {
       let bestD = 130;
       let bestV: Vehicle | null = null;
       for (const v of this.vehicles) {
-        if (v.driver < 0 || Math.abs(v.speed) < 0.5) continue;
+        if (v.driverId < 0 || Math.abs(v.speed) < 0.5) continue;
         const d = v.pos.distanceTo(local.me.pos);
         if (d < bestD) {
           bestD = d;
@@ -1587,6 +1635,29 @@ export class Game {
     return me ? this.actors.filter((a) => a !== me && a.team === me.team) : [];
   }
 
+  /** Hull damage states worn as smoke/fire puffs from the hood. */
+  private vehicleSmoke(v: Vehicle, dt: number) {
+    v.fxT -= dt;
+    if (v.fxT > 0) return;
+    const at = v.hoodWorld(this.scratchV);
+    if (v.exploded) {
+      v.fxT = 0.5;
+      this.effects.puff(at, 0x2e2c28, 0.8, 1.8, 0.7, 0.35, 1.4); // charred wreck smoulder
+    } else if (v.hpFrac > 0.65) {
+      v.fxT = 0.3;
+    } else if (v.hpFrac > 0.35) {
+      v.fxT = 0.22; // light smoke
+      this.effects.puff(at, 0x9aa0a4, 1.0, 1.5, 1.1, 0.5, 1.3);
+    } else if (v.hpFrac > DISABLED_FRAC) {
+      v.fxT = 0.11; // heavy smoke with licking flames
+      this.effects.puff(at, 0x3c3f42, 1.25, 1.7, 1.3, 0.6, 1.3);
+      if (Math.random() < 0.5) this.effects.puff(at, 0xff7a2a, 0.55, 0.5, 1.6, 0.7, 1.2);
+    } else {
+      v.fxT = 0.05; // crippled and burning down
+      this.effects.puff(at, Math.random() < 0.6 ? 0xff8c3a : 0x2a2a2a, 1.1, 0.9, 2.0, 0.75, 1.3);
+    }
+  }
+
   private drawOverlay() {
     const local = this.local!;
     const me = local.me;
@@ -1615,7 +1686,7 @@ export class Game {
       next: this.zone.finished ? null : this.zone.next,
       airdrop: drop && drop.state !== "looted" ? drop.target : null,
       mates: mates.map((a) => a.pos),
-      vehicles: this.vehicles.filter((v) => v.driver < 0).map((v) => v.pos),
+      vehicles: this.vehicles.filter((v) => v.driverId < 0).map((v) => v.pos),
       path: airborne ? this.setup!.path : null,
       pois: this.world.pois,
       footprints: this.world.buildingFootprints(),
@@ -1656,6 +1727,22 @@ export class Game {
     this.drawPing();
     if (o.gasHaze) drawGasHaze(o.gasHaze, this.gasK, this.mt);
     if (o.gasmask) drawGasMask(o.gasmask, clamp(me.gasMask / 12, 0, 1));
+    if (o.veh && me.veh >= 0) {
+      const v = this.vehicles[me.veh];
+      if (v) {
+        drawVehicleHud(o.veh, {
+          kind: v.kind,
+          seat: me.seat,
+          seatCount: v.spec.seats.length,
+          occupied: v.seats.map((s) => s >= 0),
+          hpFrac: v.hpFrac,
+          fuelFrac: v.fuelFrac,
+          kmh: v.speed * 3.6,
+          disabled: v.disabled,
+          burning: v.disabled && !v.exploded,
+        }, this.mt);
+      }
+    }
   }
 
   /** Floating damage numbers at the hit point. */
