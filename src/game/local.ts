@@ -1108,6 +1108,10 @@ export class LocalPlayer {
     this.aimBasis();
     const lean = me.alive ? me.leanT : 0;
     this.slideK = damp(this.slideK, this.slideT > 0 ? 1 : 0, 12, dt);
+    // third-person pose flags for the landing camera / other viewers
+    me.poseSlide = this.slideT > 0;
+    me.poseTac = this.tacSprint;
+    me.posePlating = this.plateT >= 0;
     const pivot = this.v1.set(me.pos.x, me.pos.y + eyeHeight(me.stanceT) - this.slideK * 0.3, me.pos.z);
     const cam = camera.position;
     let reach = 10;

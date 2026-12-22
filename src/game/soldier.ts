@@ -19,6 +19,12 @@ export interface Pose {
   reload: number;
   /** sprinting: the weapon is carried lowered */
   sprint: boolean;
+  /** tactical slide pose (leaning back, lead leg extended) */
+  slide?: boolean;
+  /** tactical sprint: aggressive lean, one-handed high-ready rifle */
+  tac?: boolean;
+  /** inserting an armor plate: free hand pats the chest plate */
+  plating?: boolean;
 }
 
 const UPPER = 0.3;
@@ -178,6 +184,9 @@ export class Soldier {
   private run = 0;
   private shadows = true;
   private sprintK = 0;
+  private slideK = 0;
+  private tacK = 0;
+  private plateK = 0;
 
   private readonly shoulder = new THREE.Vector3();
   private readonly hip = new THREE.Vector3();
@@ -271,22 +280,27 @@ export class Soldier {
     this.phase += dt * (prone > 0.5 ? o.speed * 5 : o.speed > 0.2 ? 3 + o.speed * 1.35 : 1.4);
     this.kick = damp(this.kick, 0, 18, dt);
     this.sprintK = damp(this.sprintK, o.sprint && ground && !o.aiming ? 1 : 0, 10, dt);
+    this.slideK = damp(this.slideK, o.slide && ground ? 1 : 0, 14, dt);
+    this.tacK = damp(this.tacK, o.tac && ground && !o.aiming ? 1 : 0, 10, dt);
+    this.plateK = damp(this.plateK, o.plating && ground ? 1 : 0, 12, dt);
     const stride = Math.min(0.36, o.speed * 0.08) * (1 - crouch * 0.25);
     const bob = Math.abs(Math.cos(this.phase)) * 0.06 * this.amp + Math.sin(this.phase * 0.5) * 0.006;
 
     // hips + spine
     let hipY = lerp(0.93 - this.amp * 0.08, 0.57, crouch) + bob;
     hipY = lerp(hipY, 0.2, prone);
+    if (ground) hipY = lerp(hipY, 0.55, this.slideK);
     if (drive) hipY = 0.92;
     if (fall || chute) hipY = 0.93;
     let spineX = -o.pitch * 0.55 + crouch * 0.28 + this.run * 0.22 + (o.mz > 0.5 ? this.amp * 0.06 : 0);
+    spineX = lerp(spineX, -0.52, this.slideK) + this.tacK * 0.18; // slide leans back, tac-sprint drives forward
     spineX = lerp(spineX, Math.PI / 2 - 0.04, prone);
     if (fall) spineX = 1.35;
     if (chute) spineX = 0.05;
     if (drive) spineX = -0.08;
     this.spine.position.set(0, hipY, -crouch * 0.08);
-    this.spine.rotation.set(spineX, Math.sin(this.phase) * 0.09 * this.amp * (1 - prone), o.lean * 0.34 * (1 - prone));
-    this.neck.rotation.x = lerp(-o.pitch * 0.35 - crouch * 0.2, -1.35, prone) - (fall ? 1.1 : 0);
+    this.spine.rotation.set(spineX, Math.sin(this.phase) * 0.09 * this.amp * (1 - prone), o.lean * 0.34 * (1 - prone) + this.slideK * 0.28 + Math.sin(this.phase * 2.2) * 0.01 * (1 - this.amp) * (1 - prone));
+    this.neck.rotation.x = lerp(-o.pitch * 0.35 - crouch * 0.2, -1.35, prone) - (fall ? 1.1 : 0) + this.plateK * 0.3;
     this.neck.rotation.z = -o.lean * 0.12;
 
     // weapon
@@ -303,10 +317,17 @@ export class Soldier {
     // sprinting carries the weapon lowered
     g.position.y -= this.sprintK * 0.14;
     g.rotation.set(
-      -o.pitch - spineX - this.kick * 0.07 + this.run * 0.35 + this.sprintK * 0.7,
+      -o.pitch - spineX - this.kick * 0.07 + this.run * 0.35 + this.sprintK * 0.7 + this.tacK * 0.5,
       this.run * 0.75 + this.sprintK * 0.35,
       dip * 0.55,
     );
+    // tac-sprint: centered one-handed high-ready; slide: canted low; plating: dipped out of the way
+    g.rotation.y = lerp(g.rotation.y, 0.12, this.tacK);
+    g.position.x = lerp(g.position.x, -0.03, this.tacK);
+    g.position.y -= this.slideK * 0.12 + this.plateK * 0.08;
+    g.rotation.z += this.slideK * 0.55 + this.plateK * 0.3;
+    // idle breathing through the weapon arm
+    g.position.y += Math.sin(this.phase * 2.2) * 0.008 * (1 - this.amp) * (1 - this.slideK);
 
     // arms
     const gripZ = GRIP_Z[this.weapon];
@@ -320,6 +341,10 @@ export class Soldier {
         else this.hand.set(0.02, -0.04, gripZ);
         this.hand.applyEuler(g.rotation).add(g.position);
         if (s > 0 && dip > 0) this.hand.lerp(vA.set(0.12, 0.08, 0.2), dip);
+        // support hand leaves the gun: free swing on tac-sprint, braced back on a slide, patting a fresh plate
+        if (s < 0 && this.tacK > 0.01) this.hand.lerp(vA.set(-0.34, 0.16 + Math.sin(this.phase) * 0.18 * this.amp, 0.08), this.tacK);
+        if (s < 0 && this.slideK > 0.01) this.hand.lerp(vA.set(-0.48, -0.08, 0.3), this.slideK);
+        if (s < 0 && this.plateK > 0.01) this.hand.lerp(vA.set(-0.1, 0.3 + Math.sin(this.phase * 3) * 0.025, 0.3), this.plateK);
       } else if (fall) {
         this.hand.set(0.68 * s, 0.75 + Math.sin(this.phase * 9 + s) * 0.02, 0.05);
         this.pole.set(0, -1, -0.3);
@@ -350,6 +375,13 @@ export class Soldier {
         vA.set(0.26 * s, 0.11, -1.05 + swing * 0.16 * this.amp);
         this.foot.lerp(vA, prone);
         this.pole.lerp(vB.set(s, 0.1, 0), prone);
+      }
+      if (this.slideK > 0.01) {
+        // lead leg straight out front, trail leg tucked underneath
+        if (s > 0) vA.set(0.18 * s, 0.1, 0.78);
+        else vA.set(0.24 * s, 0.34, -0.12);
+        this.foot.lerp(vA, this.slideK);
+        if (s < 0) this.pole.lerp(vB.set(-0.35, -0.15, 0.55), this.slideK);
       }
       if (fall) {
         this.foot.set(0.32 * s, 0.95 + swing * 0.02, -0.82);
