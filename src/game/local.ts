@@ -668,14 +668,15 @@ export class LocalPlayer {
     me.mz = moving > 0.05 ? move.y / moving : 1;
     me.yaw = this.yaw;
     me.pitch = this.pitch;
-    const leanRaw = me.stance < 2 && !this.sprinting && !f.blocked ? input.lean() : 0;
+    const leanRaw = me.stance < 2 && !f.blocked ? input.lean() : 0;
     if (leanRaw !== 0) {
-      // leaning toward a nearby wall fades out instead of pushing your head through it
+      // lean toward the wall until your head nearly touches it, then stop —
+      // fading out early would kill peeking around the very cover you're hugging
       const side = leanRaw > 0 ? 1 : -1;
       this.v1.set(-Math.cos(this.yaw) * side, 0, Math.sin(this.yaw) * side);
       const origin = this.v2.set(me.pos.x, me.pos.y + eyeHeight(me.stanceT), me.pos.z);
       const hit = world.raycast(origin, this.v1, 0.9, 0);
-      me.lean = leanRaw * clamp((hit - 0.25) / 0.42, 0, 1);
+      me.lean = leanRaw * clamp((hit - 0.12) / 0.45, 0, 1);
     } else me.lean = 0;
 
     if (jump && this.grounded && this.stagger < 0.3) {
