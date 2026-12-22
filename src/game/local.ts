@@ -91,6 +91,9 @@ export class LocalPlayer {
   /** tactical-sprint stamina, 0..1 (drained by tac-sprint, refills after a delay) */
   stamina = 1;
   private slideElapsed = 0;
+  private strafeK = 0;
+  private tacK = 0;
+  private slideRollDir = 1;
   private stamDelay = 0;
   private tacExhausted = false;
   sprinting = false;
@@ -554,6 +557,7 @@ export class LocalPlayer {
     const { input, world, audio, vehicles } = this.d;
     const move = f.blocked ? { x: 0, y: 0, sprint: false } : input.move();
     const moving = Math.hypot(move.x, move.y);
+    this.strafeK = damp(this.strafeK, clamp(move.x, -1, 1), 8, dt);
     const crouchPressed = input.consume("crouch");
     const sprintEdge = input.takeSprintEdge();
     if (input.consume("prone")) me.stance = me.stance === 2 ? 0 : 2;
@@ -611,6 +615,7 @@ export class LocalPlayer {
       if (this.slideT <= 0 && this.slideCd <= 0 && this.grounded && me.speed > 6.2 && me.stance === 0) {
         this.slideT = MOVE.slideDuration;
         this.slideElapsed = 0;
+        this.slideRollDir = move.x < -0.05 ? -1 : 1;
         this.slideYaw = this.yaw;
         this.inspectT = 0;
         me.stance = 1;
@@ -1115,6 +1120,12 @@ export class LocalPlayer {
     me.poseTac = this.tacSprint;
     me.posePlating = this.plateT >= 0;
     const pivot = this.v1.set(me.pos.x, me.pos.y + eyeHeight(me.stanceT) - this.slideK * 0.3, me.pos.z);
+    // subtle procedural head-bob while moving on foot (fades out in ADS)
+    if (onFoot && this.grounded) {
+      const bk = clamp(me.speed / 8, 0, 1) * (1 - this.aimT * 0.75);
+      pivot.y += Math.sin(this.walkCycle * 2) * 0.02 * bk;
+      pivot.addScaledVector(this.right, Math.cos(this.walkCycle) * 0.012 * bk);
+    }
     const cam = camera.position;
     let reach = 10;
 
@@ -1180,7 +1191,7 @@ export class LocalPlayer {
     if (!me.alive) camera.lookAt(pivot.x, me.pos.y + 0.5, pivot.z);
     else {
       camera.lookAt(this.v2.copy(cam).add(this.forward));
-      if (onFoot) camera.rotateZ(-lean * 0.085);
+      if (onFoot) camera.rotateZ(-lean * 0.085 - this.strafeK * 0.026 + this.slideK * 0.055 * this.slideRollDir);
       // scoped breathing sway; hold Shift to hold your breath
       if (scoped) {
         this.breathCd = Math.max(0, this.breathCd - dt);
@@ -1201,7 +1212,11 @@ export class LocalPlayer {
 
     const base = this.baseFov();
     let fov = lerp(base, def.scope ? def.adsFov : base * (def.adsFov / 66), this.aimT);
-    if (me.alive && me.speed > 5.8) fov += 7;
+    // locomotion FOV kicks: sprint +5, tac-sprint +11, slide +15 (ADS takes over via aimT)
+    if (me.alive && me.air === GROUND) {
+      const kick = this.slideT > 0 ? 15 : this.tacSprint ? 11 : this.sprinting ? 5 : 0;
+      fov += kick * (1 - this.aimT);
+    }
     const next = damp(camera.fov, fov, 16, dt);
     if (Math.abs(next - camera.fov) > 0.01) {
       camera.fov = next;
@@ -1236,6 +1251,7 @@ export class LocalPlayer {
     this.swayY = damp(this.swayY, clamp(dpitch * 1.4, -0.2, 0.2), 9, dt);
     this.viewKick = damp(this.viewKick, 0, 12, dt);
     this.meleeK = damp(this.meleeK, this.meleeT > 0 ? 1 : 0, 14, dt);
+    this.tacK = damp(this.tacK, this.tacSprint ? 1 : 0, 10, dt);
     this.landDip = damp(this.landDip, 0, 7, dt);
     if (!this.view.visible) return;
     this.wallK = damp(this.wallK, this.gunBlocked() ? 1 : 0, 10, dt);
@@ -1259,6 +1275,11 @@ export class LocalPlayer {
     py -= lower * 0.16;
     rx += lower * 0.55;
     ry += lower * 0.3;
+    // tactical sprint: high-ready — centered, muzzle raised
+    px = lerp(px, px * 0.35, this.tacK);
+    py += this.tacK * 0.05;
+    rx -= this.tacK * 0.5;
+    ry -= this.tacK * 0.18;
     // reload dip and tilt
     py -= reloadK * 0.1;
     rx += reloadK * 0.6;
