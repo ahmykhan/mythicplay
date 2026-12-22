@@ -1,5 +1,5 @@
 import type { Profile } from "./accounts";
-import type { WeaponId } from "./config";
+import type { OpticId, WeaponId } from "./config";
 import type { FriendEntry } from "./friends";
 import type { Loadout } from "./loadout";
 import type { FriendPresenceState, LobbyPlayer, MatchMode, Nade } from "./types";
@@ -71,10 +71,23 @@ export interface Settings {
   sprintLock: boolean;
   /** sprinting forward engages tactical sprint automatically (Warzone-style) */
   autoTac: boolean;
+  /** voice chat: keep the mic live instead of push-to-talk (hold V) */
+  openMic: boolean;
+  /** voice chat default channel */
+  voiceChannel: "all" | "team";
   quality: "high" | "low";
 }
 
 export type PopKind = "armor" | "elim" | "head" | "long" | "multi" | "info";
+
+export interface VoicePeerView {
+  slot: number;
+  name: string;
+  team: number;
+  speaking: boolean;
+  muted: boolean;
+  connected: boolean;
+}
 
 export interface PopItem {
   id: number;
@@ -99,6 +112,12 @@ export interface HudState {
   lobbyMode: MatchMode;
   botCount: number;
   ping: number;
+  /* voice chat */
+  voiceOn: boolean;
+  voiceError: string | null;
+  voiceChannel: "all" | "team";
+  voiceTalking: boolean;
+  voicePeers: VoicePeerView[];
   /* friends */
   friends: FriendView[];
   friendsBusy: boolean;
@@ -132,12 +151,18 @@ export interface HudState {
   lethal: Nade;
   tactical: Nade;
   weapon: WeaponId;
-  arsenal: { id: WeaponId; mag: number; reserve: number }[];
+  arsenal: { id: WeaponId; mag: number; reserve: number; optic: OpticId }[];
   /** 0..1 progress, or -1 when idle */
   reload: number;
   heal: number;
   scoped: boolean;
   aiming: boolean;
+  /** fitted optic on the weapon in hand */
+  optic: OpticId;
+  /** 0..1 scope overlay fade */
+  scopeK: number;
+  /** raw ADS blend 0..1 */
+  aimK: number;
   stance: number;
   lean: number;
   air: number;

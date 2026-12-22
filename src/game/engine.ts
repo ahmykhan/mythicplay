@@ -15,6 +15,8 @@ import { LocalPlayer, type LocalFrame } from "./local";
 import { Match } from "./match";
 import { createPlane, LOOT_COLORS } from "./models";
 import { ClientSession, HostSession } from "./net";
+import { VoiceChat, type VoiceRosterPeer, type VoiceSnap } from "./voice";
+import type { Peer } from "peerjs";
 import { Pickups } from "./pickups";
 import { Grenades, VEHICLE_SPOTS, Vehicle } from "./props";
 import { Soldier } from "./soldier";
@@ -132,6 +134,7 @@ export class Game {
 
   /* networking */
   private host: HostSession | null = null;
+  private voice: VoiceChat | null = null;
   private client: ClientSession | null = null;
   private lobby: LobbyPlayer[] = [];
   private myId = 0;
@@ -154,14 +157,15 @@ export class Game {
   constructor(container: HTMLElement) {
     this.container = container;
     const touch = window.matchMedia?.("(pointer: coarse)").matches ?? false;
-    const settings = loadSettings({ sensitivity: 1, sound: true, autoFire: false, sprintLock: true, autoTac: true, quality: touch ? "low" : "high" });
+    const settings = loadSettings({ sensitivity: 1, sound: true, autoFire: false, sprintLock: true, autoTac: true, openMic: false, voiceChannel: "all", quality: touch ? "low" : "high" });
     const profile = this.accounts.restore();
     this.store = createStore<HudState>({
       phase: profile ? "menu" : "auth", touch, settings, profile, persistent: this.accounts.persistent,
       online: "off", busy: false, roomCode: "", lobby: [], myId: 0, lobbyMode: "ffa", botCount: 10, ping: 0,
+      voiceOn: false, voiceError: null, voiceChannel: "all", voiceTalking: false, voicePeers: [],
       friends: [], friendsBusy: false, friendInvite: null, joinCode: roomCodeFromUrl(),
       mode: "campaign", level: 1, themeName: "", score: 0, kills: 0, alive: 0, health: 100, armor: 0, armorAbs: 0, plateFlash: 0, uavActive: false, stimActive: false, stims: 0, uavCharges: 0, stamina: 1, armorBreakAt: 0, inGas: false, helmet: false,
-      medkits: 0, frags: 0, smokes: 0, lethal: "frag", tactical: "smoke", weapon: "rifle", arsenal: [], reload: -1, heal: -1, scoped: false,
+      medkits: 0, frags: 0, smokes: 0, lethal: "frag", tactical: "smoke", weapon: "rifle", arsenal: [], reload: -1, heal: -1, scoped: false, optic: "reddot", scopeK: 0, aimK: 0,
       aiming: false, stance: 0, lean: 0, air: GROUND, altitude: 0, canJump: false, vehicle: null, speed: 0,
       sliding: false, sprintLock: false, doorPrompt: null, loadout: this.loadout, stateName: "idle",
       plates: 0, plating: -1, downed: -1, reviving: false, invOpen: false, team: [],
@@ -188,6 +192,7 @@ export class Game {
     this.input.attach(this.renderer.domElement);
     this.input.setSprintLockEnabled(settings.sprintLock);
     this.input.setAutoTacEnabled(settings.autoTac);
+    this.voice?.setChannel(settings.voiceChannel);
     this.input.onLockLost = () => this.pause();
     this.audio.setEnabled(settings.sound);
     this.resizer = new ResizeObserver(() => this.resize());
@@ -266,6 +271,7 @@ export class Game {
     this.store.set({ settings });
     this.input.setSprintLockEnabled(settings.sprintLock);
     this.input.setAutoTacEnabled(settings.autoTac);
+    this.voice?.setChannel(settings.voiceChannel);
     this.audio.setEnabled(settings.sound);
     if (partial.quality) this.applyQuality();
   }
@@ -604,8 +610,10 @@ export class Game {
 
   private launch(setup: MatchSetup) {
     this.audio.unlock();
+    // voice teams come from the setup; sync again once this.setup is assigned below
     this.clearMatch();
     this.setup = setup;
+    this.syncVoiceRoster(); // now with real match teams
     this.level = setup.level;
     this.cfg = setup.mode === "campaign" ? getLevel(setup.level) : getOnlineConfig();
     this.applyTheme(this.cfg);
@@ -675,14 +683,66 @@ export class Game {
 
   /* ---------------------------------------------------------------- rooms */
 
+  /** Bring up voice chat on the match peer (created once per room session). */
+  private startVoice(peer: Peer) {
+    this.voice?.destroy();
+    this.voice = new VoiceChat(peer, (snap) => this.onVoiceSnap(snap));
+    this.voice.setChannel(this.store.get().settings.voiceChannel);
+    this.syncVoiceRoster();
+  }
+
+  private onVoiceSnap(snap: VoiceSnap) {
+    this.store.set({
+      voiceOn: snap.micOn,
+      voiceError: snap.micError,
+      voiceChannel: snap.channel,
+      voiceTalking: snap.talking,
+      voicePeers: snap.peers,
+    });
+  }
+
+  /** Push the current lobby (peer ids) + match teams into the voice mesh. */
+  private syncVoiceRoster() {
+    if (!this.voice) return;
+    const peers: VoiceRosterPeer[] = [];
+    for (const p of this.lobby) {
+      if (!p.pid) continue;
+      let team = 0;
+      if (this.setup) {
+        const a = this.setup.actors.find((x) => x.peer === p.id);
+        team = a ? a.team : 0;
+      }
+      peers.push({ slot: p.id, pid: p.pid, name: p.name, team });
+    }
+    this.voice.setRoster(peers, this.myId);
+  }
+
+  /** Enable the microphone (call from a user gesture: lobby/HUD button). */
+  enableMic() {
+    void this.voice?.startMic();
+  }
+
+  /** Flip between the ALL and TEAM voice channels (Y key / HUD chip). */
+  toggleVoiceChannel() {
+    const next = this.store.get().voiceChannel === "all" ? "team" : "all";
+    this.voice?.setChannel(next);
+    this.updateSettings({ voiceChannel: next });
+  }
+
+  setVoiceMuted(slot: number, muted: boolean) {
+    this.voice?.setMuted(slot, muted);
+  }
+
   private closeNet() {
+    this.voice?.destroy();
+    this.voice = null;
     this.host?.destroy();
     this.client?.destroy();
     this.host = null;
     this.client = null;
     this.lobby = [];
     this.myId = 0;
-    this.store.set({ online: "off", roomCode: "", lobby: [], myId: 0, ping: 0, busy: false });
+    this.store.set({ online: "off", roomCode: "", lobby: [], myId: 0, ping: 0, busy: false, voiceOn: false, voiceError: null, voiceTalking: false, voicePeers: [] });
   }
 
   private fail(title: string, e: unknown) {
@@ -701,7 +761,8 @@ export class Game {
         onLeave: (id) => this.playerLeft(id),
       });
       this.myId = 0;
-      this.lobby = [{ id: 0, name: this.playerName() }];
+      this.lobby = [{ id: 0, name: this.playerName(), pid: this.host.ownId }];
+      this.startVoice(this.host.rawPeer);
       this.leaveScreen("lobby");
       this.store.set({ busy: false, online: "host", roomCode: this.host.code, myId: 0, toast: null });
       this.syncLobby();
@@ -716,6 +777,7 @@ export class Game {
     this.store.set({ busy: true });
     try {
       this.client = await ClientSession.join(code, (m) => this.clientReceive(m), () => this.lostHost("The host left the room"));
+      this.startVoice(this.client.rawPeer);
       this.store.set({ roomCode: code.trim().toUpperCase() });
       this.client.send({ t: "hello", name: this.playerName() });
     } catch (e) {
@@ -741,6 +803,7 @@ export class Game {
     const { lobbyMode, botCount } = this.store.get();
     this.store.set({ lobby: [...this.lobby] });
     this.host.broadcast({ t: "lobby", players: this.lobby, mode: lobbyMode, bots: botCount });
+    this.syncVoiceRoster();
   }
 
   hostStart() {
@@ -777,7 +840,7 @@ export class Game {
         const base = String(msg.name).replace(/[^A-Za-z0-9_ -]/g, "").slice(0, 14) || "Player";
         let name = base;
         for (let n = 2; this.lobby.some((p) => p.name.toLowerCase() === name.toLowerCase()); n++) name = `${base}-${n}`;
-        this.lobby = [...this.lobby.filter((p) => p.id !== id), { id, name }];
+        this.lobby = [...this.lobby.filter((p) => p.id !== id), { id, name, pid: this.host?.peerIdOf(id) }];
         this.syncLobby();
         this.announce("PLAYER JOINED", name, "good");
         break;
@@ -807,6 +870,7 @@ export class Game {
       case "lobby":
         this.lobby = msg.players;
         this.store.set({ lobby: msg.players, lobbyMode: msg.mode, botCount: msg.bots });
+        this.syncVoiceRoster();
         break;
       case "start":
         this.launch(msg.setup);
@@ -1223,6 +1287,12 @@ export class Game {
 
   private tick(dt: number) {
     this.wall += dt;
+    // voice: Y flips ALL/TEAM channel; talking = open mic or held V (push-to-talk)
+    if (this.voice) {
+      if (this.input.consume("voiceChannel")) this.toggleVoiceChannel();
+      const st = this.store.get().settings;
+      this.voice.setTalking(st.openMic || this.input.pttHeld());
+    }
     // friend invites expire; friend presence re-checks every 30s in menu/lobby
     const inv = this.store.get().friendInvite;
     if (inv && Date.now() > inv.expiresAt) {
@@ -1562,11 +1632,14 @@ export class Game {
       lethal: this.loadout.lethal,
       tactical: this.loadout.tactical,
       weapon: me.weapon,
-      arsenal: local.slots.map((id) => ({ id, mag: local.mag[id], reserve: local.reserve[id] })),
+      arsenal: local.slots.map((id) => ({ id, mag: local.mag[id], reserve: local.reserve[id], optic: local.opticOf(id) })),
       reload: me.reload,
       heal: local.healProgress,
       scoped: local.scoped && me.alive && me.air === GROUND,
-      aiming: local.aimT > 0.5,
+      aiming: local.aimT > 0.35,
+      optic: local.opticId,
+      scopeK: local.scopeK,
+      aimK: local.aimT,
       stance: me.stance,
       lean: me.lean,
       air: me.air,

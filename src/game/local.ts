@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { Actor, CHUTE, FALL, GROUND, PLANE, bodyHeight, descend, eyeHeight } from "./actor";
 import { WarzonePlateAnimation } from "./plateAnim";
 import type { AudioEngine } from "./audio";
-import { MAX_ARMOR, MOVE, PLATE_ARMOR, WEAPONS, WEAPON_ORDER, type LevelConfig, type WeaponId } from "./config";
+import { MAX_ARMOR, MOVE, OPTIC_ORDER, OPTICS, PLATE_ARMOR, WEAPONS, WEAPON_OPTICS, WEAPON_ORDER, type LevelConfig, type OpticId, type WeaponId } from "./config";
 import type { Effects } from "./effects";
 import { gunSkinGeometry, type OutfitDef } from "./cosmetics";
 import { createStimViewmodel, MUZZLE_Z } from "./models";
@@ -69,6 +69,7 @@ export class LocalPlayer {
   readonly loadout: Loadout;
   readonly perk: Perk;
   readonly slots: WeaponId[];
+  private optics: Record<WeaponId, OpticId>;
   state: PState = "idle";
   yaw = 0;
   pitch = -0.6;
@@ -192,6 +193,10 @@ export class LocalPlayer {
     this.loadout = loadout;
     this.perk = loadout.perk;
     this.slots = slotOrder(loadout);
+    this.optics = {} as Record<WeaponId, OpticId>;
+    for (const id of WEAPON_ORDER) this.optics[id] = WEAPON_OPTICS[id];
+    this.optics[loadout.primary] = loadout.primaryOptic;
+    this.optics[loadout.secondary] = loadout.secondaryOptic;
     this.yaw = yaw;
     this.lastYaw = yaw;
     me.weapon = loadout.primary;
@@ -908,6 +913,13 @@ export class LocalPlayer {
     }
     if (input.consume("reload")) this.startReload();
     if (input.consume("inspect") && !f.blocked) this.startInspect();
+    if (input.consume("optic") && !f.blocked) {
+      // cycle this weapon's optic: iron -> red dot -> holo -> 2x -> 3x -> 4x -> 8x
+      const next = OPTIC_ORDER[(OPTIC_ORDER.indexOf(this.opticId) + 1) % OPTIC_ORDER.length];
+      this.optics[me.weapon] = next;
+      audio.swap();
+      this.d.say(OPTICS[next].name, "optic fitted", "info");
+    }
     if (input.consume("lethal") && !f.blocked) this.throwGrenade(this.loadout.lethal);
     if (input.consume("tactical") && !f.blocked) this.throwGrenade(this.loadout.tactical);
     if (input.consume("melee") && !f.blocked && this.meleeT <= 0) this.melee();
@@ -1248,8 +1260,27 @@ export class LocalPlayer {
     return this.stimT > 0;
   }
 
+  /** currently fitted optic for the weapon in hand */
+  get opticId(): OpticId {
+    return this.optics[this.me.weapon];
+  }
+
+  get optic() {
+    return OPTICS[this.opticId];
+  }
+
+  opticOf(id: WeaponId): OpticId {
+    return this.optics[id];
+  }
+
+  /** 0..1 scope-overlay fade: fades in as the gun comes up, so the reticle never pops */
+  get scopeK() {
+    return this.optic.overlay === "scope" ? smooth(clamp((this.aimT - 0.5) / 0.5, 0, 1)) : 0;
+  }
+
+  /** fully scoped in (gun hidden, breath sway) for optics that hide the gun */
   get scoped() {
-    return WEAPONS[this.me.weapon].scope && this.aimT > 0.7;
+    return this.optic.hideGun && this.aimT > 0.7;
   }
 
   /* -------------------------------------------------------------- camera */
@@ -1264,7 +1295,7 @@ export class LocalPlayer {
     const { camera, world, input } = this.d;
     const def = WEAPONS[me.weapon];
     const onFoot = me.alive && me.air === GROUND && me.veh < 0 && !me.downed;
-    const wantsAim = onFoot && !f.blocked && input.aiming() && this.switchT <= 0 && this.sprintOut <= 0 && this.adsBlockT <= 0 && this.mantleT <= 0 && !(def.scope && this.reloadT > 0);
+    const wantsAim = onFoot && !f.blocked && input.aiming() && this.switchT <= 0 && this.sprintOut <= 0 && this.adsBlockT <= 0 && this.mantleT <= 0; // ADS allowed mid-reload; firing stays gated
     // heavier weapons take longer to bring up to the eye
     this.aimT = damp(this.aimT, wantsAim ? 1 : 0, 2.6 / def.adsTime, dt);
     const scoped = onFoot && this.scoped;
@@ -1373,7 +1404,7 @@ export class LocalPlayer {
     }
 
     const base = this.baseFov();
-    let fov = lerp(base, def.scope ? def.adsFov : base * (def.adsFov / 66), this.aimT);
+    let fov = lerp(base, this.optic.fov, this.aimT); // absolute ADS FOV from the fitted optic
     // locomotion FOV kicks: sprint +5, tac-sprint +11, slide +15 (ADS takes over via aimT)
     if (me.alive && me.air === GROUND) {
       const kick = this.slideT > 0 ? 15 : this.tacSprint ? 11 : this.sprinting ? 5 : 0;

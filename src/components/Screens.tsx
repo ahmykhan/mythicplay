@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { rankOf, type Profile } from "../game/accounts";
 import { GUN_SKINS, OUTFITS, isGunSkinOwned, isOutfitOwned, unlockLabel } from "../game/cosmetics";
 import { friendTag, roomInviteLink } from "../game/friends";
-import { getLevel, WEAPONS, WEAPON_ORDER } from "../game/config";
+import { getLevel, OPTICS, OPTIC_ORDER, WEAPONS, WEAPON_ORDER } from "../game/config";
 import { PERKS } from "../game/loadout";
 import type { Game } from "../game/engine";
 import { MAX_PLAYERS } from "../game/net";
@@ -93,6 +93,7 @@ function SettingsPanel({ game, hud }: { game: Game; hud: HudState }) {
       <Toggle label="Touch auto-fire" value={s.autoFire} on="ON" off="OFF" onChange={(v) => game.updateSettings({ autoFire: v })} />
       <Toggle label="Shift-lock sprint" value={s.sprintLock} on="ON" off="OFF" onChange={(v) => game.updateSettings({ sprintLock: v })} />
       <Toggle label="Auto tactical sprint" value={s.autoTac} on="ON" off="OFF" onChange={(v) => game.updateSettings({ autoTac: v })} />
+      <Toggle label="Open microphone" value={s.openMic} on="ON" off="OFF" onChange={(v) => game.updateSettings({ openMic: v })} />
       <Toggle label="Graphics" value={s.quality === "high"} on="HIGH" off="LOW" onChange={(v) => game.updateSettings({ quality: v ? "high" : "low" })} />
     </div>
   );
@@ -117,6 +118,9 @@ const KEYBOARD: [string, string][] = [
   ["Shift  /  C  /  Z", "Sprint (tap Shift to lock) / crouch / prone"],
   ["R  /  H", "Reload / medkit"],
   ["G  /  T", "Throw lethal / tactical grenade"],
+  ["V (hold)", "Talk on voice chat"],
+  ["Y", "Voice channel: everyone / team"],
+  ["5", "Change optic (iron / dot / holo / scopes)"],
   ["X", "Use stim (speed & HP surge)"],
   ["U", "Call in UAV"],
   ["B  /  middle mouse", "Melee"],
@@ -659,6 +663,23 @@ function LoadoutPanel({ game, hud }: { game: Game; hud: HudState }) {
       ))}
     </div>
   );
+  const opticRow = (slot: "primary" | "secondary") => (
+    <div className="mt-1 flex flex-wrap gap-1">
+      {OPTIC_ORDER.map((o) => (
+        <button
+          key={o}
+          type="button"
+          onClick={() => set({ [`${slot}Optic`]: o } as Partial<Loadout>)}
+          className={cn(
+            "rounded-sm border px-1.5 py-1 text-[10px] font-bold tracking-wide",
+            l[`${slot}Optic`] === o ? "border-pubg bg-pubg text-neutral-900" : "border-white/25 bg-black/45 text-white/75",
+          )}
+        >
+          {OPTICS[o].name}
+        </button>
+      ))}
+    </div>
+  );
   const nadeRow = (slot: "lethal" | "tactical") => (
     <div className="flex gap-1">
       {(["frag", "smoke"] as Nade[]).map((n) => (
@@ -676,12 +697,14 @@ function LoadoutPanel({ game, hud }: { game: Game; hud: HudState }) {
   return (
     <div className="space-y-3">
       <div>
-        <div className="mb-1 text-xs font-bold tracking-widest text-white/60">PRIMARY WEAPON</div>
+        <div className="mb-1 text-xs font-bold tracking-widest text-white/60">PRIMARY WEAPON · SIGHT (5 cycles in-game)</div>
         {weaponRow("primary")}
+        {opticRow("primary")}
       </div>
       <div>
-        <div className="mb-1 text-xs font-bold tracking-widest text-white/60">SECONDARY WEAPON</div>
+        <div className="mb-1 text-xs font-bold tracking-widest text-white/60">SECONDARY WEAPON · SIGHT</div>
         {weaponRow("secondary")}
+        {opticRow("secondary")}
       </div>
       <div className="grid grid-cols-2 gap-2">
         <div>
@@ -689,7 +712,7 @@ function LoadoutPanel({ game, hud }: { game: Game; hud: HudState }) {
           {nadeRow("lethal")}
         </div>
         <div>
-          <div className="mb-1 text-xs font-bold tracking-widest text-white/60">TACTICAL (Q)</div>
+          <div className="mb-1 text-xs font-bold tracking-widest text-white/60">TACTICAL (T)</div>
           {nadeRow("tactical")}
         </div>
       </div>
@@ -882,15 +905,57 @@ export function LobbyScreen({ game, hud }: { game: Game; hud: HudState }) {
 
         <div className="w-full max-w-sm space-y-2">
           <ul className="max-h-40 overflow-y-auto border-t-4 border-pubg bg-[#171b1f]/90 px-3 py-1 short:max-h-32">
-            {hud.lobby.map((p) => (
-              <li key={p.id} className="flex items-center gap-2 border-b border-white/10 py-1 last:border-0">
-                <span className="w-12 text-[10px] font-bold tracking-widest text-white/50">{p.id === 0 ? "HOST" : "PLAYER"}</span>
-                <span className="flex-1 font-display text-xl leading-none">{p.name}</span>
-                {p.id === hud.myId && <span className="text-xs font-bold text-pubg">YOU</span>}
-              </li>
-            ))}
+            {hud.lobby.map((p) => {
+              const vp = hud.voicePeers.find((v) => v.slot === p.id);
+              return (
+                <li key={p.id} className="flex items-center gap-2 border-b border-white/10 py-1 last:border-0">
+                  <span className="w-12 text-[10px] font-bold tracking-widest text-white/50">{p.id === 0 ? "HOST" : "PLAYER"}</span>
+                  <span className="flex-1 font-display text-xl leading-none" style={vp?.speaking ? { color: "#7dffb0" } : undefined}>
+                    {p.name}
+                  </span>
+                  {p.id !== hud.myId && vp && (
+                    <button
+                      type="button"
+                      className="shrink-0"
+                      title={vp.muted ? "Unmute" : "Mute"}
+                      onClick={() => game.setVoiceMuted(p.id, !vp.muted)}
+                    >
+                      <Icon name={vp.muted ? "speakerOff" : "speaker"} className={`h-4 w-4 ${vp.muted ? "text-red-400" : "text-white/60"}`} />
+                    </button>
+                  )}
+                  {p.id === hud.myId && <span className="text-xs font-bold text-pubg">YOU</span>}
+                </li>
+              );
+            })}
             {hud.lobby.length < 2 && <li className="animate-pulse py-1 text-sm text-white/50">Waiting for friends…</li>}
           </ul>
+          <div className="rounded-sm border border-white/15 bg-[#171b1f]/90 px-3 py-2">
+            <div className="flex items-center gap-2">
+              <Icon name="mic" className="h-4 w-4 text-white/70" />
+              {hud.voiceOn ? (
+                <>
+                  <span className="flex-1 text-sm font-bold tracking-wider">
+                    VOICE · {hud.voiceChannel === "all" ? "EVERYONE" : "TEAM"}
+                    {hud.voiceTalking && <span className="ml-2 text-[#7dffb0]">● LIVE</span>}
+                  </span>
+                  <button type="button" onClick={() => game.toggleVoiceChannel()} className={chip(false)}>
+                    SWITCH (Y)
+                  </button>
+                </>
+              ) : (
+                <>
+                  <span className="flex-1 text-sm text-white/70">Voice chat is off</span>
+                  <button type="button" onClick={() => game.enableMic()} className={chip(true)}>
+                    ENABLE MIC
+                  </button>
+                </>
+              )}
+            </div>
+            {hud.voiceError && <div className="mt-1 text-xs font-bold text-red-300">{hud.voiceError}</div>}
+            <div className="mt-1 text-[11px] text-white/45">
+              Hold <b className="text-white/70">V</b> to talk{hud.settings.openMic ? " (open mic on)" : " (push-to-talk)"} · <b className="text-white/70">Y</b> switches EVERYONE ⇄ TEAM
+            </div>
+          </div>
           <div className="flex gap-1.5">
             <button type="button" onClick={() => game.setLobby({ mode: "ffa" })} className={chip(hud.lobbyMode === "ffa")}>
               SOLO — NO TEAMS

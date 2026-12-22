@@ -1,5 +1,5 @@
 import { useCallback } from "react";
-import { WEAPONS } from "../game/config";
+import { OPTICS, WEAPONS } from "../game/config";
 import type { Game } from "../game/engine";
 import type { HudState } from "../game/store";
 import { cn } from "../utils/cn";
@@ -119,6 +119,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
       <span className="text-[10px] font-bold leading-tight">
         {WEAPONS[a.id].name} · {a.mag + a.reserve}
       </span>
+      <span className="text-[9px] font-bold leading-none text-white/45">{OPTICS[a.optic].name}</span>
     </button>
   ));
 
@@ -140,10 +141,19 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
         ))}
       </div>
 
-      {hud.scoped && (
-        <div className="scope absolute inset-0">
-          <div className="scope-lens absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2" />
-          <svg className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2" width="77vmin" height="77vmin" viewBox="0 0 100 100">
+      {hud.scopeK > 0.02 && (
+        <div
+          className="scope absolute inset-0"
+          style={{
+            opacity: hud.scopeK,
+            background: `radial-gradient(circle at 50% 50%, transparent 0, transparent ${OPTICS[hud.optic].lens / 2 - 0.5}vmin, rgba(0, 0, 0, 0.97) ${OPTICS[hud.optic].lens / 2 + 1}vmin, #000 ${OPTICS[hud.optic].lens / 2 + 3.5}vmin)`,
+          }}
+        >
+          <div
+            className="scope-lens absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2"
+            style={{ width: `${OPTICS[hud.optic].lens}vmin`, height: `${OPTICS[hud.optic].lens}vmin` }}
+          />
+          <svg className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2" width={`${OPTICS[hud.optic].lens}vmin`} height={`${OPTICS[hud.optic].lens}vmin`} viewBox="0 0 100 100">
             <g stroke="rgba(0,0,0,0.85)" strokeWidth="0.3">
               <line x1="0" y1="50" x2="42" y2="50" />
               <line x1="58" y1="50" x2="100" y2="50" />
@@ -175,11 +185,20 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
         <i /><i /><i /><i /><b />
       </div>
 
-      {onFoot && hud.aiming && !hud.scoped && hud.downed < 0 && (
+      {onFoot && hud.aiming && !hud.scoped && hud.downed < 0 && OPTICS[hud.optic].overlay === "dot" && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
           <div className="reddot">
             <span />
           </div>
+        </div>
+      )}
+      {onFoot && hud.aiming && !hud.scoped && hud.downed < 0 && OPTICS[hud.optic].overlay === "holo" && (
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+          <svg width="68" height="68" viewBox="0 0 64 64" className="opacity-90">
+            <circle cx="32" cy="32" r="15" fill="none" stroke="#ff5040" strokeWidth="2.5" />
+            <circle cx="32" cy="32" r="2.2" fill="#ff5040" />
+            <path d="M32 1v11M32 52v11M1 32h11M52 32h11" stroke="#ff5040" strokeWidth="2" />
+          </svg>
         </div>
       )}
 
@@ -274,15 +293,28 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
           </div>
           {hud.team.length > 0 && (
             <ul className="mt-1 w-44 border border-white/20 bg-black/55 px-2 py-1 text-[11px] font-bold leading-4">
-              {hud.team.map((m) => (
-                <li key={m.name} className="flex items-center gap-1.5">
-                  <span className="w-20 truncate">{m.name}</span>
-                  <span className="h-1.5 flex-1 bg-white/15">
-                    <span className="block h-full bg-[#4db2ff]" style={{ width: `${m.alive ? Math.min(100, m.hp) : 0}%` }} />
-                  </span>
-                  <span className="w-8 text-right text-white/70">{m.alive ? `${m.kills} K` : "DOWN"}</span>
-                </li>
-              ))}
+              {hud.team.map((m) => {
+                const vp = hud.voicePeers.find((v) => v.name === m.name);
+                return (
+                  <li key={m.name} className="flex items-center gap-1.5">
+                    <span className={cn("w-20 truncate", vp?.speaking && "text-[#7dffb0]")}>{m.name}</span>
+                    <span className="h-1.5 flex-1 bg-white/15">
+                      <span className="block h-full bg-[#4db2ff]" style={{ width: `${m.alive ? Math.min(100, m.hp) : 0}%` }} />
+                    </span>
+                    {vp && (
+                      <button
+                        type="button"
+                        className="pointer-events-auto shrink-0"
+                        title={vp.muted ? "Unmute teammate" : "Mute teammate"}
+                        onClick={() => game.setVoiceMuted(vp.slot, !vp.muted)}
+                      >
+                        <Icon name={vp.muted ? "speakerOff" : "speaker"} className={cn("h-3.5 w-3.5", vp.muted ? "text-red-400" : "text-white/60")} />
+                      </button>
+                    )}
+                    <span className="w-8 text-right text-white/70">{m.alive ? `${m.kills} K` : "DOWN"}</span>
+                  </li>
+                );
+              })}
             </ul>
           )}
           {hud.uavActive && <div className="mt-1 rounded-sm bg-[#0d3b22]/80 px-2 py-0.5 text-xs font-bold tracking-widest text-[#7dffb0]">UAV ONLINE</div>}
@@ -363,6 +395,30 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
               {!touch && <kbd className="ml-0.5 rounded bg-white/15 px-1 text-[10px]">U</kbd>}
             </div>
           )}
+          {hud.online !== "off" &&
+            (hud.voiceOn ? (
+              <button
+                type="button"
+                onClick={() => game.toggleVoiceChannel()}
+                title="Voice channel — Y to switch ALL / TEAM"
+                className={cn(
+                  "pointer-events-auto flex items-center gap-1 rounded-sm px-1.5 py-1 text-sm font-bold",
+                  hud.voiceTalking ? "bg-[#1d6b34] text-white" : "bg-black/55 text-white/85",
+                )}
+              >
+                <Icon name="mic" className="h-4 w-4" />
+                {hud.voiceChannel === "all" ? "ALL" : "TEAM"}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => game.enableMic()}
+                title="Enable microphone for voice chat"
+                className="pointer-events-auto flex items-center gap-1 rounded-sm bg-black/55 px-1.5 py-1 text-sm font-bold text-white/70"
+              >
+                <Icon name="mic" className="h-4 w-4 text-white/50" /> MIC OFF
+              </button>
+            ))}
           <div className="flex-1">
             <div className="mb-0.5 flex h-1.5 items-center gap-1" title="Armor plates">
               {[0, 1, 2].map((i) => (
