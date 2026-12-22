@@ -181,6 +181,7 @@ export interface HudState {
   /** sprint is locked on by tapping Shift */
   sprintLock: boolean;
   sliding: boolean;
+  buyPrompt: boolean;
   doorPrompt: string | null;
   stateName: string;
   plates: number;

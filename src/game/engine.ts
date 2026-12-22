@@ -184,7 +184,8 @@ export class Game {
       mode: "campaign", level: 1, themeName: "", score: 0, kills: 0, alive: 0, teamsAlive: 0, health: 100, armor: 0, armorAbs: 0, plateFlash: 0, uavActive: false, stimActive: false, stims: 0, uavCharges: 0, cash: 0, gasMask: 0, hasSelfRevive: false, counterActive: false, advancedUav: false, uavStack: 0, trophies: 1, buyOpen: false, buyStation: "", duos: false, redeployReady: false, respawnIn: -1, stamina: 1, armorBreakAt: 0, inGas: false, helmet: false,
       medkits: 0, frags: 0, smokes: 0, lethal: "frag", tactical: "smoke", weapon: "rifle", arsenal: [], reload: -1, heal: -1, scoped: false, optic: "reddot", scopeK: 0, scopeSwayX: 0, scopeSwayY: 0, aimK: 0,
       aiming: false, stance: 0, lean: 0, air: GROUND, altitude: 0, canJump: false, vehicle: null, speed: 0,
-      sliding: false, sprintLock: false, doorPrompt: null, loadout: this.loadout, stateName: "idle",
+      sliding: false, sprintLock: false, buyPrompt: false,
+      doorPrompt: null, loadout: this.loadout, stateName: "idle",
       plates: 0, plating: -1, downed: -1, selfRevive: -1, reviving: false, invOpen: false, team: [],
       zoneLabel: "", zoneWarn: false, outside: false, location: "", mapOpen: false, needsClick: false, dying: false, spectating: null,
       feed: [], toast: null, marker: null, pop: [], results: null, menuOpen: false,
@@ -1695,15 +1696,16 @@ export class Game {
       this.invOpen = !this.invOpen;
       this.store.set({ invOpen: this.invOpen });
     }
-    // F toggles the Buy Station menu at a kiosk (wins over doors/airdrops nearby)
+    // 6 toggles the Buy Station menu at a kiosk (its own button — never
+    // steals F from the door next to the kiosk)
     const buyIdx = this.nearBuyStation();
-    if (buyIdx >= 0 && this.input.consume("use")) this.setBuyOpen(!this.buyOpen || this.buyStationIdx !== buyIdx, buyIdx);
+    if (buyIdx >= 0 && this.input.consume("buy")) this.setBuyOpen(!this.buyOpen || this.buyStationIdx !== buyIdx, buyIdx);
     else if (this.buyOpen && (buyIdx < 0 || buyIdx !== this.buyStationIdx)) this.setBuyOpen(false);
-    // F opens the airdrop when standing next to it
+    // F opens the airdrop when standing next to it (but a targeted door wins F)
     if (this.local && this.pickups.airdrop?.state === "landed") {
       const d = this.pickups.airdrop;
       const me = this.local.me;
-      if (Math.hypot(d.target.x - me.pos.x, d.target.z - me.pos.z) < 2.6 && this.input.consume("use")) {
+      if (Math.hypot(d.target.x - me.pos.x, d.target.z - me.pos.z) < 2.6 && this.local.doorTarget() < 0 && this.input.consume("use")) {
         this.request({ k: "airdrop" });
       }
     }
@@ -2153,16 +2155,27 @@ export class Game {
       selfRevive: local.selfReviveProgress,
       reviving: me.downed && me.revive > 0,
       invOpen: this.invOpen,
+      buyPrompt: this.nearBuyStation() >= 0,
       doorPrompt: (() => {
         if (me.air !== GROUND || me.veh >= 0 || local.nearVehicle >= 0) return null;
-        if (this.nearBuyStation() >= 0) return "F — Buy Station";
+        const di = local.doorTarget();
+        const buy = this.nearBuyStation() >= 0;
+        if (di >= 0) {
+          const door = this.world.doors[di];
+          const core =
+            door.state === "ajar" || door.open
+              ? "F — Close door"
+              : local.me.stanceT > 0.5
+                ? "F — Peek door"
+                : local.sprintHeld
+                  ? "F — Burst door"
+                  : "F — Open door";
+          return buy ? `${core}  ·  6 — Buy Station` : core;
+        }
+        if (buy) return "6 — Buy Station";
         const drop = this.pickups.airdrop;
         if (drop?.state === "landed" && Math.hypot(drop.target.x - me.pos.x, drop.target.z - me.pos.z) < 2.6) return "F — Open airdrop";
-        const di = local.doorTarget();
-        if (di < 0) return null;
-        const door = this.world.doors[di];
-        if (door.state === "ajar" || door.open) return "F — Close door";
-        return local.me.stanceT > 0.5 ? "F — Peek door" : local.sprintHeld ? "F — Burst door" : "F — Open door";
+        return null;
       })(),
       team: this.setup.mode === "team" ? this.mates().filter((a) => !a.bot).map((a) => ({ name: a.name, hp: Math.ceil(a.hp), alive: a.alive, kills: a.kills })) : [],
       zoneLabel: this.mt > jumpWindow(this.setup.path)[1] ? this.zone.label : "",

@@ -243,9 +243,23 @@ export default function TouchControls({ game, hud }: { game: Game; hud: HudState
         >
           <Icon name="mic" className="h-6 w-6 text-[#7dffb0]" />
         </Pad>
-        {(hud.vehicle || hud.doorPrompt) && (
-          <Pad label="Interact" active={hud.vehicle === "driving"} className="bottom-[224px] right-[18px] h-14 w-14" onPress={() => input.press("use")}>
-            <Icon name={hud.vehicle ? "car" : "door"} className="h-7 w-7 text-pubg" />
+        {hud.doorPrompt && (
+          <Pad
+            label="Door"
+            className={hud.vehicle ? "bottom-[292px] right-[18px] h-14 w-14" : "bottom-[224px] right-[18px] h-14 w-14"}
+            onPress={() => input.press("use")}
+          >
+            <Icon name="door" className="h-7 w-7 text-pubg" />
+          </Pad>
+        )}
+        {hud.vehicle && (
+          <Pad label="Vehicle" active={hud.vehicle === "driving"} className="bottom-[224px] right-[18px] h-14 w-14" onPress={() => input.press("vehicle")}>
+            <Icon name="car" className="h-7 w-7 text-pubg" />
+          </Pad>
+        )}
+        {hud.buyPrompt && (
+          <Pad label="Buy Station" className="bottom-[224px] right-[94px] h-14 w-14" onPress={() => input.press("buy")}>
+            <Icon name="cart" className="h-7 w-7 text-pubg" />
           </Pad>
         )}
       </div>

@@ -738,7 +738,7 @@ export class LocalPlayer {
     }
     this.handleSeatKeys(vi, v);
     if (me.veh < 0) return;
-    if (input.consume("use")) {
+    if (input.consume("vehicle")) {
       this.exitVehicle();
       return;
     }
@@ -1290,28 +1290,29 @@ export class LocalPlayer {
     vehicles.forEach((v, i) => {
       if (!v.exploded && v.pos.distanceTo(me.pos) < 3.4 && this.openSeatFor(v, i) >= 0) this.nearVehicle = i;
     });
+    if (input.consume("vehicle") && !f.blocked && this.nearVehicle >= 0 && this.aimT < 0.35) {
+      // E is the vehicle button now (F is doors): climb in. The aim gate keeps
+      // a lean-peek (held E while ADS) from climbing in by accident.
+      this.tryEnterVehicle();
+    }
     if (input.consume("use") && !f.blocked) {
-      if (this.nearVehicle >= 0) {
-        this.tryEnterVehicle();
-      } else {
-        const di = this.doorTarget();
-        if (di >= 0) {
-          const door = world.doors[di];
-          if (door.state === "closed" && me.stanceT > 0.5) {
-            // crouch-peek: ease the leaf ajar instead of swinging it wide
-            this.d.door(di, false, true);
-            audio.doorCreak(0.7, 0, door.steel);
-          } else if (door.state === "closed" && (this.sprinting || this.tacSprint)) {
-            // deliberate breach: F at a sprint bursts the shut door loud
-            this.d.door(di, true);
-            audio.doorBurst();
-            const cp = this.v1.set(door.x, me.pos.y + 1.2, door.z);
-            this.d.effects.burst(cp, door.steel ? 0x8a959e : 0x8a6a48, 8, 2.2, 0.06);
-            this.d.effects.splinters(cp, this.v2.set(Math.sin(this.yaw), 0.25, Math.cos(this.yaw)).normalize(), door.steel);
-          } else {
-            this.d.door(di);
-            audio.doorCreak(door.open ? 0.5 : 0.85, 0, door.steel);
-          }
+      const di = this.doorTarget();
+      if (di >= 0) {
+        const door = world.doors[di];
+        if (door.state === "closed" && me.stanceT > 0.5) {
+          // crouch-peek: ease the leaf ajar instead of swinging it wide
+          this.d.door(di, false, true);
+          audio.doorCreak(0.7, 0, door.steel);
+        } else if (door.state === "closed" && (this.sprinting || this.tacSprint)) {
+          // deliberate breach: F at a sprint bursts the shut door loud
+          this.d.door(di, true);
+          audio.doorBurst();
+          const cp = this.v1.set(door.x, me.pos.y + 1.2, door.z);
+          this.d.effects.burst(cp, door.steel ? 0x8a959e : 0x8a6a48, 8, 2.2, 0.06);
+          this.d.effects.splinters(cp, this.v2.set(Math.sin(this.yaw), 0.25, Math.cos(this.yaw)).normalize(), door.steel);
+        } else {
+          this.d.door(di);
+          audio.doorCreak(door.open ? 0.5 : 0.85, 0, door.steel);
         }
       }
     }

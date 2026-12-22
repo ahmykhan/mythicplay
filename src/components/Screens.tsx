@@ -116,7 +116,8 @@ const KEYBOARD: [string, string][] = [
   ["I", "Inspect weapon"],
   ["Alt / MMB", "Ping (double-tap enemy = danger)"],
   ["Shift + C", "Slide"],
-  ["F", "Open / close doors · drive · open airdrop"],
+  ["F", "Open / close doors · open airdrop"],
+  ["6", "Buy Station"],
   ["4", "Use armor plate"],
   ["Shift  /  C  /  Z", "Sprint (tap Shift to lock) / crouch / prone"],
   ["R  /  H", "Reload / medkit"],
@@ -128,7 +129,7 @@ const KEYBOARD: [string, string][] = [
   ["U", "Call in UAV"],
   ["B  /  middle mouse", "Melee"],
   ["Tab", "Inventory / squad status"],
-  ["F", "Enter or leave a buggy"],
+  ["E", "Enter or leave a buggy"],
   ["1–4  /  Wheel", "Switch weapon"],
   ["M  /  P or Esc", "Map / pause"],
 ];

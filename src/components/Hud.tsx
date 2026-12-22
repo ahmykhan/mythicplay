@@ -545,13 +545,13 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
       )}
       {playing && hud.vehicle === "enter" && !touch && (
         <div className="absolute left-1/2 top-[63%] -translate-x-1/2 whitespace-nowrap rounded-sm bg-black/70 px-3 py-1 text-sm font-bold">
-          <kbd className="key">F</kbd> Drive buggy
+          <kbd className="key">E</kbd> Drive buggy
         </div>
       )}
       {playing && hud.vehicle === "driving" && (
         <div className="text-shadow absolute left-1/2 top-[62%] -translate-x-1/2 text-center">
           <span className="font-display text-4xl">{hud.speed}</span> <span className="text-xs font-bold">KM/H</span>
-          {!touch && <div className="text-xs font-bold text-white/70">F to get out · Shift to boost</div>}
+          {!touch && <div className="text-xs font-bold text-white/70">E to get out · Shift to boost</div>}
         </div>
       )}
 
