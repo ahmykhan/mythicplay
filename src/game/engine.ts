@@ -162,6 +162,13 @@ export class Game {
   private heardHostAt = 0;
   private dmgNums: { pos: THREE.Vector3; text: string; head: boolean; t: number }[] = [];
   private loadout: Loadout = loadLoadout();
+  private sandboxGuns: boolean = (() => {
+    try {
+      return localStorage.getItem("lastzone.sandboxGuns.v1") === "1";
+    } catch {
+      return false;
+    }
+  })();
   private invOpen = false;
 
   /* friends / presence */
@@ -188,7 +195,7 @@ export class Game {
       doorPrompt: null, loadout: this.loadout, stateName: "idle",
       plates: 0, plating: -1, downed: -1, selfRevive: -1, reviving: false, invOpen: false, team: [],
       zoneLabel: "", zoneWarn: false, outside: false, location: "", mapOpen: false, needsClick: false, dying: false, spectating: null,
-      feed: [], toast: null, marker: null, pop: [], results: null, menuOpen: false,
+      feed: [], toast: null, marker: null, pop: [], results: null, menuOpen: false, sandboxGuns: this.sandboxGuns,
     });
 
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
@@ -695,6 +702,7 @@ export class Game {
         const worn = this.wornCosmetics();
         return { outfit: worn.outfit, gunSkinId: worn.gunSkin.id };
       })(),
+      this.sandboxGuns,
     );
 
     if (setup.mode === "campaign") me.hasSelfRevive = true; // local BR: everyone gets one kit
@@ -887,7 +895,7 @@ export class Game {
         break;
       }
       case "pose":
-        if (actor?.alive) actor.unpackMotion(msg.s);
+        if (actor?.alive) { actor.unpackMotion(msg.s); actor.soldier.setAttachments(actor.suppressed ? "suppressor" : "standard", "standard"); }
         break;
       case "req":
         if (actor) this.match?.request(actor.id, msg.r);
@@ -996,6 +1004,7 @@ export class Game {
       if (a === me) { a.gasMask = d[22] ?? a.gasMask; a.lifeState = d[18] !== 1 ? "eliminated" : d[21] === 1 ? "downed" : "alive"; return; }
       const moved = a.air;
       a.unpackMotion(d);
+      a.soldier.setAttachments(a.suppressed ? "suppressor" : "standard", "standard");
       a.lastShot = this.mt - d[20];
       if (s.ct > s.pt && moved === d[7]) {
         const k = clamp((rt - s.pt) / (s.ct - s.pt), 0, 1.2);
@@ -1119,7 +1128,7 @@ export class Game {
         const a = this.actors[e.id];
         if (!a || a === me) return;
         a.lastShot = this.mt;
-        if (me && Math.hypot(a.pos.x - me.pos.x, a.pos.z - me.pos.z) < 110) {
+        if (me && !a.suppressed && Math.hypot(a.pos.x - me.pos.x, a.pos.z - me.pos.z) < 110) {
           this.shotBlips = [...this.shotBlips, { x: a.pos.x, z: a.pos.z, y: a.pos.y, t: this.mt }].slice(-24);
         }
         const m = new THREE.Vector3(...e.m);
@@ -1135,7 +1144,7 @@ export class Game {
         this.effects.muzzle(m, WEAPONS[weapon] && (WEAPONS[weapon].pellets > 1 || WEAPONS[weapon].fireMode === "bolt") ? 0.9 : 0.6, false);
         a.soldier.recoil();
         const pan = this.panTo(a.pos.x, a.pos.z);
-        this.audio.shot(weapon, clamp(1 - d / 100, 0.07, 1) * 0.55, pan, d, this.world.isInside(a.pos.x, a.pos.z));
+        this.audio.shot(weapon, clamp(1 - d / 100, 0.07, 1) * 0.55, pan, d, this.world.isInside(a.pos.x, a.pos.z), a.suppressed);
         if (close && Math.random() < 0.5) this.audio.whiz(pan);
         break;
       }
@@ -1568,6 +1577,16 @@ export class Game {
     this.loadout = l;
     saveLoadout(l);
     this.store.set({ loadout: { ...l } });
+  }
+
+  setSandboxGuns(on: boolean) {
+    this.sandboxGuns = on;
+    try {
+      localStorage.setItem("lastzone.sandboxGuns.v1", on ? "1" : "0");
+    } catch {
+      /* storage unavailable */
+    }
+    this.store.set({ sandboxGuns: on });
   }
 
   private toggleDoor(i: number, loud = false, ajar = false) {

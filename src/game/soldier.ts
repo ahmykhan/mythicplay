@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { WEAPON_OPTICS, type OpticId, type WeaponId } from "./config";
+import { WEAPON_OPTICS, type MagSlot, type MuzzleSlot, type OpticId, type WeaponId } from "./config";
 import { gunSkinGeometry } from "./cosmetics";
 import { MUZZLE_Z, PALETTES, ball, box, characterMaterial, cyl, gunMaterial, headgear, headgearStyle, merge, type HeadStyle, type Palette, type SoldierKind } from "./models";
 import { clamp, damp, lerp } from "./utils";
@@ -210,6 +210,8 @@ export class Soldier {
   private weapon: WeaponId = "rifle";
   private gunSkinId = "standard";
   private optic: OpticId = "reddot";
+  private muzzleSlot: MuzzleSlot = "standard";
+  private magSlot: MagSlot = "standard";
   private phase = Math.random() * 6;
   private amp = 0;
   private kick = 0;
@@ -272,7 +274,21 @@ export class Soldier {
     this.weapon = id;
     this.optic = WEAPON_OPTICS[id];
     this.refreshGun();
-    this.muzzle.position.set(0, 0.015, MUZZLE_Z[id]);
+    this.placeMuzzle();
+  }
+
+  /** Gunsmith muzzle/mag fittings (visible on the third-person gun). */
+  setAttachments(muzzle: MuzzleSlot, mag: MagSlot) {
+    if (this.muzzleSlot === muzzle && this.magSlot === mag) return;
+    this.muzzleSlot = muzzle;
+    this.magSlot = mag;
+    this.refreshGun();
+    this.placeMuzzle();
+  }
+
+  private placeMuzzle() {
+    const ext = this.muzzleSlot === "suppressor" ? 0.2 : this.muzzleSlot === "compensator" ? 0.05 : 0;
+    this.muzzle.position.set(0, 0.015, MUZZLE_Z[this.weapon] + ext);
   }
 
   /** Fitted optic housing on the third-person gun. */
@@ -282,7 +298,7 @@ export class Soldier {
   }
 
   private refreshGun() {
-    this.gun.geometry = gunSkinGeometry(this.weapon, this.gunSkinId, this.optic);
+    this.gun.geometry = gunSkinGeometry(this.weapon, this.gunSkinId, this.optic, false, false, this.muzzleSlot, this.magSlot);
   }
 
   /** Swap this soldier's outfit (palette, headwear, ghillie shag); cached per outfit, so switching back is free. */

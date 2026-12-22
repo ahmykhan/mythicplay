@@ -201,6 +201,8 @@ export interface HudState {
   selfRevive: number;
   reviving: boolean;
   invOpen: boolean;
+  /** All Guns Sandbox: quick-cycle through all 15 weapons instead of the 2-gun loadout. */
+  sandboxGuns: boolean;
   team: { name: string; hp: number; alive: boolean; kills: number }[];
   zoneLabel: string;
   zoneWarn: boolean;

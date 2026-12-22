@@ -270,6 +270,83 @@ export const WEAPON_ORDER: WeaponId[] = [
  * linear fade to dmgMid at rangeMidM, then a second fade to dmgLong over
  * another rangeMidM metres, holding dmgLong beyond that.
  */
+/* ------------------------------------------------------- gunsmith lite */
+
+export type OpticSlot = "iron" | "reflex" | "optic2x" | "scope4x" | "sniper8x";
+export type MuzzleSlot = "standard" | "suppressor" | "compensator";
+export type MagSlot = "standard" | "extended_mag" | "fast_hands";
+
+export interface WeaponAttachments {
+  optic: OpticSlot;
+  muzzle: MuzzleSlot;
+  mag: MagSlot;
+}
+
+/** Gunsmith optic slot -> existing optic id (mesh/anchor machinery unchanged). */
+export const ATTACHMENT_OPTIC: Record<OpticSlot, OpticId> = {
+  iron: "iron",
+  reflex: "reddot",
+  optic2x: "2x",
+  scope4x: "4x",
+  sniper8x: "8x",
+};
+
+/** Reverse map for the in-game optic cycle (holo/3x have no gunsmith slot). */
+export const OPTIC_ATTACHMENT: Partial<Record<OpticId, OpticSlot>> = {
+  iron: "iron",
+  reddot: "reflex",
+  "2x": "optic2x",
+  "4x": "scope4x",
+  "8x": "sniper8x",
+};
+
+/** Class legality: 8x glass only on snipers; 4x precision glass on AR/DMR/LMG/snipers. */
+export function opticLegal(def: WeaponDef, optic: OpticSlot): boolean {
+  if (optic === "sniper8x") return def.category === "sniper";
+  if (optic === "scope4x") {
+    return def.category === "ar" || def.category === "marksman" || def.category === "lmg" || def.category === "sniper";
+  }
+  return true;
+}
+
+/**
+ * Live stats for a weapon with attachments fitted. Returns a derived copy;
+ * the base WEAPONS table (and bot damage) stays untouched.
+ *  - suppressor: +10% velocity/range, +18 ms ADS, hides minimap blips, quiet audio
+ *  - compensator: -22% recoil
+ *  - extended_mag: +35% capacity, +20 ms ADS, -2% move speed
+ *  - fast_hands: -22% reloads, -18 ms ADS, -18% sprint-to-fire
+ *  - optics: iron -20 ms, 2x +15 ms, 4x +40 ms, 8x +25 ms ADS
+ */
+export function effectiveDef(def: WeaponDef, att: WeaponAttachments): WeaponDef {
+  const d: WeaponDef = { ...def };
+  let adsDelta = att.optic === "iron" ? -20 : att.optic === "optic2x" ? 15 : att.optic === "scope4x" ? 40 : att.optic === "sniper8x" ? 25 : 0;
+  if (att.muzzle === "suppressor") {
+    adsDelta += 18;
+    d.bulletVelocity = Math.round(d.bulletVelocity * 1.1);
+    d.range = Math.round(d.range * 1.1);
+    d.rangeMidM = Math.round(d.rangeMidM * 1.1);
+  }
+  if (att.muzzle === "compensator") d.recoil *= 0.78;
+  if (att.mag === "extended_mag") {
+    d.mag = Math.floor(d.mag * 1.35);
+    d.magSize = d.mag;
+    adsDelta += 20;
+    d.moveSpeedMult *= 0.98;
+  }
+  if (att.mag === "fast_hands") {
+    d.reloadSec *= 0.78;
+    d.tacticalReloadSec *= 0.78;
+    d.reload = d.tacticalReloadSec;
+    adsDelta -= 18;
+    d.sprintToFireMs = Math.round(d.sprintToFireMs * 0.82);
+    d.sprintOut = d.sprintToFireMs / 1000;
+  }
+  d.adsMs = Math.max(60, d.adsMs + adsDelta);
+  d.adsTime = d.adsMs / 1000;
+  return d;
+}
+
 export function damageAt(def: WeaponDef, dist: number): number {
   const d = Math.max(0, dist);
   if (d <= def.rangeCloseM) return def.dmgClose;
@@ -339,7 +416,7 @@ export const WEAPON_OPTICS: Record<WeaponId, OpticId> = {
 export const MAX_ARMOR = 150;
 export const PLATE_ARMOR = 50;
 
-/** Warzone-style movement tuning. Speeds are m/s; times are seconds. */
+/** Battle-royale-style movement tuning. Speeds are m/s; times are seconds. */
 export const MOVE = {
   walk: 5.3,
   sprint: 8.0,
@@ -367,7 +444,7 @@ export const MOVE = {
   slideEndSpeed: 4.3,
   /** exponential friction decay rate for the slide */
   slideFriction: 1.35,
-  /** Warzone-style ground velocity model: linear accel/decel (m/s²) */
+  /** Battle-royale-style ground velocity model: linear accel/decel (m/s²) */
   groundAccel: 58,
   groundDecel: 42,
   /** gentler velocity blend while airborne (momentum mostly preserved) */

@@ -2,13 +2,13 @@ import * as THREE from "three";
 import { Actor, CHUTE, FALL, GROUND, PLANE, bodyHeight, descend, eyeHeight } from "./actor";
 import { WarzonePlateAnimation } from "./plateAnim";
 import type { AudioEngine } from "./audio";
-import { MAX_ARMOR, MOVE, OPTIC_ORDER, OPTICS, PLATE_ARMOR, WEAPONS, damageAt, WEAPON_OPTICS, WEAPON_ORDER, type BuyItemId, type LevelConfig, type OpticId, type WeaponId } from "./config";
+import { MAX_ARMOR, MOVE, OPTICS, PLATE_ARMOR, WEAPONS, ATTACHMENT_OPTIC, OPTIC_ATTACHMENT, damageAt, effectiveDef, opticLegal, WEAPON_ORDER, type BuyItemId, type LevelConfig, type OpticId, type OpticSlot, type WeaponId } from "./config";
 import type { Effects } from "./effects";
 import { gunSkinGeometry, type OutfitDef } from "./cosmetics";
 import { box, buildOptic, createStimViewmodel, gunParts, merge, MUZZLE_Z, type GunPart } from "./models";
 import type { Action, Input } from "./input";
 import type { LootType } from "./models";
-import { slotOrder, type Loadout } from "./loadout";
+import { loadoutSlots, type Loadout } from "./loadout";
 import { raycastVehicles, seatOccupant, type Vehicle } from "./vehicles";
 import type { Pickups } from "./pickups";
 import type { Nade, Perk, Req } from "./types";
@@ -97,6 +97,8 @@ export class LocalPlayer {
   readonly perk: Perk;
   readonly slots: WeaponId[];
   private optics: Record<WeaponId, OpticId>;
+  private attachments: Record<WeaponId, { optic: OpticSlot; muzzle: "standard" | "suppressor" | "compensator"; mag: "standard" | "extended_mag" | "fast_hands" }>;
+  private sandboxGuns: boolean;
   state: PState = "idle";
   yaw = 0;
   pitch = -0.6;
@@ -265,22 +267,31 @@ export class LocalPlayer {
     yaw: number,
     loadout: Loadout,
     cosmetics?: { outfit: OutfitDef; gunSkinId: string },
+    sandboxGuns = false,
   ) {
     this.gunSkinId = cosmetics?.gunSkinId ?? "standard";
     this.me = me;
     this.d = deps;
     this.loadout = loadout;
     this.perk = loadout.perk;
-    this.slots = slotOrder(loadout);
+    this.slots = loadoutSlots(loadout, sandboxGuns);
+    this.attachments = {} as Record<WeaponId, { optic: OpticSlot; muzzle: "standard" | "suppressor" | "compensator"; mag: "standard" | "extended_mag" | "fast_hands" }>;
+    for (const id of WEAPON_ORDER) {
+      const att = { ...loadout.attachments[id] };
+      if (!opticLegal(WEAPONS[id], att.optic)) att.optic = "reflex";
+      this.attachments[id] = att;
+    }
     this.optics = {} as Record<WeaponId, OpticId>;
-    for (const id of WEAPON_ORDER) this.optics[id] = WEAPON_OPTICS[id];
-    this.optics[loadout.primary] = loadout.primaryOptic;
-    this.optics[loadout.secondary] = loadout.secondaryOptic;
+    for (const id of WEAPON_ORDER) this.optics[id] = ATTACHMENT_OPTIC[this.attachments[id].optic];
     this.yaw = yaw;
     this.lastYaw = yaw;
     me.weapon = loadout.primary;
     const bonus = campaign ? cfg.bonus.reserve : 30;
     this.reserve = perWeapon((id) => Math.min(WEAPONS[id].maxReserve, WEAPONS[id].reserve + bonus));
+    for (const id of WEAPON_ORDER) {
+      const cap = this.effDef(id).mag;
+      this.mag[id] = Math.min(cap, Math.max(this.mag[id], WEAPONS[id].mag));
+    }
     this.medkits = campaign ? cfg.bonus.medkits : 2;
     if (loadout.lethal === "frag") this.frags = 2;
     else this.smokes = 2;
@@ -298,25 +309,41 @@ export class LocalPlayer {
     this.gloveColor = cosmetics?.outfit.palette.glove ?? 0x232323;
     this.view.add(this.viewGun, this.viewMuzzle);
     this.buildArms();
+    this.sandboxGuns = sandboxGuns;
     this.applyViewWeapon(me.weapon);
+    this.syncAttachmentState(me.weapon);
     this.view.visible = false;
     deps.camera.add(this.view, this.armR, this.armL);
     deps.camera.add(this.plateAnim.group);
     deps.camera.add(this.stimVm);
   }
 
+  /** Live stats for a weapon with its Gunsmith attachments fitted. */
+  private effDef(id: WeaponId) {
+    return effectiveDef(WEAPONS[id], this.attachments[id]);
+  }
+
+  /** Sync actor suppressed flag + third-person fittings from the fitted attachments. */
+  private syncAttachmentState(id: WeaponId) {
+    const att = this.attachments[id];
+    this.me.suppressed = att.muzzle === "suppressor";
+    this.me.soldier.setOptic(this.optics[id]);
+    this.me.soldier.setAttachments(att.muzzle, att.mag);
+  }
+
   /** Point the view-model at a weapon: gun geometry, muzzle anchor and gripping hands. */
   private applyViewWeapon(id: WeaponId) {
     const optic = this.optics[id];
     // painted body (cached; bare = no housing when the hollow FP optic rides on top)
+    const att = this.attachments[id];
     if (!this.viewBody) {
       this.viewBody = new THREE.Mesh(
-        gunSkinGeometry(id, this.gunSkinId, optic, optic !== "iron", true),
+        gunSkinGeometry(id, this.gunSkinId, optic, optic !== "iron", true, att.muzzle, att.mag),
         new THREE.MeshLambertMaterial({ vertexColors: true }),
       );
       this.viewGun.add(this.viewBody);
     } else {
-      this.viewBody.geometry = gunSkinGeometry(id, this.gunSkinId, optic, optic !== "iron", true);
+      this.viewBody.geometry = gunSkinGeometry(id, this.gunSkinId, optic, optic !== "iron", true, att.muzzle, att.mag);
     }
     // hollow first-person optic (per-build meshes; disposed on swap)
     if (this.opticGroup) {
@@ -338,7 +365,7 @@ export class LocalPlayer {
     }
     this.magMesh = this.boltMesh = this.pumpMesh = this.slideMesh = null;
     if (!this.partMat) this.partMat = new THREE.MeshLambertMaterial({ vertexColors: true });
-    const parts = gunParts(id, optic);
+    const parts = att.mag === "extended_mag" ? {} : gunParts(id, optic);
     const mountPart = (part: GunPart | undefined, name: string) => {
       if (!part) return null;
       const mesh = new THREE.Mesh(part.geo, this.partMat!);
@@ -355,7 +382,8 @@ export class LocalPlayer {
     this.slideMesh = mountPart(parts.slide, "slideMesh");
     // sight anchor in gun space (optic-group offset + anchor offset; nothing rotates between)
     this.adsAnchor.copy(built.group.position).add(built.sightAnchor.position);
-    this.viewMuzzle.position.set(0, 0.01, -MUZZLE_Z[id] * 0.68);
+    const muzzleExt = att.muzzle === "suppressor" ? 0.2 : att.muzzle === "compensator" ? 0.05 : 0;
+    this.viewMuzzle.position.set(0, 0.01, -(MUZZLE_Z[id] + muzzleExt) * 0.68);
     // grip anchors in view space (gun turned PI about Y and scaled by 0.68)
     const rig = HAND_RIG[id];
     this.gripR.set(-rig.right[0] * 0.68 + 0.03, rig.right[1] * 0.68 - 0.022, -rig.right[2] * 0.68 + 0.014);
@@ -1382,8 +1410,8 @@ export class LocalPlayer {
 
   private startReload() {
     const id = this.me.weapon;
-    if (this.reloadT > 0 || this.mag[id] >= WEAPONS[id].mag || this.reserve[id] <= 0) return;
-    const rdef = WEAPONS[id];
+    const rdef = this.effDef(id);
+    if (this.reloadT > 0 || this.mag[id] >= rdef.mag || this.reserve[id] <= 0) return;
     this.reloadDur = (this.mag[id] <= 0 ? rdef.reloadSec : rdef.tacticalReloadSec) * (this.perk === "fastHands" ? 0.75 : 1);
     this.reloadT = this.reloadDur;
     // Reloading breaks sprint: drop straight to a normal walk until the reload
@@ -1422,8 +1450,12 @@ export class LocalPlayer {
     if (input.consume("prev")) next = this.slots[(index + this.slots.length - 1) % this.slots.length];
     const chosen = next as WeaponId | null;
     if (chosen && chosen !== me.weapon) {
+      const def = WEAPONS[chosen];
       me.weapon = chosen;
-      this.switchT = WEAPONS[chosen].swapSec;
+      // Overkill quick-swap between the two equipped slots; sandbox cycling stays class-speed.
+      const quick = !this.sandboxGuns && this.slots.includes(chosen);
+      this.switchT = quick ? 0.24 : def.swapSec;
+      if (chosen === "p9x") this.switchT = 0.14;
       this.switchDur = this.switchT;
       this.reloadT = 0;
       this.heal = -1;
@@ -1432,6 +1464,7 @@ export class LocalPlayer {
       this.aimT = 0;
       input.aimToggle = false;
       this.applyViewWeapon(chosen);
+      this.syncAttachmentState(chosen);
       audio.swap();
     }
 
@@ -1449,11 +1482,11 @@ export class LocalPlayer {
     this.pitch -= settle * 0.6;
 
     const id = me.weapon;
-    const def = WEAPONS[id];
+    const def = this.effDef(id);
     if (this.reloadT > 0) {
       this.reloadT -= dt;
       if (this.reloadT <= 0) {
-        const take = Math.min(def.mag - this.mag[id], this.reserve[id]);
+        const take = Math.min(this.effDef(id).mag - this.mag[id], this.reserve[id]);
         this.mag[id] += take;
         this.reserve[id] -= take;
         this.reloadT = 0;
@@ -1464,13 +1497,16 @@ export class LocalPlayer {
     if (input.consume("inspect") && !f.blocked) this.startInspect();
     if (input.consume("ping") && !f.blocked) this.placePing();
     if (input.consume("optic") && !f.blocked) {
-      // cycle this weapon's optic: iron -> red dot -> holo -> 2x -> 3x -> 4x -> 8x
-      const next = OPTIC_ORDER[(OPTIC_ORDER.indexOf(this.opticId) + 1) % OPTIC_ORDER.length];
-      this.optics[me.weapon] = next;
+      // cycle this weapon's fitting through the Gunsmith optics legal for its class
+      const legal: OpticSlot[] = (["iron", "reflex", "optic2x", "scope4x", "sniper8x"] as OpticSlot[]).filter((o) => opticLegal(WEAPONS[me.weapon], o));
+      const cur = this.attachments[me.weapon].optic;
+      const nextSlot = legal[(legal.indexOf(cur) + 1) % legal.length];
+      this.attachments[me.weapon] = { ...this.attachments[me.weapon], optic: nextSlot };
+      this.optics[me.weapon] = ATTACHMENT_OPTIC[nextSlot];
       this.applyViewWeapon(me.weapon);
-      me.soldier.setOptic(next);
+      this.syncAttachmentState(me.weapon);
       audio.swap();
-      this.d.say(OPTICS[next].name, "optic fitted", "info");
+      this.d.say(OPTICS[ATTACHMENT_OPTIC[nextSlot]].name, "optic fitted", "info");
     }
     if (input.consume("lethal") && !f.blocked) this.throwGrenade(this.loadout.lethal);
     if (input.consume("tactical") && !f.blocked) this.throwGrenade(this.loadout.tactical);
@@ -1640,7 +1676,7 @@ export class LocalPlayer {
 
   spread() {
     const me = this.me;
-    const def = WEAPONS[me.weapon];
+    const def = this.effDef(me.weapon);
     let s = lerp(def.hipSpread, def.adsSpread, this.aimT);
     const stance = me.stance === 2 ? 0.45 : me.stance === 1 ? 0.72 : 1;
     // scoped bolt-action on the ground: exactly on the red dot/centre —
@@ -1696,7 +1732,7 @@ export class LocalPlayer {
   private fire() {
     const me = this.me;
     const { world, effects, audio, camera } = this.d;
-    const def = WEAPONS[me.weapon];
+    const def = this.effDef(me.weapon);
     if (me.veh >= 0) {
       // the driver keeps both hands on the wheel; cabin passengers fire only
       // leaned out of their door (exterior muzzle), rack gunners anytime
@@ -1913,7 +1949,7 @@ export class LocalPlayer {
     effects.eject(port, this.right, this.forward);
     effects.muzzle(muzzle, heavy ? 0.85 : 0.55, true);
     me.soldier.recoil();
-    audio.shot(me.weapon, 1, 0, 0, world.isInside(me.pos.x, me.pos.z));
+    audio.shot(me.weapon, 1, 0, 0, world.isInside(me.pos.x, me.pos.z), me.suppressed);
     this.leftGripT = 0.22;
   }
 
@@ -2106,6 +2142,15 @@ export class LocalPlayer {
   get opticId(): OpticId {
     return this.optics[this.me.weapon];
   }
+  set opticId(o: OpticId) {
+    this.optics[this.me.weapon] = o;
+    const slot = OPTIC_ATTACHMENT[o];
+    if (slot && opticLegal(WEAPONS[this.me.weapon], slot)) {
+      this.attachments[this.me.weapon] = { ...this.attachments[this.me.weapon], optic: slot };
+    }
+    this.applyViewWeapon(this.me.weapon);
+    this.syncAttachmentState(this.me.weapon);
+  }
 
   get optic() {
     return OPTICS[this.opticId];
@@ -2144,7 +2189,7 @@ export class LocalPlayer {
   updateCamera(dt: number, f: LocalFrame) {
     const me = this.me;
     const { camera, world, input } = this.d;
-    const def = WEAPONS[me.weapon];
+    const def = this.effDef(me.weapon);
     const onFoot = me.alive && me.air === GROUND && me.veh < 0 && !me.downed;
     const passenger = me.veh >= 0 && me.seat > 0;
     const atvRear = passenger && this.d.vehicles[me.veh]?.kind === "atv"; // exposed rack gunner may ADS

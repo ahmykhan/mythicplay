@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
-import type { EnemyKind, OpticId, WeaponId } from "./config";
+import type { EnemyKind, MagSlot, MuzzleSlot, OpticId, WeaponId } from "./config";
 import * as Tex from "./textures";
 
 export type V3 = [number, number, number];
@@ -281,8 +281,8 @@ const gunCache = new Map<string, Geo>();
  * lie flat so nothing pokes into the lens); bare=true omits the optic
  * housing because the first-person hollow optic group replaces it.
  */
-export function gunGeometry(id: WeaponId, optic: OpticId = "iron", bare = false, noParts = false): Geo {
-  const key = `${id}|${optic}|${bare ? 1 : 0}|${noParts ? 1 : 0}`;
+export function gunGeometry(id: WeaponId, optic: OpticId = "iron", bare = false, noParts = false, muzzleSlot: MuzzleSlot = "standard", magSlot: MagSlot = "standard"): Geo {
+  const key = `${id}|${optic}|${bare ? 1 : 0}|${noParts ? 1 : 0}|${muzzleSlot}|${magSlot}`;
   let g = gunCache.get(key);
   if (g) return g;
   const x90: V3 = [Math.PI / 2, 0, 0];
@@ -308,7 +308,7 @@ export function gunGeometry(id: WeaponId, optic: OpticId = "iron", bare = false,
       box(0.085, 0.085, 0.25, 0x6e6248, [0, 0.005, 0.32]),
       cyl(0.019, 0.019, 0.2, GUN_METAL, [0, 0.015, 0.52], x90),
       cyl(0.03, 0.03, 0.07, GUN_DARK, [0, 0.015, 0.635], x90),
-      box(0.055, 0.2, 0.09, GUN_METAL, [0, -0.135, 0.085], [-0.28, 0, 0]),
+      ...(noParts ? [] : [box(0.055, 0.2, 0.09, GUN_METAL, [0, -0.135, 0.085], [-0.28, 0, 0])]),
       box(0.05, 0.13, 0.06, GUN_DARK, [0, -0.105, -0.11], [0.3, 0, 0]),
       box(0.06, 0.085, 0.2, 0x6e6248, [0, -0.01, -0.3]),
       box(0.066, 0.15, 0.045, GUN_DARK, [0, -0.035, -0.41]),
@@ -327,7 +327,7 @@ export function gunGeometry(id: WeaponId, optic: OpticId = "iron", bare = false,
       box(0.08, 0.13, 0.34, GUN_DARK, [0, 0, 0]),
       box(0.07, 0.08, 0.14, 0x4a5058, [0, 0.005, 0.24]),
       cyl(0.022, 0.022, 0.14, GUN_METAL, [0, 0.015, 0.39], x90),
-      box(0.055, 0.22, 0.07, GUN_METAL, [0, -0.15, 0.08]),
+      ...(noParts ? [] : [box(0.055, 0.22, 0.07, GUN_METAL, [0, -0.15, 0.08])]),
       box(0.05, 0.13, 0.06, GUN_DARK, [0, -0.11, -0.1], [0.3, 0, 0]),
       box(0.045, 0.05, 0.2, GUN_METAL, [0, 0.01, -0.26]),
       box(0.05, 0.13, 0.04, GUN_DARK, [0, -0.02, -0.37]),
@@ -346,7 +346,7 @@ export function gunGeometry(id: WeaponId, optic: OpticId = "iron", bare = false,
       box(0.09, 0.12, 0.36, GUN_DARK, [0, 0, 0]),
       cyl(0.034, 0.034, 0.4, GUN_METAL, [0, 0.025, 0.38], x90),
       box(0.08, 0.07, 0.22, GUN_DARK, [0, -0.03, 0.29]),
-      cyl(0.11, 0.11, 0.09, GUN_METAL, [0, -0.14, 0.07], [0, 0, Math.PI / 2], 12),
+      ...(noParts ? [] : [cyl(0.11, 0.11, 0.09, GUN_METAL, [0, -0.14, 0.07], [0, 0, Math.PI / 2], 12)]),
       box(0.05, 0.13, 0.065, GUN_DARK, [0, -0.11, -0.12], [0.3, 0, 0]),
       box(0.065, 0.11, 0.24, GUN_DARK, [0, -0.02, -0.3]),
       box(0.045, 0.025, 0.07, GUN_METAL, [0, 0.067, 0.02]),
@@ -586,9 +586,83 @@ export function gunGeometry(id: WeaponId, optic: OpticId = "iron", bare = false,
         : []),
     ]);
   }
+  const extras: Geo[] = [];
+  if (muzzleSlot !== "standard") extras.push(...muzzleDevice(id, muzzleSlot));
+  if (magSlot === "extended_mag") {
+    const ext = MAG_EXT[id];
+    if (ext) extras.push(box(ext.size[0], ext.size[1], ext.size[2], GUN_METAL, ext.pos, ext.rot));
+    if (noParts) {
+      // the first-person body omits the magazine (an animated part normally supplies
+      // it); bake the base mag in so the extended magazine is complete on screen
+      const part = gunParts(id, optic).mag;
+      if (part) {
+        const g = part.geo.clone();
+        const m = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(part.rot?.[0] ?? 0, part.rot?.[1] ?? 0, part.rot?.[2] ?? 0));
+        m.setPosition(part.pos[0], part.pos[1], part.pos[2]);
+        g.applyMatrix4(m);
+        extras.push(g);
+      }
+    }
+  }
+  if (magSlot === "fast_hands") {
+    const gp = GRIP_SLEEVE[id];
+    if (gp) extras.push(box(0.056, 0.1, 0.072, 0x8a7a5c, gp, [0.3, 0, 0]));
+  }
+  if (extras.length) g = merge([g, ...extras]);
   gunCache.set(key, g);
   return g;
 }
+
+/** Barrel-axis height per weapon (for muzzle-device placement). */
+const MUZZLE_Y: Partial<Record<WeaponId, number>> = {
+  rifle: 0.015, smg: 0.015, shotgun: 0.03, sniper: 0.03,
+  ak762: 0.015, st77: 0.02, mcx13: 0.015, vx45: 0.015, pp41: 0.015, mp46: 0.012,
+  mk14: 0.025, hdr50: 0.03, m870: 0.03, pk249: 0.02, p9x: 0.018,
+};
+
+/** Suppressor tube / ported compensator fitted at the muzzle tip. */
+function muzzleDevice(id: WeaponId, slot: MuzzleSlot): Geo[] {
+  const y = MUZZLE_Y[id] ?? 0.02;
+  const z = MUZZLE_Z[id];
+  const x90: V3 = [Math.PI / 2, 0, 0];
+  if (slot === "suppressor") {
+    return [
+      cyl(0.033, 0.03, 0.24, GUN_DARK, [0, y, z + 0.08], x90, 12),
+      cyl(0.037, 0.037, 0.03, GUN_METAL, [0, y, z + 0.185], x90, 12),
+    ];
+  }
+  return [
+    cyl(0.03, 0.03, 0.1, GUN_DARK, [0, y, z + 0.03], x90, 10),
+    box(0.05, 0.014, 0.024, GUN_METAL, [0.032, y, z + 0.055]),
+    box(0.05, 0.014, 0.024, GUN_METAL, [-0.032, y, z + 0.055]),
+    box(0.014, 0.05, 0.024, GUN_METAL, [0, y + 0.032, z + 0.055]),
+  ];
+}
+
+/** Static extended-magazine extension blocks (third-person / baked bodies). */
+const MAG_EXT: Partial<Record<WeaponId, { pos: V3; size: [number, number, number]; rot?: V3 }>> = {
+  rifle: { pos: [0, -0.245, 0.098], size: [0.057, 0.075, 0.092], rot: [-0.28, 0, 0] },
+  smg: { pos: [0, -0.275, 0.08], size: [0.057, 0.075, 0.072] },
+  shotgun: { pos: [0, -0.265, 0.07], size: [0.17, 0.07, 0.18] },
+  ak762: { pos: [0, -0.265, 0.145], size: [0.054, 0.08, 0.078], rot: [-0.45, 0, 0] },
+  st77: { pos: [0, -0.27, -0.21], size: [0.057, 0.07, 0.082], rot: [0.12, 0, 0] },
+  mcx13: { pos: [0, -0.225, 0.102], size: [0.052, 0.07, 0.072], rot: [-0.18, 0, 0] },
+  vx45: { pos: [0, -0.305, 0.205], size: [0.048, 0.08, 0.064], rot: [-0.28, 0, 0] },
+  pp41: { pos: [0, -0.305, 0.05], size: [0.18, 0.07, 0.19] },
+  mp46: { pos: [0, -0.29, -0.058], size: [0.056, 0.07, 0.08], rot: [0.25, 0, 0] },
+  mk14: { pos: [0, -0.245, 0.1], size: [0.054, 0.07, 0.077] },
+  hdr50: { pos: [0, -0.27, 0.12], size: [0.064, 0.07, 0.112] },
+  pk249: { pos: [0, -0.295, 0.12], size: [0.145, 0.07, 0.245] },
+  p9x: { pos: [0, -0.2, -0.038], size: [0.05, 0.065, 0.07], rot: [0.25, 0, 0] },
+};
+
+/** Fast-hands tape/ergo grip sleeves (skipped where the grip itself is the mag). */
+const GRIP_SLEEVE: Partial<Record<WeaponId, V3>> = {
+  rifle: [0, -0.105, -0.11], smg: [0, -0.11, -0.1], shotgun: [0, -0.11, -0.12],
+  ak762: [0, -0.105, -0.12], st77: [0, -0.11, -0.07], mcx13: [0, -0.105, -0.11],
+  vx45: [0, -0.11, -0.12], pp41: [0, -0.105, -0.12], mk14: [0, -0.105, -0.13],
+  m870: [0, -0.105, -0.15], pk249: [0, -0.12, -0.08],
+};
 
 /* ------------------------------------------------------- animated parts */
 
@@ -782,6 +856,15 @@ export function gunParts(id: WeaponId, optic: OpticId): WeaponParts {
       };
       break;
     }
+    case "rifle":
+      parts = { mag: { geo: merge([box(0.055, 0.2, 0.09, GUN_METAL, [0, 0, 0], [-0.28, 0, 0])]), pos: [0, -0.135, 0.085] } };
+      break;
+    case "smg":
+      parts = { mag: { geo: merge([box(0.055, 0.22, 0.07, GUN_METAL, [0, 0, 0])]), pos: [0, -0.15, 0.08] } };
+      break;
+    case "shotgun":
+      parts = { mag: { geo: merge([cyl(0.11, 0.11, 0.09, GUN_METAL, [0, 0, 0], [0, 0, Math.PI / 2], 12)]), pos: [0, -0.14, 0.07] } };
+      break;
     default:
       parts = {};
   }

@@ -66,6 +66,7 @@ export class Actor {
   mz = 1;
   weapon: WeaponId;
   aiming = false;
+  suppressed = false;
   /** animation-only state flags written by the owning brain (bot/local) each frame */
   poseSlide = false;
   poseTac = false;
@@ -213,7 +214,7 @@ export class Actor {
       Math.ceil(this.hp), Math.ceil(this.armor), this.helmet ? 1 : 0, this.alive ? 1 : 0, this.kills, r(Math.min(9, time - this.lastShot)),
       this.downed ? 1 : 0, Math.round(this.gasMask * 10) / 10,
       this.veh >= 0 ? this.seat : -1,
-      Math.round(this.cash), Math.round(this.counterT),
+      Math.round(this.cash), Math.round(this.counterT), this.suppressed ? 1 : 0,
     ];
   }
 
@@ -230,6 +231,7 @@ export class Actor {
     this.mz = d[10];
     this.weapon = WEAPON_ORDER[d[11]] ?? "rifle";
     this.aiming = d[12] === 1;
+    this.suppressed = d[26] === 1;
     this.reload = d[13];
     this.veh = d[14];
     this.seat = d[23] ?? -1;
