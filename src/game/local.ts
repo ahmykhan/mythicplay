@@ -1026,6 +1026,7 @@ export class LocalPlayer {
       if (stage !== "broken") continue;
       const pane = this.d.world.glass[hit.i];
       this.d.effects.shardBurst(hit.point, dir);
+      this.d.effects.splinters(hit.point, dir, false); // mullion cross shatters too
       this.d.effects.dropGlitter(hit.point, pane.y - pane.h / 2);
       this.d.effects.puff(hit.point, 0xe8f4ff, 0.8, 0.45, 0.2, 0.55, 1.5);
       this.velX *= 0.88;
@@ -1697,6 +1698,7 @@ export class LocalPlayer {
               audio.glassCrack(clamp(1 - gd / 70, 0.12, 1), gpan);
             } else if (stage === "broken") {
               effects.shardBurst(gp, dir);
+              effects.splinters(gp, dir, false); // mullion cross shatters too
               effects.dropGlitter(gp, glassHit.pane.y - glassHit.pane.h / 2);
               audio.glass(clamp(1 - gd / 70, 0.12, 1), gpan);
             }

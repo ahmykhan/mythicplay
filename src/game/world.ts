@@ -100,6 +100,7 @@ const DOOR_OPEN_ANG = 1.85;
 const DOOR_WOOD_HP = 110;
 const DOOR_STEEL_HP = 240;
 const doorMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+const mullionMat = new THREE.MeshStandardMaterial({ color: 0x2c2c30, roughness: 0.55, metalness: 0.35 });
 const scorchGeo = new THREE.PlaneGeometry(0.14, 0.14);
 const scorchMat = new THREE.MeshBasicMaterial({
   map: undefined, color: 0x100c08, transparent: true, opacity: 0.85, depthWrite: false,
@@ -180,6 +181,8 @@ export interface GlassPane {
   stage: GlassStage;
   mat: THREE.MeshBasicMaterial;
   mesh: THREE.Mesh;
+  /** mullion cross welded to the pane; shatters away with the glass */
+  cross: THREE.Mesh;
 }
 
 /** tinted fog colour deep inside the gas (kept readable to ~15m by the near/far squeeze) */
@@ -604,7 +607,15 @@ export class World {
     if (along === "z") mesh.rotation.y = Math.PI / 2;
     mesh.renderOrder = 3;
     this.group.add(mesh);
-    this.glass.push({ x: cx, y: cy, z: cz, w, h, axis: along, stage: "intact", mat, mesh });
+    // mullion cross welded to the pane so it breaks with the glass instead of
+    // floating in the opening (geometry in unit-plane space; the pane's
+    // scale stretches it to the real opening size)
+    const cross = new THREE.Mesh(
+      merge([box(0.07 / w, 1, 0.06, 0x2c2c30, [0, 0, 0]), box(1, 0.06 / h, 0.06, 0x2c2c30, [0, 0, 0])]),
+      mullionMat,
+    );
+    mesh.add(cross);
+    this.glass.push({ x: cx, y: cy, z: cz, w, h, axis: along, stage: "intact", mat, mesh, cross });
   }
 
   /**
@@ -634,17 +645,13 @@ export class World {
         const midY = (o.y0 + o.y1) / 2;
         if (along === "x") this.addGlass(cx + o.at, midY, cz, o.w, o.y1 - o.y0, "x");
         else this.addGlass(cx, midY, cz + o.at, o.w, o.y1 - o.y0, "z");
-        // dressed opening: protruding sill ledge, header lintel, dark steel mullions
+        // dressed opening: protruding sill ledge + header lintel (mullion cross rides on the pane)
         if (along === "x") {
           this.block("concrete", cx + o.at, o.y0 - 0.04, cz, o.w + 0.2, 0.08, thick + 0.18, 0x9a958a, false);
           this.block("concrete", cx + o.at, o.y1 + 0.05, cz, o.w + 0.2, 0.14, thick + 0.1, 0x77694f, false);
-          this.block("metal", cx + o.at, midY, cz, 0.07, o.y1 - o.y0, 0.06, 0x2c2c30, false);
-          this.block("metal", cx + o.at, midY, cz, o.w, 0.06, 0.06, 0x2c2c30, false);
         } else {
           this.block("concrete", cx, o.y0 - 0.04, cz + o.at, thick + 0.18, 0.08, o.w + 0.2, 0x9a958a, false);
           this.block("concrete", cx, o.y1 + 0.05, cz + o.at, thick + 0.1, 0.14, o.w + 0.2, 0x77694f, false);
-          this.block("metal", cx, midY, cz + o.at, 0.06, o.y1 - o.y0, 0.07, 0x2c2c30, false);
-          this.block("metal", cx, midY, cz + o.at, 0.06, 0.06, o.w, 0x2c2c30, false);
         }
       } else if (o.y0 <= yB + 0.5 && o.y1 - o.y0 > 1.2 && !o.noDoor && (o.double || o.w <= 2.3)) {
         // real doorway: framed jamb + hinged slab (wide garage bays stay open)
@@ -1004,9 +1011,6 @@ export class World {
         piece(s, -0.95, 0.95, 2.18, 2.27, "wood", trim, T + 0.08, false);
         piece(s, -0.9, -0.82, 1.0, 2.2, "wood", trim, T + 0.06, false);
         piece(s, 0.82, 0.9, 1.0, 2.2, "wood", trim, T + 0.06, false);
-        // dark steel mullions over the pane: centre post + transom rail
-        piece(s, -0.045, 0.045, 1.0, 2.2, "metal", 0x2c2c30, T + 0.06, false);
-        piece(s, -0.85, 0.85, 1.57, 1.65, "metal", 0x2c2c30, T + 0.06, false);
         // breakable pane filling the window (sill 1.0 -> head 2.2, base-relative)
         if (s === "S") this.addGlass(cx, base + 1.6, cz - d / 2, 1.7, 1.2, "x");
         else if (s === "N") this.addGlass(cx, base + 1.6, cz + d / 2, 1.7, 1.2, "x");
@@ -2873,7 +2877,8 @@ export class World {
   private readonly scorchTmp = new THREE.Vector3();
 
   /**
-   * Nearest shut/ajar leaf crossed by a ray (bullet door hits). The returned
+   * Nearest unbroken leaf crossed by a ray (bullet door hits), tested against
+   * the slab in its current pose — shut, ajar or swung open. The returned
    * object is scratch reused across calls — copy values immediately.
    * `lock` flags a hit near the latch edge (within 0.42m of the free edge).
    */
@@ -2884,17 +2889,29 @@ export class World {
     hit.lock = false;
     for (let i = 0; i < this.doors.length; i++) {
       const d = this.doors[i];
-      if (d.state !== "closed" && d.state !== "ajar") continue;
+      if (d.state === "broken") continue;
       const dx = d.x - origin.x;
       const dz = d.z - origin.z;
-      const rr = maxDist + 2.5;
+      const rr = maxDist + 3.5;
       if (dx * dx + dz * dz > rr * rr) continue;
-      const c = d.collider;
+      // slab-local frame: hinge at the group origin, +X toward the free edge,
+      // +Z the face normal — so a swung-open leaf is still a hittable slab
+      // (it just stops blocking the doorway, via its crushed collider)
+      const th = d.baseYaw + d.ang;
+      const cx = Math.cos(th);
+      const sz = Math.sin(th);
+      const ox = origin.x - d.group.position.x;
+      const oy = origin.y - d.baseY;
+      const oz = origin.z - d.group.position.z;
+      const lox = ox * cx - oz * sz;
+      const loz = ox * sz + oz * cx;
+      const ldx = dir.x * cx - dir.z * sz;
+      const ldz = dir.x * sz + dir.z * cx;
       let tn = 0, tf = maxDist, ok = true;
       const slabs: [number, number, number, number][] = [
-        [origin.x, dir.x, c.minX - 0.02, c.maxX + 0.02],
-        [origin.y, dir.y, d.baseY - 0.05, d.baseY + d.leafH + 0.05],
-        [origin.z, dir.z, c.minZ - 0.02, c.maxZ + 0.02],
+        [lox, ldx, -0.03, d.leafW + 0.03],
+        [oy, dir.y, -0.05, d.leafH + 0.05],
+        [loz, ldz, -0.075, 0.075],
       ];
       for (const [o, dd, lo, hi] of slabs) {
         if (Math.abs(dd) < 1e-9) { if (o < lo || o > hi) { ok = false; break; } continue; }
@@ -2911,10 +2928,7 @@ export class World {
       hit.x = origin.x + dir.x * tn;
       hit.y = origin.y + dir.y * tn;
       hit.z = origin.z + dir.z * tn;
-      const pdx = Math.cos(d.baseYaw);
-      const pdz = -Math.sin(d.baseYaw);
-      const alongDist = (hit.x - d.group.position.x) * pdx + (hit.z - d.group.position.z) * pdz;
-      hit.lock = alongDist > d.leafW - 0.42;
+      hit.lock = lox + ldx * tn > d.leafW - 0.42;
     }
     return hit;
   }
@@ -3042,6 +3056,7 @@ export class World {
       m.opacity = 0.95;
     }
     pane.mesh.visible = true; // the broken stage keeps its jagged teeth rim in the frame
+    pane.cross.visible = stage !== "broken"; // the mullion cross shatters away with the glass
   }
 
   /**

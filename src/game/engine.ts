@@ -1182,6 +1182,7 @@ export class Game {
               if (this.camera.position.clone().sub(p).dot(dir) < 0) dir.negate();
             }
             this.effects.shardBurst(p, dir);
+            this.effects.splinters(p, dir, false); // the mullion cross goes with the pane
             this.effects.dropGlitter(p, pane.y - pane.h / 2);
             this.audio.glass(vol, pan);
           }
