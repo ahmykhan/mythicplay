@@ -11,7 +11,7 @@ export const MAX_PLAYERS = 8;
 
 const makeCode = () => Array.from({ length: 4 }, () => CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)]).join("");
 
-function openPeer(id?: string): Promise<Peer> {
+export function openPeer(id?: string): Promise<Peer> {
   return new Promise((resolve, reject) => {
     const peer = id ? new Peer(id) : new Peer();
     const timer = setTimeout(() => fail("network"), 15000);

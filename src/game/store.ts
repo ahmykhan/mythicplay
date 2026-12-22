@@ -1,7 +1,8 @@
 import type { Profile } from "./accounts";
 import type { WeaponId } from "./config";
+import type { FriendEntry } from "./friends";
 import type { Loadout } from "./loadout";
-import type { LobbyPlayer, MatchMode, Nade } from "./types";
+import type { FriendPresenceState, LobbyPlayer, MatchMode, Nade } from "./types";
 
 export type Phase = "auth" | "menu" | "lobby" | "playing" | "paused" | "results";
 
@@ -40,6 +41,26 @@ export interface Results {
   isHost: boolean;
 }
 
+/** A friend plus their last known presence (`unknown` before the first check). */
+export interface FriendView extends FriendEntry {
+  status: FriendStatus;
+  /** room code when the friend is in a lobby you can join */
+  room: string | null;
+}
+
+export type FriendStatus = "unknown" | "offline" | FriendPresenceState;
+
+/** An incoming friend invite waiting for Join/Decline. */
+export interface FriendInviteView {
+  id: string;
+  fromName: string;
+  fromTag: string;
+  room: string;
+  mode: MatchMode;
+  bots: number;
+  expiresAt: number;
+}
+
 export interface Settings {
   sensitivity: number;
   sound: boolean;
@@ -65,6 +86,12 @@ export interface HudState {
   lobbyMode: MatchMode;
   botCount: number;
   ping: number;
+  /* friends */
+  friends: FriendView[];
+  friendsBusy: boolean;
+  friendInvite: FriendInviteView | null;
+  /** room code from an invite link (`?room=ABCD`), pre-filled on the menu */
+  joinCode: string;
   /* match */
   mode: MatchMode;
   level: number;

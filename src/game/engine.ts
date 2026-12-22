@@ -6,6 +6,7 @@ import { BOT_WEAPON } from "./bot";
 import { getLevel, getOnlineConfig, WEAPON_ORDER, type EnemyKind, type LevelConfig, type WeaponId } from "./config";
 import { Effects } from "./effects";
 import { flightYaw, jumpWindow, makeFlight, planeAt } from "./flight";
+import { friendKey, friendTag, PresenceService, roomInviteLink, type FriendEntry } from "./friends";
 import { drawCompass, drawMinimap, type MapData } from "./hudDraw";
 import { Input, type Action } from "./input";
 import { loadLoadout, saveLoadout, type Loadout } from "./loadout";
@@ -16,8 +17,8 @@ import { ClientSession, HostSession } from "./net";
 import { Pickups } from "./pickups";
 import { Grenades, VEHICLE_SPOTS, Vehicle } from "./props";
 import { Soldier } from "./soldier";
-import { createStore, type FeedEntry, type HudState, type Phase, type Results, type Settings, type Store, type Toast } from "./store";
-import type { ActorSeed, Ev, LobbyPlayer, MatchMode, MatchSetup, NetMsg, Req, Snapshot } from "./types";
+import { createStore, type FeedEntry, type FriendStatus, type HudState, type Phase, type Results, type Settings, type Store, type Toast } from "./store";
+import type { ActorSeed, Ev, FriendPresenceState, LobbyPlayer, MatchMode, MatchSetup, NetMsg, Req, Snapshot } from "./types";
 import { clamp, lerp, mulberry32, wrapAngle } from "./utils";
 import { SHOWCASE, World } from "./world";
 import { Zone } from "./zone";
@@ -58,6 +59,16 @@ function loadSettings(fallback: Settings): Settings {
 }
 
 const freshStats = () => ({ kills: 0, headshots: 0, shots: 0, hits: 0, time: 0, streak: 0, lastKill: -10 });
+
+/** Room code carried by an invite link (`?room=ABCD`), if the page was opened from one. */
+function roomCodeFromUrl() {
+  try {
+    const v = (new URLSearchParams(location.search).get("room") ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 4);
+    return v.length === 4 ? v : "";
+  } catch {
+    return "";
+  }
+}
 
 export class Game {
   readonly store: Store<HudState>;
@@ -128,6 +139,13 @@ export class Game {
   private loadout: Loadout = loadLoadout();
   private invOpen = false;
 
+  /* friends / presence */
+  private presence: PresenceService | null = null;
+  private readonly friendStatus = new Map<string, { status: FriendStatus; room: string | null }>();
+  private friendsBusy = false;
+  private friendRefreshAt = 0;
+  private presenceRetryAt = 0;
+
   constructor(container: HTMLElement) {
     this.container = container;
     const touch = window.matchMedia?.("(pointer: coarse)").matches ?? false;
@@ -136,6 +154,7 @@ export class Game {
     this.store = createStore<HudState>({
       phase: profile ? "menu" : "auth", touch, settings, profile, persistent: this.accounts.persistent,
       online: "off", busy: false, roomCode: "", lobby: [], myId: 0, lobbyMode: "ffa", botCount: 10, ping: 0,
+      friends: [], friendsBusy: false, friendInvite: null, joinCode: roomCodeFromUrl(),
       mode: "campaign", level: 1, themeName: "", score: 0, kills: 0, alive: 0, health: 100, armor: 0, helmet: false,
       medkits: 0, frags: 0, smokes: 0, lethal: "frag", tactical: "smoke", weapon: "rifle", arsenal: [], reload: -1, heal: -1, scoped: false,
       aiming: false, stance: 0, lean: 0, air: GROUND, altitude: 0, canJump: false, vehicle: null, speed: 0,
@@ -185,6 +204,10 @@ export class Game {
 
     this.showcase();
     this.raf = requestAnimationFrame(this.frame);
+    if (profile) {
+      this.syncFriends();
+      this.startPresence(profile);
+    }
   }
 
   dispose() {
@@ -195,6 +218,7 @@ export class Game {
     document.removeEventListener("visibilitychange", this.onVisibility);
     window.removeEventListener("pointerdown", this.onPointer, true);
     this.audio.dispose();
+    this.presence?.stop();
     this.local?.dispose();
     this.closeNet();
     this.renderer.dispose();
@@ -243,6 +267,8 @@ export class Game {
 
   private signedIn(profile: Profile) {
     this.store.set({ profile: { ...profile }, phase: "menu", toast: null });
+    this.syncFriends();
+    this.startPresence(profile);
   }
 
   async register(name: string, password: string) {
@@ -259,7 +285,148 @@ export class Game {
 
   logout() {
     this.accounts.logout();
-    this.store.set({ profile: null, phase: "auth", toast: null });
+    this.presence?.stop();
+    this.presence = null;
+    this.friendStatus.clear();
+    this.store.set({ profile: null, phase: "auth", toast: null, friends: [], friendsBusy: false, friendInvite: null });
+  }
+
+  /* -------------------------------------------------------------- friends */
+
+  private syncFriends() {
+    const p = this.accounts.current;
+    const friends = (p?.friends ?? []).map((f) => {
+      const st = this.friendStatus.get(friendKey(f));
+      return { ...f, status: st?.status ?? ("unknown" as FriendStatus), room: st?.room ?? null };
+    });
+    this.store.set({ friends });
+  }
+
+  private myPresence(): { state: FriendPresenceState; room: string | null } {
+    const s = this.store.get();
+    if (this.setup || s.phase === "playing" || s.phase === "paused" || s.phase === "results") return { state: "playing", room: null };
+    if (s.phase === "lobby" && s.roomCode) return { state: "lobby", room: s.roomCode };
+    return { state: "menu", room: null };
+  }
+
+  private startPresence(profile: Profile) {
+    this.presenceRetryAt = Date.now();
+    this.presence?.stop();
+    const svc = new PresenceService();
+    this.presence = svc;
+    void svc
+      .start(friendTag(profile.name, profile.friendCode), profile.name, {
+        getStatus: () => this.myPresence(),
+        onInvite: (inv) => {
+          // only one invite waits at a time; a newer one replaces the old
+          this.store.set({ friendInvite: { ...inv, expiresAt: Date.now() + 120_000 } });
+          this.audio.warning();
+        },
+        onInviteReply: (fromName, _tag, accepted) =>
+          this.announce(accepted ? "INVITE ACCEPTED" : "INVITE DECLINED", accepted ? `${fromName} is joining your room` : fromName, accepted ? "good" : "warn"),
+      })
+      .catch(() => {
+        /* presence is optional — rooms and invite links still work */
+      });
+  }
+
+  addFriend(rawTag: string): { ok: boolean; error?: string } {
+    try {
+      const p = this.accounts.addFriend(rawTag);
+      this.store.set({ profile: { ...p } });
+      this.syncFriends();
+      void this.refreshFriends(true);
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: (e as Error).message };
+    }
+  }
+
+  removeFriend(entry: FriendEntry) {
+    try {
+      const p = this.accounts.removeFriend(entry);
+      this.friendStatus.delete(friendKey(entry));
+      this.store.set({ profile: { ...p } });
+      this.syncFriends();
+    } catch {
+      /* not signed in */
+    }
+  }
+
+  /** Check every friend's presence peer (parallel, ~4s worst case). */
+  async refreshFriends(force = false) {
+    const p = this.accounts.current;
+    const svc = this.presence;
+    if (!p || !svc?.ready || this.friendsBusy) return;
+    if (!force && Date.now() - this.friendRefreshAt < 10_000) return;
+    if (!p.friends.length) {
+      this.syncFriends();
+      return;
+    }
+    this.friendsBusy = true;
+    this.store.set({ friendsBusy: true });
+    try {
+      const results = await Promise.all(
+        p.friends.map(async (f) => ({ key: friendKey(f), pres: await svc.ping(f) })),
+      );
+      if (this.accounts.current !== p) return;
+      for (const { key, pres } of results) {
+        this.friendStatus.set(key, pres ? { status: pres.state, room: pres.room } : { status: "offline", room: null });
+      }
+      this.friendRefreshAt = Date.now();
+    } finally {
+      this.friendsBusy = false;
+      if (this.accounts.current === p) {
+        this.store.set({ friendsBusy: false });
+        this.syncFriends();
+      }
+    }
+  }
+
+  /** Invite a friend into the lobby room you're currently in. */
+  async inviteFriend(entry: FriendEntry): Promise<boolean> {
+    const s = this.store.get();
+    const me = this.accounts.current;
+    if (!me || s.phase !== "lobby" || !s.roomCode) {
+      this.announce("CREATE A ROOM FIRST", "Invites send the room you're in", "warn");
+      return false;
+    }
+    const sent = (await this.presence?.invite(entry, {
+      fromName: me.name,
+      fromTag: friendTag(me.name, me.friendCode),
+      room: s.roomCode,
+      mode: s.lobbyMode,
+      bots: s.botCount,
+    })) ?? false;
+    this.announce(
+      sent ? "INVITE SENT" : "FRIEND OFFLINE",
+      sent ? `${entry.name} · Room ${s.roomCode}` : `${entry.name} isn't answering — copy the invite link instead`,
+      sent ? "good" : "warn",
+    );
+    return sent;
+  }
+
+  /** Shareable link that opens the game with this room's code filled in. */
+  roomInviteLink() {
+    const code = this.store.get().roomCode;
+    return code ? roomInviteLink(code) : "";
+  }
+
+  /** Join a room by code, leaving any current room/match first (explicit user action). */
+  joinFriendRoom(code: string) {
+    if (this.host || this.client || this.setup) {
+      this.closeNet();
+      this.leaveScreen("menu");
+    }
+    void this.joinRoom(code);
+  }
+
+  respondFriendInvite(accepted: boolean) {
+    const inv = this.store.get().friendInvite;
+    if (!inv) return;
+    this.store.set({ friendInvite: null });
+    this.presence?.respond(inv.id, accepted);
+    if (accepted) this.joinFriendRoom(inv.room);
   }
 
   /* ----------------------------------------------------------- menu flow */
@@ -308,6 +475,7 @@ export class Game {
     this.clearMatch();
     this.showcase();
     this.store.set({ phase, results: null, marker: null, pop: null, feed: [], mapOpen: false, menuOpen: false, needsClick: false, dying: false, scoped: false });
+    if (phase === "menu" || phase === "lobby") void this.refreshFriends();
   }
 
   /** Back to the main menu, leaving any room. */
@@ -938,6 +1106,20 @@ export class Game {
 
   private tick(dt: number) {
     this.wall += dt;
+    // friend invites expire; friend presence re-checks every 30s in menu/lobby
+    const inv = this.store.get().friendInvite;
+    if (inv && Date.now() > inv.expiresAt) {
+      this.presence?.respond(inv.id, false);
+      this.store.set({ friendInvite: null });
+    }
+    const phase = this.store.get().phase;
+    const cur = this.accounts.current;
+    if (cur && !this.presence?.ready && Date.now() - this.presenceRetryAt > 15_000) {
+      // presence peer never came up (broker hiccup at sign-in) — try again
+      this.startPresence(cur);
+    } else if (cur?.friends.length && (phase === "menu" || phase === "lobby") && Date.now() - this.friendRefreshAt > 30_000) {
+      void this.refreshFriends();
+    }
     if (!this.setup) this.updateMenu(dt);
     else if (this.store.get().phase !== "paused") this.updateMatch(dt);
     this.input.endFrame();

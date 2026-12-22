@@ -70,6 +70,25 @@ export interface LobbyPlayer {
   name: string;
 }
 
+/** Where a friend currently is, as reported by their presence peer. */
+export type FriendPresenceState = "menu" | "lobby" | "playing";
+
+/** A room invite sent friend-to-friend, outside the room connection itself. */
+export interface FriendInviteData {
+  fromName: string;
+  fromTag: string;
+  room: string;
+  mode: MatchMode;
+  bots: number;
+}
+
+/** Friend presence / invite messages, carried over their own PeerJS connections. */
+export type FriendMsg =
+  | { t: "f-ping"; name: string; tag: string }
+  | { t: "f-status"; name: string; tag: string; state: FriendPresenceState; room: string | null }
+  | { t: "f-invite"; id: string; invite: FriendInviteData }
+  | { t: "f-invite-reply"; id: string; name: string; tag: string; accepted: boolean };
+
 export type NetMsg =
   | { t: "hello"; name: string }
   | { t: "welcome"; id: number }

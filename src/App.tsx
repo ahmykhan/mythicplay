@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import Hud from "./components/Hud";
-import { AuthScreen, LobbyScreen, MainMenu, PauseMenu, ResultsScreen, Toast } from "./components/Screens";
+import { AuthScreen, InvitePrompt, LobbyScreen, MainMenu, PauseMenu, ResultsScreen, Toast } from "./components/Screens";
 import TouchControls from "./components/TouchControls";
 import { Game } from "./game/engine";
 
@@ -19,6 +19,7 @@ function GameUI({ game }: { game: Game }) {
       {(hud.phase === "paused" || hud.menuOpen) && <PauseMenu game={game} hud={hud} />}
       {hud.phase === "results" && hud.results && <ResultsScreen game={game} hud={hud} results={hud.results} />}
       {!playing && hud.toast && <Toast key={hud.toast.id} toast={hud.toast} />}
+      <InvitePrompt game={game} hud={hud} />
     </>
   );
 }
