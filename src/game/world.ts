@@ -14,7 +14,29 @@ export const SHOWCASE = { x: -14, z: -30 };
 
 export type Collider =
   | { t: "box"; minX: number; maxX: number; minY: number; maxY: number; minZ: number; maxZ: number; bullet?: boolean }
-  | { t: "cyl"; x: number; z: number; r: number; minY: number; maxY: number; bullet?: boolean };
+  | { t: "cyl"; x: number; z: number; r: number; minY: number; maxY: number; bullet?: boolean }
+  | RampCollider;
+
+/** Sloped solid (stairs, ramps, canal banks): height lerps y0->y1 along `along` from min to max. */
+export interface RampCollider {
+  t: "ramp";
+  minX: number; maxX: number; minZ: number; maxZ: number;
+  minY: number; maxY: number;
+  y0: number; y1: number;
+  along: "x" | "z";
+  bullet?: boolean;
+}
+
+export function rampHeight(c: RampCollider, x: number, z: number) {
+  const lo = c.along === "x" ? c.minX : c.minZ;
+  const hi = c.along === "x" ? c.maxX : c.maxZ;
+  const a = c.along === "x" ? x : z;
+  const t = clamp((a - lo) / Math.max(1e-6, hi - lo), 0, 1);
+  return c.y0 + (c.y1 - c.y0) * t;
+}
+
+/** Spatial hash cell size (metres) for collider broadphase queries. */
+const GRID_CELL = 24;
 
 export interface Door {
   x: number;
@@ -114,6 +136,11 @@ export class World {
   readonly group = new THREE.Group();
   readonly colliders: Collider[] = [];
   readonly doors: Door[] = [];
+  /** stair endpoints for bot floor routing: bottom and top of every flight, in build order */
+  readonly stairNodes: { x: number; y: number; z: number }[] = [];
+  private readonly grid = new Map<number, Collider[]>();
+  private gridReady = false;
+  private readonly querySet = new Set<Collider>();
   readonly pois: Poi[];
   readonly lootSpots: THREE.Vector3[] = [];
   readonly mapCanvas: HTMLCanvasElement;
@@ -131,7 +158,7 @@ export class World {
   private readonly sun = new THREE.DirectionalLight(0xffffff, 2.5);
   private readonly hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 1);
   private readonly sunDir = new THREE.Vector3(0.4, 0.8, 0.3).normalize();
-  private readonly fog = new THREE.Fog(0xbbccdd, 60, 230);
+  private readonly fog = new THREE.Fog(0xbbccdd, 170, 640);
   private readonly skyUniforms = {
     top: { value: new THREE.Color(0x3d7ccc) },
     horizon: { value: new THREE.Color(0xbdd6ea) },
@@ -139,7 +166,7 @@ export class World {
     sunDir: { value: new THREE.Vector3(0, 1, 0) },
   };
   private time = 0;
-  private fogNear = 60;
+  private fogNear = 170;
   private fogFar = 230;
   /** active smoke clouds: they block line of sight */
   readonly smokes: { x: number; y: number; z: number; r: number; until: number }[] = [];
@@ -155,6 +182,7 @@ export class World {
     this.buildGrass();
     this.buildBackdrop();
     this.buildLights();
+    this.finalizeColliders();
     this.mapCanvas = this.buildMap();
     scene.add(this.group);
     scene.fog = this.fog;
@@ -285,6 +313,41 @@ export class World {
         t: "box", minX: cx - w / 2, maxX: cx + w / 2, minY: cy - h / 2, maxY: cy + h / 2, minZ: cz - d / 2, maxZ: cz + d / 2,
       });
     }
+  }
+
+  /** Register a sloped walkable solid (stairs, gangplanks); mesh comes from buildStairs/block calls. */
+  private addRamp(minX: number, maxX: number, minZ: number, maxZ: number, y0: number, y1: number, along: "x" | "z") {
+    this.colliders.push({ t: "ramp", minX, maxX, minZ, maxZ, minY: Math.min(y0, y1) - 0.4, maxY: Math.max(y0, y1) + 0.05, y0, y1, along });
+  }
+
+  /**
+   * Straight staircase: stacked tread boxes (visual + step colliders that only bite
+   * below foot level) over one smooth ramp collider, so feet follow a clean slope
+   * and bullets see the flight. Endpoints register in stairNodes for bot routing.
+   * (x, z) is the bottom-centre of the flight; it climbs along `along` in `sign`.
+   */
+  buildStairs(x: number, z: number, width: number, along: "x" | "z", sign: 1 | -1, yBottom: number, yTop: number, mat: string, color: number) {
+    const rise = yTop - yBottom;
+    if (rise <= 0.05) return;
+    const run = rise * 1.45; // ~34.5 degree slope, walkable
+    const n = Math.max(2, Math.round(rise / 0.19));
+    const tread = run / n;
+    const stepH = rise / n;
+    for (let i = 0; i < n; i++) {
+      const top = yBottom + stepH * (i + 1);
+      const off = sign * tread * (i + 0.5);
+      if (along === "x") this.block(mat, x + off, top - stepH / 2, z, tread + 0.02, stepH, width, color);
+      else this.block(mat, x, top - stepH / 2, z + off, width, stepH, tread + 0.02, color);
+    }
+    const endX = along === "x" ? x + sign * run : x;
+    const endZ = along === "z" ? z + sign * run : z;
+    const lo = along === "x" ? Math.min(x, endX) : Math.min(z, endZ);
+    const hi = along === "x" ? Math.max(x, endX) : Math.max(z, endZ);
+    const yLo = sign > 0 ? yBottom : yTop;
+    const yHi = sign > 0 ? yTop : yBottom;
+    if (along === "x") this.addRamp(lo, hi, z - width / 2, z + width / 2, yLo, yHi, "x");
+    else this.addRamp(x - width / 2, x + width / 2, lo, hi, yLo, yHi, "z");
+    this.stairNodes.push({ x, y: yBottom, z }, { x: endX, y: yTop, z: endZ });
   }
 
   private polygon(points: [number, number, number][], color: number) {
@@ -788,6 +851,8 @@ export class World {
       if (c.t === "box") {
         if (c.minY > this.getHeight((c.minX + c.maxX) / 2, (c.minZ + c.maxZ) / 2) + 1) continue;
         this.fillMask(c.minX, c.maxX, c.minZ, c.maxZ);
+      } else if (c.t === "ramp") {
+        this.fillMask(c.minX, c.maxX, c.minZ, c.maxZ);
       } else {
         this.fillMask(c.x - c.r * 0.5, c.x + c.r * 0.5, c.z - c.r * 0.5, c.z + c.r * 0.5);
       }
@@ -1006,8 +1071,11 @@ export class World {
   moveCircle(pos: THREE.Vector3, dx: number, dz: number, radius: number, height: number) {
     pos.x += dx;
     pos.z += dz;
-    for (const c of this.colliders) {
-      if (pos.y + 0.35 >= c.maxY || pos.y + height <= c.minY) continue;
+    for (const c of this.queryColliders(pos.x - radius - 0.15, pos.z - radius - 0.15, pos.x + radius + 0.15, pos.z + radius + 0.15)) {
+      if (c.t === "ramp") continue; // walkable slope — floor following handles the climb
+      // step-up: tops within the support window (+0.6m) don't block horizontally,
+      // the ground snap lifts the feet onto them (stairs, curbs, low ledges)
+      if (pos.y + 0.6 >= c.maxY || pos.y + height <= c.minY) continue;
       if (c.t === "box") {
         if (pos.x < c.minX - radius || pos.x > c.maxX + radius || pos.z < c.minZ - radius || pos.z > c.maxZ + radius) continue;
         const nx = clamp(pos.x, c.minX, c.maxX);
@@ -1099,22 +1167,108 @@ export class World {
     return best;
   }
 
-  /** Highest standable surface under (x, z) near height y: terrain, or a crate / container top. */
+  /* ------------------------------------------------- spatial hash broadphase */
+
+  private cellRange(min: number, max: number): [number, number] {
+    const cells = Math.ceil((HALF * 2) / GRID_CELL);
+    return [
+      clamp(Math.floor((min + HALF) / GRID_CELL), 0, cells - 1),
+      clamp(Math.floor((max + HALF) / GRID_CELL), 0, cells - 1),
+    ];
+  }
+
+  private colliderBounds(c: Collider): [number, number, number, number] {
+    if (c.t === "cyl") return [c.x - c.r, c.z - c.r, c.x + c.r, c.z + c.r];
+    return [c.minX, c.minZ, c.maxX, c.maxZ];
+  }
+
+  /** Bucket every collider into the 24m spatial hash. Call once after building. */
+  finalizeColliders() {
+    this.grid.clear();
+    for (const c of this.colliders) this.addToGrid(c);
+    this.gridReady = true;
+  }
+
+  private addToGrid(c: Collider) {
+    const [x0, z0, x1, z1] = this.colliderBounds(c);
+    const [cx0, cx1] = this.cellRange(x0, x1);
+    const [cz0, cz1] = this.cellRange(z0, z1);
+    for (let cx = cx0; cx <= cx1; cx++) {
+      for (let cz = cz0; cz <= cz1; cz++) {
+        const key = cx * 1000 + cz;
+        let bucket = this.grid.get(key);
+        if (!bucket) this.grid.set(key, (bucket = []));
+        if (!bucket.includes(c)) bucket.push(c);
+      }
+    }
+  }
+
+  /** Colliders overlapping an XZ rectangle (broadphase; narrow checks still apply). */
+  private queryColliders(x0: number, z0: number, x1: number, z1: number): Set<Collider> {
+    const out = this.querySet;
+    out.clear();
+    if (!this.gridReady) {
+      for (const c of this.colliders) out.add(c);
+      return out;
+    }
+    const [cx0, cx1] = this.cellRange(x0, x1);
+    const [cz0, cz1] = this.cellRange(z0, z1);
+    for (let cx = cx0; cx <= cx1; cx++) {
+      for (let cz = cz0; cz <= cz1; cz++) {
+        const bucket = this.grid.get(cx * 1000 + cz);
+        if (bucket) for (const c of bucket) out.add(c);
+      }
+    }
+    return out;
+  }
+
+  /** Highest standable surface under (x, z) near height y: terrain, slabs, crate tops, ramps. */
   supportHeight(x: number, z: number, y: number) {
     let best = this.getHeight(x, z);
-    for (const c of this.colliders) {
-      if (c.t !== "box" || c.maxY > y + 0.6 || c.maxY < y - 1.2) continue;
-      if (x > c.minX - 0.3 && x < c.maxX + 0.3 && z > c.minZ - 0.3 && z < c.maxZ + 0.3 && c.maxY > best) best = c.maxY;
+    for (const c of this.queryColliders(x - 0.3, z - 0.3, x + 0.3, z + 0.3)) {
+      if (c.t === "box") {
+        if (c.maxY > y + 0.6 || c.maxY < y - 1.2) continue;
+        if (x > c.minX - 0.3 && x < c.maxX + 0.3 && z > c.minZ - 0.3 && z < c.maxZ + 0.3 && c.maxY > best) best = c.maxY;
+      } else if (c.t === "ramp") {
+        if (x < c.minX - 0.3 || x > c.maxX + 0.3 || z < c.minZ - 0.3 || z > c.maxZ + 0.3) continue;
+        const hAt = rampHeight(c, clamp(x, c.minX, c.maxX), clamp(z, c.minZ, c.maxZ));
+        if (hAt <= y + 0.6 && hAt >= y - 1.2 && hAt > best) best = hAt;
+      }
     }
     return best;
   }
 
+  /**
+   * Multi-floor sampling: the highest walkable surface at or below footY + stepUp
+   * (stepping up onto slabs/ramps) and the lowest ceiling overhead — so a caller can
+   * walk under a balcony and on top of a roof in the same building.
+   */
+  sampleFloorAndCeiling(x: number, z: number, footY: number, radius = 0.42, stepUp = 0.65) {
+    const floor = this.supportHeight(x, z, footY + stepUp - 0.6);
+    let ceiling = Infinity;
+    for (const c of this.queryColliders(x - radius, z - radius, x + radius, z + radius)) {
+      if (c.t === "box") {
+        if (c.minY > footY + 0.5 && x > c.minX - radius && x < c.maxX + radius && z > c.minZ - radius && z < c.maxZ + radius)
+          ceiling = Math.min(ceiling, c.minY);
+      } else if (c.t === "ramp") {
+        if (x < c.minX - radius || x > c.maxX + radius || z < c.minZ - radius || z > c.maxZ + radius) continue;
+        const hAt = rampHeight(c, clamp(x, c.minX, c.maxX), clamp(z, c.minZ, c.maxZ));
+        if (hAt > footY + 0.5) ceiling = Math.min(ceiling, hAt);
+      }
+    }
+    return { floor, ceiling };
+  }
+
   /** Is there room to stand at (x, z) with the feet at height y? */
   hasHeadroom(x: number, z: number, y: number) {
-    for (const c of this.colliders) {
+    for (const c of this.queryColliders(x - 0.35, z - 0.35, x + 0.35, z + 0.35)) {
       if (c.maxY <= y || c.minY >= y + 1.8) continue;
       if (c.t === "box") {
         if (x > c.minX - 0.35 && x < c.maxX + 0.35 && z > c.minZ - 0.35 && z < c.maxZ + 0.35) return false;
+      } else if (c.t === "ramp") {
+        if (x < c.minX - 0.35 || x > c.maxX + 0.35 || z < c.minZ - 0.35 || z > c.maxZ + 0.35) continue;
+        const hAt = rampHeight(c, clamp(x, c.minX, c.maxX), clamp(z, c.minZ, c.maxZ));
+        if (hAt > y + 0.05 && c.minY < y + 1.8) return false;
       } else if ((x - c.x) ** 2 + (z - c.z) ** 2 < (c.r + 0.35) ** 2) return false;
     }
     return true;
@@ -1165,12 +1319,37 @@ export class World {
    * First hit along a ray, with how thick it is (Infinity for terrain) and the
    * height of its top — enough for wallbangs and mantling.
    */
+  /** Ray vs sloped stair/ramp solid: march the ramp AABB span in small steps. */
+  private rayRampSpan(o: THREE.Vector3, d: THREE.Vector3, c: RampCollider): [number, number] | null {
+    const box: Extract<Collider, { t: "box" }> = { t: "box", minX: c.minX, maxX: c.maxX, minY: c.minY, maxY: c.maxY, minZ: c.minZ, maxZ: c.maxZ };
+    const outer = this.rayBoxSpan(o, d, box);
+    if (!outer) return null;
+    const [t0, t1] = outer;
+    const step = 0.35;
+    for (let t = Math.max(0, t0); t <= t1; t += step) {
+      const x = o.x + d.x * t;
+      const y = o.y + d.y * t;
+      const z = o.z + d.z * t;
+      if (y < rampHeight(c, x, z) - 0.02) return [Math.max(0, t - step), t];
+    }
+    return null;
+  }
+
   raycastHit(origin: THREE.Vector3, dir: THREE.Vector3, max: number, thinnest = 0, forBullet = false) {
     let best: { t: number; thickness: number; top: number } | null = null;
-    for (const c of this.colliders) {
+    // sweep the spatial hash along the ray so long shots stay cheap on a 600m island
+    const rayColliders = new Set<Collider>();
+    const samples = Math.max(1, Math.ceil(max / (GRID_CELL * 0.5)));
+    for (let i = 0; i <= samples; i++) {
+      const t = (i / samples) * max;
+      const sx = origin.x + dir.x * t;
+      const sz = origin.z + dir.z * t;
+      for (const c of this.queryColliders(sx - GRID_CELL / 2, sz - GRID_CELL / 2, sx + GRID_CELL / 2, sz + GRID_CELL / 2)) rayColliders.add(c);
+    }
+    for (const c of rayColliders) {
       if (forBullet && c.bullet === false) continue;
       if (c.t === "cyl" && c.r < thinnest) continue;
-      const span = c.t === "box" ? this.rayBoxSpan(origin, dir, c) : this.rayCylSpan(origin, dir, c);
+      const span = c.t === "box" ? this.rayBoxSpan(origin, dir, c) : c.t === "ramp" ? this.rayRampSpan(origin, dir, c) : this.rayCylSpan(origin, dir, c);
       if (!span) continue;
       const [t0, t1] = span;
       if (t1 < 0 || t0 > max) continue;
@@ -1224,10 +1403,14 @@ export class World {
   isBlocked(x: number, z: number, r: number, outdoorsOnly = false) {
     const h = this.getHeight(x, z);
     if (outdoorsOnly && this.footprints.some((f) => f.house && Math.abs(x - f.x) < f.w / 2 + r && Math.abs(z - f.z) < f.d / 2 + r)) return true;
-    for (const c of this.colliders) {
+    for (const c of this.queryColliders(x - r, z - r, x + r, z + r)) {
       if (c.minY > h + 1.6) continue;
       if (c.t === "box") {
         if (x > c.minX - r && x < c.maxX + r && z > c.minZ - r && z < c.maxZ + r) return true;
+      } else if (c.t === "ramp") {
+        if (x < c.minX - r || x > c.maxX + r || z < c.minZ - r || z > c.maxZ + r) continue;
+        const hAt = rampHeight(c, clamp(x, c.minX, c.maxX), clamp(z, c.minZ, c.maxZ));
+        if (hAt > h + 0.65 && hAt < h + 1.6) return true;
       } else if ((x - c.x) ** 2 + (z - c.z) ** 2 < (c.r + r) ** 2) return true;
     }
     return false;
