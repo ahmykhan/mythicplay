@@ -828,6 +828,9 @@ export class LocalPlayer {
         me.aiming = false;
         this.reloadT = 0;
         this.heal = -1;
+        this.stopPlating(); // plate "shield" must never ride along into the TPP driving view
+        this.stimAnimT = 0;
+        this.stimVm.visible = false;
         this.aimT = 0;
         this.driveSpeed = 0;
         input.aimToggle = false;
@@ -1163,8 +1166,13 @@ export class LocalPlayer {
 
   private updateHealing(dt: number) {
     const me = this.me;
+    // driving uses the third-person camera: no first-person plate/stim viewmodels
+    if (me.veh >= 0) {
+      if (this.plateT >= 0) this.stopPlating();
+      this.stimVm.visible = false;
+    }
     // stim: 0.65s syringe jab -> +35 HP now, then a 2.5s speed/stamina surge with HP regen
-    if (this.d.input.consume("stim") && this.stims > 0 && this.stimAnimT <= 0 && !me.downed) {
+    if (this.d.input.consume("stim") && me.veh < 0 && this.stims > 0 && this.stimAnimT <= 0 && !me.downed) {
       this.stims--;
       this.stimAnimT = 0.65;
       this.stimApplied = false;
@@ -1214,7 +1222,7 @@ export class LocalPlayer {
     }
     if (this.d.input.consume("plate")) {
       if (this.plateT >= 0) this.stopPlating();
-      else if (this.plates > 0 && me.armor < MAX_ARMOR) {
+      else if (me.veh < 0 && this.plates > 0 && me.armor < MAX_ARMOR) {
         this.plateT = 0;
         this.plateAnim.start(false);
         this.heal = -1;
