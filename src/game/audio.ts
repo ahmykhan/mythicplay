@@ -50,6 +50,7 @@ export class AudioEngine {
   private enabled = true;
   private engOwn: EngineVoice | null = null;
   private engFar: EngineVoice | null = null;
+  private stepSide = 1;
 
   /** Must be called from a user gesture. */
   unlock() {
@@ -240,7 +241,15 @@ export class AudioEngine {
   }
 
   step(vol = 1, pan = 0, rate = 1) {
-    this.burst({ dur: 0.08, gain: 0.09 * vol, freq: 650 * rate, pan });
+    // layered footstep: soft thump + ground scuff + faint cloth tick, with
+    // per-step pitch variation and alternating L/R feet (own steps only) so
+    // running/walking doesn't sound like a repetitive noise zipper
+    const side = pan ? 0 : (this.stepSide = -this.stepSide) * 0.16;
+    const p = pan || side;
+    const f = 600 * rate * (0.88 + Math.random() * 0.24);
+    this.burst({ dur: 0.07, gain: 0.055 * vol, freq: f, q: 0.7, pan: p });
+    this.tone({ freq: 105 * rate, to: 52, dur: 0.08, gain: 0.04 * vol, type: "triangle", pan: p });
+    this.burst({ dur: 0.045, gain: 0.02 * vol, freq: 1900 * rate, type: "bandpass", q: 1.1, delay: 0.018, pan: p });
   }
 
   boom(vol = 1, pan = 0) {

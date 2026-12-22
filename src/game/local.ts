@@ -18,6 +18,10 @@ const HEAL_TIME = 2.8;
 const SLIDE_CD = 2.5;
 const MANTLE_TIME = 0.32;
 const INSPECT_TIME = 1.6;
+/** sniper ballistics: scope zeroed at SNIPER_ZERO, gravity drop beyond it */
+const SNIPER_BULLET_SPEED = 480; // m/s
+const SNIPER_ZERO = 90; // metres
+const GRAVITY = 9.8;
 
 export type PState =
   | "idle" | "walk" | "sprint" | "tacsprint" | "crouch" | "crouchwalk" | "slide" | "jump" | "fall"
@@ -1027,10 +1031,10 @@ export class LocalPlayer {
     const def = WEAPONS[me.weapon];
     let s = lerp(def.hipSpread, def.adsSpread, this.aimT);
     const stance = me.stance === 2 ? 0.45 : me.stance === 1 ? 0.72 : 1;
-    // scoped bolt-action: near-perfect accuracy on the ground — no bloom or
-    // move-speed randomness throwing shots left/right (airborne still wild)
+    // scoped bolt-action on the ground: exactly on the red dot/centre —
+    // no spread randomness at all (airborne still wild)
     if (me.weapon === "sniper" && this.aimT > 0.5 && this.slideT <= 0) {
-      return this.grounded ? def.adsSpread * stance : def.adsSpread * stance + 0.035;
+      return this.grounded ? 0 : def.adsSpread * stance + 0.035;
     }
     s *= stance * (1 + clamp(me.speed / 5, 0, 1.5) * (this.aimT > 0.5 ? 0.35 : 0.8));
     if (this.slideT > 0) s *= 2.2;
@@ -1100,13 +1104,33 @@ export class LocalPlayer {
       const a = rand(0, TAU);
       const r = Math.sqrt(Math.random()) * spread;
       dir.copy(base).addScaledVector(this.right, Math.cos(a) * r).addScaledVector(up, Math.sin(a) * r).normalize();
+      // sniper gravity: dead-on inside the zero range, then the bullet falls
+      // below the line of sight with distance (drop grows quadratically)
+      let shotRange = def.range;
+      if (me.weapon === "sniper") {
+        const w0 = world.raycastHit(start, dir, def.range, 0, true);
+        let tHit = Infinity;
+        for (const e of enemies) {
+          const h0 = e.intersect(start, dir, def.range, this.grow());
+          if (h0 && h0.t < tHit) tHit = h0.t;
+        }
+        // a penetrable wall before the target doesn't shorten the flight
+        if (w0 && w0.t < tHit && w0.thickness > def.penetration) tHit = w0.t;
+        if (!Number.isFinite(tHit)) tHit = w0 ? w0.t : def.range;
+        const drop = tHit > SNIPER_ZERO ? (0.5 * GRAVITY * tHit * (tHit - SNIPER_ZERO)) / (SNIPER_BULLET_SPEED * SNIPER_BULLET_SPEED) : 0;
+        if (drop > 0.001) {
+          const end0 = start.clone().addScaledVector(dir, tHit).addScaledVector(up, -drop);
+          shotRange = start.distanceTo(end0);
+          dir.copy(end0).sub(start).normalize();
+        }
+      }
       // wallbangs: keep going through thin walls while the penetration budget lasts
       let origin = start.clone();
       let budget = def.penetration;
       let mult = 1;
       let end = new THREE.Vector3();
       for (let pen = 0; pen < 4; pen++) {
-        const wall = world.raycastHit(origin, dir, def.range, 0, true);
+        const wall = world.raycastHit(origin, dir, shotRange, 0, true);
         const wallT = wall ? wall.t : def.range;
         let best = wallT;
         let target: Actor | null = null;
@@ -1133,7 +1157,7 @@ export class LocalPlayer {
           break;
         }
         if (!wall) {
-          end.copy(origin).addScaledVector(dir, def.range);
+          end.copy(origin).addScaledVector(dir, shotRange);
           break;
         }
         if (wall.thickness <= budget && pen < 3) {
