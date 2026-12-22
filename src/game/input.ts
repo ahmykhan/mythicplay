@@ -1,7 +1,7 @@
 export type Action =
   | "reload" | "jump" | "crouch" | "prone" | "heal" | "lethal" | "tactical" | "use" | "plate" | "melee" | "inventory" | "ping"
   | "slot1" | "slot2" | "slot3" | "slot4" | "next" | "prev" | "pause" | "map" | "inspect" | "stim" | "uav" | "voiceChannel" | "optic"
-  | "seat1" | "seat2" | "seat3" | "seat4" | "trophy" | "vehicle" | "buy";
+  | "seat1" | "seat2" | "seat3" | "seat4" | "trophy" | "vehicle" | "buy" | "mute";
 
 const KEY_ACTIONS: Record<string, Action> = {
   KeyR: "reload",
@@ -21,6 +21,7 @@ const KEY_ACTIONS: Record<string, Action> = {
   // when not ADS (local gates it), so leaning never climbs in by accident
   KeyE: "vehicle",
   Digit6: "buy",
+  Digit0: "mute",
   Digit4: "plate",
   KeyB: "melee",
   Tab: "inventory",

@@ -174,7 +174,7 @@ export class Game {
   constructor(container: HTMLElement) {
     this.container = container;
     const touch = window.matchMedia?.("(pointer: coarse)").matches ?? false;
-    const settings = loadSettings({ sensitivity: 1, sound: true, autoFire: false, sprintLock: true, autoTac: true, openMic: false, voiceChannel: "all", quality: touch ? "low" : "high", brMode: "solos", resurgence: false });
+    const settings = loadSettings({ sensitivity: 1, sound: true, autoFire: false, sprintLock: true, autoTac: true, openMic: false, voiceChannel: "all", quality: touch ? "low" : "high", brMode: "solos", resurgence: false, volMaster: 1, volSfx: 1, volVeh: 1, audioPreset: "boost_high", muted: false });
     const profile = this.accounts.restore();
     this.store = createStore<HudState>({
       phase: profile ? "menu" : "auth", touch, settings, profile, persistent: this.accounts.persistent,
@@ -217,7 +217,7 @@ export class Game {
     this.input.setAutoTacEnabled(settings.autoTac);
     this.voice?.setChannel(settings.voiceChannel);
     this.input.onLockLost = () => this.pause();
-    this.audio.setEnabled(settings.sound);
+    this.audio.applySettings(settings);
     this.resizer = new ResizeObserver(() => this.resize());
     this.resizer.observe(container);
     this.applyQuality();
@@ -295,7 +295,7 @@ export class Game {
     this.input.setSprintLockEnabled(settings.sprintLock);
     this.input.setAutoTacEnabled(settings.autoTac);
     this.voice?.setChannel(settings.voiceChannel);
-    this.audio.setEnabled(settings.sound);
+    this.audio.applySettings(settings);
     if (partial.quality) this.applyQuality();
   }
 
@@ -1104,7 +1104,7 @@ export class Game {
   private onBoom(kind: "frag" | "smoke", pos: THREE.Vector3, owner: number) {
     const d = pos.distanceTo(this.camera.position);
     if (kind === "smoke") {
-      this.audio.boom(clamp(0.3 - d / 200, 0.03, 0.3), this.panTo(pos.x, pos.z));
+      this.audio.smokeHiss(clamp(1 - d / 45, 0.08, 1), this.panTo(pos.x, pos.z));
       return;
     }
     this.audio.boom(clamp(1 - d / 110, 0.12, 1), this.panTo(pos.x, pos.z));
@@ -1265,6 +1265,10 @@ export class Game {
       case "crateOpen": {
         this.pickups.openCrate(e.id);
         const crate = this.pickups.crates[e.id];
+        if (crate && me) {
+          const cd = Math.hypot(crate.x - me.pos.x, crate.z - me.pos.z);
+          this.audio.crateOpen(clamp(1 - cd / 26, 0.05, 1), this.panTo(crate.x, crate.z));
+        }
         if (crate) this.effects.burst(new THREE.Vector3(crate.x, crate.y + 1.1, crate.z), crate.gold ? 0xffc233 : 0x35a7ff, 18, 4, 0.16);
         if (me && e.by === me.id) {
           this.announce("SUPPLY CRATE", crate?.gold ? "Gold cache — plates, ammo, armor and stim" : "Blue cache — plates, ammo and medkit", crate?.gold ? "gold" : "good");
@@ -1691,6 +1695,7 @@ export class Game {
       this.pause();
       if (this.store.get().phase === "paused") return;
     }
+    if (this.input.consume("mute")) this.updateSettings({ muted: !this.store.get().settings.muted });
     if (this.input.consume("map")) this.toggleMap();
     if (!(local && local.me.veh >= 0) && this.input.consume("inventory")) {
       this.invOpen = !this.invOpen;
@@ -1778,7 +1783,7 @@ export class Game {
     // a passenger hears their own hull at cabin volume instead
     if (local && local.me.veh >= 0 && local.me.seat > 0) {
       const pv = this.vehicles[local.me.veh];
-      this.audio.engine(Math.min(1, pv.speed / 19), 0.45, 0, 1, 0.3);
+      this.audio.engine(Math.min(1, pv.speed / 19), 0.45, 0, 1, 0.3, pv.kind);
     } else if (local && local.me.veh < 0) {
       let bestD = 130;
       let bestV: Vehicle | null = null;
@@ -1802,9 +1807,36 @@ export class Game {
         const accel = Math.max(0, Math.min(1, ((spd01 - this.farPrev01) / Math.max(dt, 1e-3)) * 2.6));
         this.farLoad += (accel - this.farLoad) * 0.25;
         this.farPrev01 = spd01;
-        this.audio.engine(spd01, (1 - bestD / 130) * 0.9, Math.sin(rel), 1, this.farLoad);
+        this.audio.engine(spd01, (1 - bestD / 130) * 0.9, Math.sin(rel), 1, this.farLoad, bestV.kind);
       } else this.audio.engine(0, 0, 0, 1);
     } else if (local) this.audio.engine(0, 0, 0, 1);
+    // burning wrecks crackle and unopened crates hum, nearest first
+    if (local) {
+      let fireD = 20;
+      let fireV: Vehicle | null = null;
+      for (const v of this.vehicles) {
+        if (!v.disabled || v.exploded) continue;
+        const d = v.pos.distanceTo(local.me.pos);
+        if (d < fireD) {
+          fireD = d;
+          fireV = v;
+        }
+      }
+      if (fireV) this.audio.fireLoop(clamp(1 - fireD / 20, 0, 1), this.panTo(fireV.pos.x, fireV.pos.z));
+      else this.audio.fireLoop(0);
+      let crateD = 15;
+      let crateHit: { x: number; z: number } | null = null;
+      for (const c of this.pickups.crates) {
+        if (c.open) continue;
+        const d = Math.hypot(c.x - local.me.pos.x, c.z - local.me.pos.z);
+        if (d < crateD) {
+          crateD = d;
+          crateHit = c;
+        }
+      }
+      if (crateHit) this.audio.crateHum(clamp(1 - crateD / 15, 0, 1), this.panTo(crateHit.x, crateHit.z));
+      else this.audio.crateHum(0);
+    }
     this.pickups.update(dt, this.mt);
     this.pickups.updateTrophies(this.vehicles);
     this.grenades.update(dt, this.mt);
@@ -1848,7 +1880,7 @@ export class Game {
       let walked = (this.stepDist.get(a.id) ?? 0) + a.speed * dt;
       if (walked > 1.9) {
         walked = 0;
-        this.audio.step((1 - d / 26) * (a.stance === 1 ? 0.5 : 1.7), this.panTo(a.pos.x, a.pos.z));
+        this.audio.step((1 - d / 26) * (a.stance === 1 ? 0.5 : 1.7), this.panTo(a.pos.x, a.pos.z), 1, !this.world.isInside(a.pos.x, a.pos.z));
         if (this.world.nearestShatteredGlass(a.pos.x, a.pos.z) < 1.4) {
           this.audio.glassTick(clamp(1 - d / 26, 0, 1), this.panTo(a.pos.x, a.pos.z));
         }

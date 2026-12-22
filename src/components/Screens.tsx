@@ -70,6 +70,26 @@ function Toggle({ label, value, on, off, onChange }: { label: string; value: boo
   );
 }
 
+function VolSlider({ label, value, onChange }: { label: string; value: number; onChange: (v: number) => void }) {
+  return (
+    <label className="flex items-center justify-between gap-4">
+      <span className="font-bold">{label}</span>
+      <span className="flex items-center gap-2">
+        <input
+          type="range"
+          min={0}
+          max={1}
+          step={0.05}
+          value={value}
+          onChange={(e) => onChange(Number(e.target.value))}
+          className="w-36 accent-[#f2a900]"
+        />
+        <span className="w-10 text-right text-sm tabular-nums">{Math.round(value * 100)}%</span>
+      </span>
+    </label>
+  );
+}
+
 function SettingsPanel({ game, hud }: { game: Game; hud: HudState }) {
   const s = hud.settings;
   return (
@@ -90,6 +110,11 @@ function SettingsPanel({ game, hud }: { game: Game; hud: HudState }) {
         </span>
       </label>
       <Toggle label="Sound" value={s.sound} on="ON" off="OFF" onChange={(v) => game.updateSettings({ sound: v })} />
+      <VolSlider label="Master volume" value={s.volMaster} onChange={(v) => game.updateSettings({ volMaster: v })} />
+      <VolSlider label="Effects volume" value={s.volSfx} onChange={(v) => game.updateSettings({ volSfx: v })} />
+      <VolSlider label="Vehicle volume" value={s.volVeh} onChange={(v) => game.updateSettings({ volVeh: v })} />
+      <Toggle label="Audio preset" value={s.audioPreset === "boost_high"} on="BOOST HIGH" off="BALANCED" onChange={(v) => game.updateSettings({ audioPreset: v ? "boost_high" : "balanced" })} />
+      <Toggle label="Muted (0)" value={s.muted} on="ON" off="OFF" onChange={(v) => game.updateSettings({ muted: v })} />
       <Toggle label="Touch auto-fire" value={s.autoFire} on="ON" off="OFF" onChange={(v) => game.updateSettings({ autoFire: v })} />
       <Toggle label="Shift-lock sprint" value={s.sprintLock} on="ON" off="OFF" onChange={(v) => game.updateSettings({ sprintLock: v })} />
       <Toggle label="Auto tactical sprint" value={s.autoTac} on="ON" off="OFF" onChange={(v) => game.updateSettings({ autoTac: v })} />
@@ -118,6 +143,7 @@ const KEYBOARD: [string, string][] = [
   ["Shift + C", "Slide"],
   ["F", "Open / close doors · open airdrop"],
   ["6", "Buy Station"],
+  ["0", "Mute audio"],
   ["4", "Use armor plate"],
   ["Shift  /  C  /  Z", "Sprint (tap Shift to lock) / crouch / prone"],
   ["R  /  H", "Reload / medkit"],

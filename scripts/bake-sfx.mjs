@@ -1,0 +1,721 @@
+#!/usr/bin/env node
+/**
+ * Acoustic DSP baker for mythicplay SFX.
+ *
+ * Renders every slot in public/sfx/ from deterministic physical models
+ * (bandpassed noise formants, comb-filtered mechanics, combustion pulse
+ * trains) — no pitch-swept sine gunshots, no sawtooth engines, no
+ * third-party recordings. Output: 16-bit 44.1 kHz mono WAV, compressed to
+ * MP3 (96 kbps) and OGG (loops) when ffmpeg is available.
+ *
+ * Usage: node scripts/bake-sfx.mjs   (FFMPEG_PATH override supported)
+ * Re-running with the same script reproduces identical files (seeded RNG).
+ */
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const SR = 44100;
+const OUT = join(dirname(fileURLToPath(import.meta.url)), "..", "public", "sfx");
+mkdirSync(OUT, { recursive: true });
+
+/* ------------------------------------------------------------------ utils */
+
+function hashStr(s) {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+function mulberry(seed) {
+  let a = seed >>> 0;
+  return function () {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const secs = (s) => Math.round(s * SR);
+const TAU = Math.PI * 2;
+
+function white(r, n) {
+  const o = new Float32Array(n);
+  for (let i = 0; i < n; i++) o[i] = r() * 2 - 1;
+  return o;
+}
+function pink(r, n) {
+  const o = new Float32Array(n);
+  let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
+  for (let i = 0; i < n; i++) {
+    const w = r() * 2 - 1;
+    b0 = 0.99886 * b0 + w * 0.0555179;
+    b1 = 0.99332 * b1 + w * 0.0750759;
+    b2 = 0.969 * b2 + w * 0.153852;
+    b3 = 0.8665 * b3 + w * 0.3104856;
+    b4 = 0.55 * b4 + w * 0.5329522;
+    b5 = -0.7616 * b5 - w * 0.016898;
+    o[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362) * 0.11;
+    b6 = w * 0.115926;
+  }
+  return o;
+}
+function brown(r, n) {
+  const o = new Float32Array(n);
+  let v = 0;
+  for (let i = 0; i < n; i++) {
+    v = (v + (r() * 2 - 1) * 0.06) * 0.998;
+    o[i] = v * 3.2;
+  }
+  return o;
+}
+
+/** RBJ biquad (lowpass / highpass / bandpass / peaking), zero latency. */
+function biquad(buf, type, freq, q = 0.707, gainDb = 0) {
+  const f = Math.min(20000, Math.max(20, freq));
+  const w = (2 * Math.PI * f) / SR;
+  const cw = Math.cos(w);
+  const sw = Math.sin(w);
+  const alpha = sw / (2 * q);
+  let b0, b1, b2, a0, a1, a2;
+  if (type === "lowpass") {
+    b0 = (1 - cw) / 2; b1 = 1 - cw; b2 = (1 - cw) / 2; a0 = 1 + alpha; a1 = -2 * cw; a2 = 1 - alpha;
+  } else if (type === "highpass") {
+    b0 = (1 + cw) / 2; b1 = -(1 + cw); b2 = (1 + cw) / 2; a0 = 1 + alpha; a1 = -2 * cw; a2 = 1 - alpha;
+  } else if (type === "bandpass") {
+    b0 = alpha; b1 = 0; b2 = -alpha; a0 = 1 + alpha; a1 = -2 * cw; a2 = 1 - alpha;
+  } else {
+    const A = Math.pow(10, gainDb / 40);
+    b0 = 1 + alpha * A; b1 = -2 * cw; b2 = 1 - alpha * A; a0 = 1 + alpha / A; a1 = -2 * cw; a2 = 1 - alpha / A;
+  }
+  b0 /= a0; b1 /= a0; b2 /= a0; a1 /= a0; a2 /= a0;
+  const o = new Float32Array(buf.length);
+  let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+  for (let i = 0; i < buf.length; i++) {
+    const x = buf[i];
+    const y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+    o[i] = y;
+    x2 = x1; x1 = x; y2 = y1; y1 = y;
+  }
+  return o;
+}
+const lp = (b, f) => biquad(b, "lowpass", f);
+const hp = (b, f) => biquad(b, "highpass", f);
+const bp = (b, f, q) => biquad(b, "bandpass", f, q);
+
+/** One-pole lowpass with a time-varying cutoff (explosion rumble). */
+function lpVar(buf, f0, f1) {
+  const o = new Float32Array(buf.length);
+  let y = 0;
+  for (let i = 0; i < buf.length; i++) {
+    const f = f0 + (f1 - f0) * (i / buf.length);
+    const a = 1 - Math.exp((-2 * Math.PI * f) / SR);
+    y += a * (buf[i] - y);
+    o[i] = y;
+  }
+  return o;
+}
+
+/** Attack + exponential decay envelope. */
+function env(buf, { attack = 0.002, tau = 0.05 } = {}) {
+  const o = new Float32Array(buf.length);
+  const a = Math.max(1, secs(attack));
+  const t = Math.max(1, secs(tau));
+  for (let i = 0; i < buf.length; i++) {
+    const e = i < a ? i / a : Math.exp(-(i - a) / t);
+    o[i] = buf[i] * e;
+  }
+  return o;
+}
+/** Attack ramp then constant (loop beds). */
+function flat(buf, attack = 0.05) {
+  const o = new Float32Array(buf.length);
+  const a = Math.max(1, secs(attack));
+  for (let i = 0; i < buf.length; i++) o[i] = buf[i] * Math.min(1, i / a);
+  return o;
+}
+/** Constant-frequency sine burst (never swept). */
+function sineConst(freq, dur, { attack = 0.002, tau = 0.08 } = {}) {
+  const n = secs(dur);
+  const o = new Float32Array(n);
+  const a = Math.max(1, secs(attack));
+  const t = Math.max(1, secs(tau));
+  for (let i = 0; i < n; i++) {
+    const e = i < a ? i / a : Math.exp(-(i - a) / t);
+    o[i] = Math.sin((TAU * freq * i) / SR) * e;
+  }
+  return o;
+}
+function drive(buf, k) {
+  const o = new Float32Array(buf.length);
+  for (let i = 0; i < buf.length; i++) o[i] = Math.tanh(buf[i] * k);
+  return o;
+}
+function normalize(buf, db = -1) {
+  let pk = 0;
+  for (let i = 0; i < buf.length; i++) pk = Math.max(pk, Math.abs(buf[i]));
+  const s = pk > 1e-9 ? Math.pow(10, db / 20) / pk : 1;
+  for (let i = 0; i < buf.length; i++) buf[i] *= s;
+  return buf;
+}
+/** Feedback comb (metallic rattle / clang). */
+function comb(buf, delayMs, fb) {
+  const d = Math.max(1, Math.round((delayMs / 1000) * SR));
+  const o = new Float32Array(buf.length);
+  const line = new Float32Array(d);
+  let idx = 0;
+  for (let i = 0; i < buf.length; i++) {
+    const x = buf[i] + line[idx] * fb;
+    o[i] = line[idx];
+    line[idx] = x;
+    idx = (idx + 1) % d;
+  }
+  return o;
+}
+function seg(dst, src, atSec, gain = 1) {
+  const off = secs(atSec);
+  for (let i = 0; i < src.length && off + i < dst.length; i++) dst[off + i] += src[i] * gain;
+  return dst;
+}
+/** Seamless-loop wrap: render buf (lenSecs + xfSecs), fold the tail over the head. */
+function loopXfade(buf, lenSecs, xfSecs) {
+  const L = secs(lenSecs);
+  const xf = secs(xfSecs);
+  const o = new Float32Array(L);
+  for (let i = 0; i < L; i++) {
+    if (i < xf && L + i < buf.length) {
+      const w = i / xf;
+      o[i] = buf[i] * w + buf[L + i] * (1 - w);
+    } else {
+      o[i] = buf[i];
+    }
+  }
+  return o;
+}
+
+/* ---------------------------------------------------------- one-shot bits */
+
+function tick(out, r, { at = 0, f = 2000, q = 1.2, dur = 0.05, g = 0.6, type = "bandpass" }) {
+  const w = white(r, secs(dur + 0.06));
+  const src = env(type === "highpass" ? hp(w, f) : type === "lowpass" ? lp(w, f) : bp(w, f, q), {
+    attack: 0.001,
+    tau: Math.max(0.004, dur / 2.5),
+  });
+  seg(out, src, at, g);
+}
+function thud(out, r, { at = 0, f = 220, dur = 0.15, g = 0.7 }) {
+  const br = brown(r, secs(dur + 0.05));
+  seg(out, env(lp(br, f), { attack: 0.002, tau: Math.max(0.01, dur / 3) }), at, g);
+}
+function grains(out, r, { at = 0, count = 12, fMin = 3000, fMax = 7000, dur = 0.3, g = 0.5, q = 4 }) {
+  for (let k = 0; k < count; k++) {
+    tick(out, r, {
+      at: at + r() * dur,
+      f: fMin + r() * (fMax - fMin),
+      q,
+      dur: 0.02 + r() * 0.05,
+      g: g * (0.4 + r() * 0.6),
+    });
+  }
+}
+function slideNoise(out, r, { at = 0, f = 900, q = 1.2, dur = 0.15, g = 0.5, tau = 0.05 }) {
+  const w = white(r, secs(dur + 0.05));
+  seg(out, env(bp(w, f, q), { attack: 0.004, tau }), at, g);
+}
+
+/* ---------------------------------------------------------------- gunshots
+ * Multi-stage acoustic impulse per caliber: N-wave shock + HP crack,
+ * parallel bandpass formant body over pink noise, constant-frequency sub
+ * (lowpassed brown noise + fixed sine — zero pitch sweeps), comb-filtered
+ * bolt mechanics, baked reflection taps in the tail, soft saturation,
+ * true-peak normalization to -1 dBFS, zero leading silence. */
+
+function gunshot(name, cfg) {
+  const r = mulberry(hashStr(name));
+  const N = secs(cfg.dur);
+  const out = new Float32Array(N);
+  const w = white(r, N);
+  const pk = pink(r, N);
+  const br = brown(r, N);
+  // 1) muzzle shockwave + supersonic crack (instant attack, no sweep)
+  seg(out, env(hp(w, cfg.crack.hp), { attack: 0.0003, tau: cfg.crack.tau }), 0, cfg.crack.g);
+  // 2) propellant body: parallel resonant formants over pink noise
+  const body = new Float32Array(N);
+  for (const b of cfg.bands) {
+    seg(body, env(bp(pk, b.f, b.q), { attack: 0.002, tau: cfg.bodyTau }), 0, b.g);
+  }
+  if (cfg.grit) {
+    const gd = drive(body, cfg.grit);
+    for (let i = 0; i < N; i++) body[i] = body[i] * 0.55 + gd[i] * 0.65;
+  }
+  seg(out, body, 0, 1);
+  // chest sub: lowpassed brown noise + constant-frequency sine (no sweep)
+  seg(out, env(lp(br, 150), { attack: 0.001, tau: cfg.subTau }), 0, cfg.subG);
+  seg(out, sineConst(cfg.subF, cfg.dur * 0.6, { tau: cfg.subTau }), 0, cfg.subG * 0.5);
+  // 3) bolt mechanics: comb-filtered metallic rattle shortly after the shot
+  if (cfg.mech) {
+    seg(out, env(comb(bp(w, cfg.mech.f, 2.2), 3.2, 0.62), { attack: 0.001, tau: 0.045 }), cfg.mech.at, cfg.mech.g);
+  }
+  if (cfg.pump) {
+    slideNoise(out, r, { at: 0.21, f: 820, q: 1.6, dur: 0.07, g: 0.5, tau: 0.03 });
+    slideNoise(out, r, { at: 0.335, f: 640, q: 1.6, dur: 0.06, g: 0.42, tau: 0.028 });
+  }
+  if (cfg.boltClack) {
+    seg(out, env(comb(bp(w, 3600, 2.4), 2.6, 0.65), { attack: 0.001, tau: 0.03 }), cfg.boltClack, 0.55);
+  }
+  // 4) early reflections baked into the tail + a soft room tail
+  const tailSrc = lp(body, 850);
+  for (const t of cfg.taps || []) seg(out, tailSrc, t.d, t.g);
+  seg(out, env(lp(pk, 500), { attack: 0.01, tau: cfg.tailTau }), 0, cfg.tailG);
+  // asymmetric soft saturation, then true-peak normalize
+  const sat = drive(out, cfg.drive);
+  sat.set(out.map((v, i) => v * 0.35 + sat[i] * 0.85));
+  return normalize(sat, -1);
+}
+
+const GUNSHOT_CFGS = {
+  gun_ar: {
+    dur: 0.45, bands: [{ f: 140, q: 0.9, g: 0.95 }, { f: 1100, q: 1, g: 0.85 }, { f: 3400, q: 1.4, g: 0.5 }],
+    bodyTau: 0.045, crack: { hp: 2400, tau: 0.006, g: 0.9 }, subF: 62, subTau: 0.05, subG: 0.55,
+    mech: { f: 3600, g: 0.35, at: 0.014 }, taps: [{ d: 0.028, g: 0.16 }, { d: 0.061, g: 0.1 }, { d: 0.105, g: 0.05 }],
+    tailG: 0.06, tailTau: 0.09, drive: 1.6,
+  },
+  gun_ump: {
+    dur: 0.35, bands: [{ f: 260, q: 1, g: 1.0 }, { f: 1700, q: 1.1, g: 0.75 }, { f: 3200, q: 1.6, g: 0.35 }],
+    bodyTau: 0.038, crack: { hp: 2000, tau: 0.005, g: 0.8 }, subF: 58, subTau: 0.045, subG: 0.5,
+    mech: { f: 3200, g: 0.3, at: 0.014 }, taps: [{ d: 0.024, g: 0.14 }, { d: 0.052, g: 0.07 }],
+    tailG: 0.045, tailTau: 0.07, drive: 1.5,
+  },
+  gun_smg: {
+    dur: 0.3, bands: [{ f: 300, q: 1, g: 0.6 }, { f: 1950, q: 1.2, g: 0.9 }, { f: 3600, q: 1.5, g: 0.4 }],
+    bodyTau: 0.03, crack: { hp: 2800, tau: 0.004, g: 0.85 }, subF: 70, subTau: 0.035, subG: 0.38,
+    mech: { f: 4200, g: 0.28, at: 0.012 }, taps: [{ d: 0.02, g: 0.12 }],
+    tailG: 0.04, tailTau: 0.05, drive: 1.4,
+  },
+  gun_pistol: {
+    dur: 0.3, bands: [{ f: 320, q: 1, g: 0.7 }, { f: 1400, q: 1.2, g: 0.85 }],
+    bodyTau: 0.035, crack: { hp: 2200, tau: 0.005, g: 0.85 }, subF: 75, subTau: 0.04, subG: 0.4,
+    mech: { f: 3800, g: 0.3, at: 0.014 }, taps: [{ d: 0.026, g: 0.1 }],
+    tailG: 0.04, tailTau: 0.06, drive: 1.5,
+  },
+  gun_shotgun: {
+    dur: 0.7, bands: [{ f: 90, q: 0.8, g: 1.05 }, { f: 650, q: 0.9, g: 1.0 }, { f: 2100, q: 1.3, g: 0.45 }],
+    bodyTau: 0.07, grit: 2.2, crack: { hp: 1500, tau: 0.008, g: 0.9 }, subF: 52, subTau: 0.09, subG: 0.8,
+    mech: { f: 2400, g: 0.4, at: 0.016 }, pump: true,
+    taps: [{ d: 0.035, g: 0.2 }, { d: 0.08, g: 0.12 }, { d: 0.15, g: 0.06 }],
+    tailG: 0.08, tailTau: 0.12, drive: 1.8,
+  },
+  gun_sniper: {
+    dur: 1.15, bands: [{ f: 75, q: 0.7, g: 1.05 }, { f: 420, q: 0.8, g: 1.0 }, { f: 2600, q: 1.1, g: 0.6 }],
+    bodyTau: 0.11, crack: { hp: 1800, tau: 0.012, g: 1.0 }, subF: 48, subTau: 0.16, subG: 0.95,
+    mech: { f: 2900, g: 0.35, at: 0.02 },
+    taps: [{ d: 0.09, g: 0.22 }, { d: 0.19, g: 0.16 }, { d: 0.31, g: 0.1 }, { d: 0.45, g: 0.06 }],
+    tailG: 0.12, tailTau: 0.22, drive: 1.7,
+  },
+  gun_suppressed: {
+    dur: 0.4, bands: [{ f: 190, q: 1.1, g: 0.35 }, { f: 2800, q: 1.6, g: 0.8 }],
+    bodyTau: 0.03, crack: { hp: 3000, tau: 0.004, g: 0.16 }, subF: 66, subTau: 0.03, subG: 0.12,
+    boltClack: 0.035, taps: [{ d: 0.02, g: 0.05 }],
+    tailG: 0.02, tailTau: 0.04, drive: 1.2,
+  },
+};
+
+/* ------------------------------------------------------------- engine loops
+ * Combustion pulse trains (no continuous oscillators): per-pulse exhaust
+ * puffs with combustion jitter, summed through a resonant exhaust path +
+ * intake hiss, wrapped seamless with a 300 ms crossfade. */
+
+function engineLoop(name, { pps, dur = 2, formantF, formantG, puffHz = 750, barkF = 0, jitter = 0.03, missEvery = 0, fundG = 0.3 }) {
+  const r = mulberry(hashStr(name));
+  const cycles = Math.round(dur * pps);
+  const total = cycles / pps;
+  const xf = 0.3;
+  const N = secs(total + xf);
+  const out = new Float32Array(N);
+  const w = white(r, N);
+  const br = brown(r, N);
+  const puff = env(lp(w, puffHz), { attack: 0.004, tau: 0.055 });
+  const bark = barkF ? env(bp(w, barkF, 1.1), { attack: 0.002, tau: 0.03 }) : null;
+  const nPulses = cycles + Math.ceil(xf * pps) + 1;
+  for (let c = 0; c < nPulses; c++) {
+    const jr = mulberry(hashStr(name) + c * 7919 + 13);
+    const t0 = Math.max(0, c / pps + ((jr() - 0.5) * 2 * jitter) / pps);
+    let amp = 0.8 + jr() * 0.35;
+    if (missEvery && c % missEvery === missEvery - 1) amp *= 0.35;
+    seg(out, puff, t0, amp);
+    if (bark) seg(out, bark, t0, amp * 0.5);
+  }
+  // firing fundamental + exhaust growl formant + intake hiss
+  seg(out, flat(sineConst(pps, total + xf, { attack: 0.05, tau: 1e9 }), 0.05), 0, fundG);
+  seg(out, flat(bp(lp(br, 900), formantF, 1.1), 0.05), 0, formantG);
+  seg(out, flat(bp(w, 2600, 0.7), 0.2), 0, 0.045);
+  // exhaust pipe lowpass (two cascaded stages mixed under the dry bark)
+  const smoothed = lp(lp(out, 520), 520);
+  for (let i = 0; i < N; i++) out[i] = out[i] * 0.45 + smoothed[i] * 0.6;
+  return normalize(loopXfade(out, total, xf), -7);
+}
+
+function tireSkidLoop(name) {
+  const r = mulberry(hashStr(name));
+  const dur = 2;
+  const xf = 0.3;
+  const N = secs(dur + xf);
+  const out = new Float32Array(N);
+  const w = white(r, N);
+  const amSrc = lp(white(r, N), 2.5);
+  const a = bp(w, 1350, 9);
+  const b = bp(w, 2250, 9);
+  for (let i = 0; i < N; i++) {
+    const am = 0.65 + 0.35 * Math.max(-1, Math.min(1, amSrc[i] * 3));
+    out[i] = (a[i] * 0.7 + b[i] * 0.55) * am;
+  }
+  for (let k = 0; k < 70; k++) {
+    const t = r() * (dur + xf);
+    tick(out, r, { at: t, f: 4500 + r() * 3000, q: 2, dur: 0.012, g: 0.12 + r() * 0.15, type: "highpass" });
+  }
+  return normalize(loopXfade(out, dur, xf), -8);
+}
+
+function fireLoop(name) {
+  const r = mulberry(hashStr(name));
+  const dur = 3;
+  const xf = 0.4;
+  const N = secs(dur + xf);
+  const out = new Float32Array(N);
+  const br = brown(r, N);
+  seg(out, flat(lp(br, 240), 0.1), 0, 0.55);
+  const pk = pink(r, N);
+  seg(out, flat(bp(pk, 800, 0.7), 0.1), 0, 0.16);
+  for (let k = 0; k < 110; k++) {
+    const t = r() * (dur + xf);
+    const w = white(r, secs(0.09));
+    seg(out, env(bp(w, 1200 + r() * 2600, 2), { attack: 0.001, tau: 0.012 + r() * 0.02 }), t, 0.2 + r() * 0.5);
+  }
+  return normalize(loopXfade(out, dur, xf), -9);
+}
+
+function crateHumLoop(name) {
+  const r = mulberry(hashStr(name));
+  const dur = 2;
+  const N = secs(dur);
+  const out = new Float32Array(N);
+  seg(out, flat(sineConst(120, dur, { attack: 0.05, tau: 1e9 }), 0.05), 0, 0.22);
+  seg(out, flat(sineConst(60, dur, { attack: 0.05, tau: 1e9 }), 0.05), 0, 0.12);
+  seg(out, flat(sineConst(240, dur, { attack: 0.05, tau: 1e9 }), 0.05), 0, 0.07);
+  const pk = pink(r, N);
+  seg(out, flat(bp(pk, 480, 1), 0.05), 0, 0.03);
+  return normalize(out, -12);
+}
+
+/* --------------------------------------------------------------- one-shots */
+
+function oneShot(name, dur, render) {
+  const r = mulberry(hashStr(name));
+  const out = new Float32Array(secs(dur));
+  render(out, r);
+  return normalize(out, -1);
+}
+
+function explosion(name, close) {
+  return oneShot(name, close ? 1.8 : 2.4, (out, r) => {
+    const N = out.length;
+    const br = brown(r, N);
+    const w = white(r, N);
+    const body = lpVar(br, close ? 850 : 300, close ? 75 : 60);
+    seg(out, env(body, { attack: 0.002, tau: close ? 0.5 : 0.85 }), 0, 1);
+    seg(out, env(lp(w, close ? 500 : 240), { attack: 0.001, tau: close ? 0.3 : 0.5 }), 0, 0.7);
+    seg(out, env(hp(w, 1600), { attack: 0.0005, tau: 0.01 }), 0, close ? 0.85 : 0.15);
+    seg(out, sineConst(close ? 44 : 40, 1.2, { tau: close ? 0.35 : 0.6 }), 0, close ? 0.9 : 0.7);
+    const d = drive(out, close ? 1.5 : 1.2);
+    for (let i = 0; i < N; i++) out[i] = out[i] * 0.4 + d[i] * 0.75;
+  });
+}
+
+function creak(out, r, { at = 0, f = 560, q = 6, dur = 0.7, g = 0.5, wobble = 4.7 }) {
+  const w = white(r, secs(dur));
+  const src = bp(w, f, q);
+  const am = new Float32Array(src.length);
+  // slow noise-driven AM makes the band squeal hesitate like a real hinge
+  const slow = lp(white(r, src.length), 6);
+  for (let i = 0; i < src.length; i++) {
+    const t = i / SR;
+    const gate = 0.45 + 0.55 * Math.max(0, Math.min(1, 0.5 + slow[i] * 1.4 + 0.3 * Math.sin(TAU * wobble * t)));
+    am[i] = src[i] * gate;
+  }
+  seg(out, env(am, { attack: 0.03, tau: dur / 2.2 }), at, g);
+}
+
+/** Slot name -> renderer. Loops flagged in LOOPS below. */
+const RENDERERS = {
+  ...Object.fromEntries(Object.entries(GUNSHOT_CFGS).map(([k, cfg]) => [k, () => gunshot(k, cfg)])),
+  bolt_click: () => oneShot("bolt_click", 0.07, (o, r) => {
+    tick(o, r, { f: 3400, q: 2, dur: 0.03, g: 0.85 });
+    tick(o, r, { at: 0.009, f: 5200, q: 3, dur: 0.02, g: 0.4 });
+  }),
+  reload_mag_out: () => oneShot("reload_mag_out", 0.22, (o, r) => {
+    slideNoise(o, r, { f: 900, q: 1.2, dur: 0.14, g: 0.6, tau: 0.05 });
+    tick(o, r, { at: 0.13, f: 2400, q: 2, dur: 0.03, g: 0.5 });
+    tick(o, r, { at: 0.17, f: 1800, q: 2, dur: 0.03, g: 0.35 });
+  }),
+  reload_mag_in: () => oneShot("reload_mag_in", 0.18, (o, r) => {
+    thud(o, r, { f: 300, dur: 0.09, g: 0.85 });
+    tick(o, r, { at: 0.02, f: 1700, q: 2, dur: 0.03, g: 0.5 });
+    tick(o, r, { at: 0.07, f: 2600, q: 2.5, dur: 0.025, g: 0.4 });
+  }),
+  reload_bolt: () => oneShot("reload_bolt", 0.14, (o, r) => {
+    const w = white(r, secs(0.12));
+    seg(o, env(comb(bp(w, 2800, 2), 2.8, 0.6), { attack: 0.001, tau: 0.025 }), 0, 0.75);
+    tick(o, r, { at: 0.05, f: 3600, q: 2.5, dur: 0.025, g: 0.5 });
+  }),
+  shell_drop: () => oneShot("shell_drop", 0.2, (o, r) => {
+    tick(o, r, { f: 5200, q: 6, dur: 0.1, g: 0.4 });
+    tick(o, r, { at: 0.07, f: 6400, q: 6, dur: 0.08, g: 0.24 });
+  }),
+  weapon_swap: () => oneShot("weapon_swap", 0.26, (o, r) => {
+    slideNoise(o, r, { f: 650, q: 1, dur: 0.18, g: 0.5, tau: 0.09 });
+    thud(o, r, { at: 0.11, f: 180, dur: 0.1, g: 0.3 });
+  }),
+  hit_flesh: () => oneShot("hit_flesh", 0.07, (o, r) => {
+    tick(o, r, { f: 1700, q: 1, dur: 0.032, g: 0.95 });
+    thud(o, r, { f: 240, dur: 0.05, g: 0.25 });
+  }),
+  hit_armor: () => oneShot("hit_armor", 0.09, (o, r) => {
+    tick(o, r, { f: 3300, q: 2, dur: 0.04, g: 0.85 });
+    const w = white(r, secs(0.08));
+    seg(o, env(comb(bp(w, 4200, 2.5), 1.9, 0.55), { attack: 0.001, tau: 0.02 }), 0, 0.4);
+  }),
+  armor_break: () => oneShot("armor_break", 0.5, (o, r) => {
+    tick(o, r, { f: 5000, q: 1, dur: 0.04, g: 0.7, type: "highpass" });
+    tick(o, r, { at: 0.02, f: 2100, q: 1.5, dur: 0.05, g: 0.5 });
+    grains(o, r, { count: 26, fMin: 2800, fMax: 7500, dur: 0.3, g: 0.55 });
+  }),
+  hit_headshot: () => oneShot("hit_headshot", 0.14, (o, r) => {
+    const w = white(r, secs(0.1));
+    seg(o, env(lp(w, 900), { attack: 0.001, tau: 0.028 }), 0, 0.95);
+    tick(o, r, { at: 0.002, f: 4300, q: 2.5, dur: 0.03, g: 0.7 });
+  }),
+  kill_confirm: () => oneShot("kill_confirm", 0.22, (o, r) => {
+    seg(o, sineConst(65, 0.2, { tau: 0.035 }), 0, 0.95);
+    tick(o, r, { f: 1700, q: 1, dur: 0.032, g: 0.6 });
+  }),
+  squad_wipe: () => oneShot("squad_wipe", 0.65, (o, r) => {
+    seg(o, sineConst(65, 0.3, { tau: 0.05 }), 0, 0.9);
+    tick(o, r, { f: 1700, q: 1, dur: 0.032, g: 0.65 });
+    tick(o, r, { at: 0.09, f: 1700, q: 1, dur: 0.032, g: 0.5 });
+    tick(o, r, { at: 0.18, f: 2300, q: 1.5, dur: 0.04, g: 0.45 });
+    grains(o, r, { at: 0.05, count: 8, fMin: 4000, fMax: 7500, dur: 0.25, g: 0.18 });
+  }),
+  plate_pull: () => oneShot("plate_pull", 0.34, (o, r) => {
+    const w = white(r, secs(0.32));
+    const src = bp(w, 1300, 1.1);
+    const gate = lp(white(r, src.length), 38);
+    const e = env(src, { attack: 0.01, tau: 0.13 });
+    for (let i = 0; i < e.length; i++) {
+      const g = 0.3 + 0.7 * Math.max(0, Math.min(1, 0.5 + gate[i] * 2.2));
+      o[i] += e[i] * g * 0.85;
+    }
+  }),
+  plate_shove: () => oneShot("plate_shove", 0.24, (o, r) => {
+    thud(o, r, { f: 200, dur: 0.16, g: 0.85 });
+    slideNoise(o, r, { f: 700, q: 1, dur: 0.14, g: 0.3, tau: 0.06 });
+  }),
+  plate_lock: () => oneShot("plate_lock", 0.14, (o, r) => {
+    tick(o, r, { f: 2600, q: 2, dur: 0.04, g: 0.85 });
+    tick(o, r, { at: 0.015, f: 3900, q: 2.5, dur: 0.03, g: 0.5 });
+    thud(o, r, { at: 0.005, f: 320, dur: 0.06, g: 0.4 });
+  }),
+  stim_inject: () => oneShot("stim_inject", 0.45, (o, r) => {
+    const w = white(r, secs(0.42));
+    seg(o, env(hp(w, 3800), { attack: 0.02, tau: 0.13 }), 0, 0.5);
+    tick(o, r, { at: 0.03, f: 1500, q: 2, dur: 0.03, g: 0.5 });
+    thud(o, r, { at: 0.06, f: 240, dur: 0.08, g: 0.3 });
+  }),
+  suv_idle: () => engineLoop("suv_idle", { pps: 35, formantF: 320, formantG: 0.5, puffHz: 650, jitter: 0.03 }),
+  suv_rev: () => engineLoop("suv_rev", { pps: 120, formantF: 430, formantG: 0.45, puffHz: 900, jitter: 0.02 }),
+  atv_loop: () => engineLoop("atv_loop", { pps: 47, formantF: 500, formantG: 0.35, puffHz: 800, barkF: 720, jitter: 0.05, missEvery: 7 }),
+  tire_skid: () => tireSkidLoop("tire_skid"),
+  car_crash: () => oneShot("car_crash", 0.85, (o, r) => {
+    thud(o, r, { f: 300, dur: 0.3, g: 1.0 });
+    const w = white(r, secs(0.4));
+    seg(o, env(comb(bp(w, 1800, 1.4), 3, 0.55), { attack: 0.001, tau: 0.12 }), 0, 0.8);
+    grains(o, r, { count: 16, fMin: 2400, fMax: 7000, dur: 0.35, g: 0.45 });
+    seg(o, sineConst(52, 0.35, { tau: 0.12 }), 0, 0.6);
+  }),
+  car_door: () => oneShot("car_door", 0.16, (o, r) => {
+    thud(o, r, { f: 170, dur: 0.1, g: 0.95 });
+    tick(o, r, { at: 0.012, f: 2100, q: 2, dur: 0.03, g: 0.5 });
+  }),
+  explosion_close: () => explosion("explosion_close", true),
+  explosion_far: () => explosion("explosion_far", false),
+  molotov_shatter: () => oneShot("molotov_shatter", 0.85, (o, r) => {
+    grains(o, r, { count: 18, fMin: 3000, fMax: 8000, dur: 0.2, g: 0.55 });
+    tick(o, r, { f: 4800, q: 1, dur: 0.04, g: 0.7, type: "highpass" });
+    slideNoise(o, r, { at: 0.03, f: 750, q: 0.9, dur: 0.7, g: 0.6, tau: 0.3 });
+  }),
+  fire_loop: () => fireLoop("fire_loop"),
+  smoke_hiss: () => oneShot("smoke_hiss", 1.7, (o, r) => {
+    const w = white(r, secs(1.65));
+    seg(o, env(bp(w, 4200, 0.8), { attack: 0.3, tau: 1.4 }), 0, 0.5);
+  }),
+  flash_bang: () => oneShot("flash_bang", 0.75, (o, r) => {
+    const w = white(r, secs(0.2));
+    seg(o, env(hp(w, 1800), { attack: 0.0005, tau: 0.008 }), 0, 1.0);
+    seg(o, env(bp(w, 900, 1), { attack: 0.001, tau: 0.05 }), 0, 0.5);
+    seg(o, sineConst(3200, 0.65, { tau: 0.22 }), 0, 0.34);
+  }),
+  glass_crack: () => oneShot("glass_crack", 0.2, (o, r) => {
+    tick(o, r, { f: 5200, q: 1, dur: 0.04, g: 0.65, type: "highpass" });
+    grains(o, r, { count: 7, fMin: 3200, fMax: 6800, dur: 0.09, g: 0.6 });
+  }),
+  glass_shatter: () => oneShot("glass_shatter", 0.7, (o, r) => {
+    tick(o, r, { f: 4800, q: 1, dur: 0.05, g: 0.8, type: "highpass" });
+    grains(o, r, { count: 30, fMin: 2600, fMax: 8200, dur: 0.45, g: 0.55 });
+    thud(o, r, { f: 500, dur: 0.08, g: 0.3 });
+  }),
+  door_bash: () => oneShot("door_bash", 0.55, (o, r) => {
+    thud(o, r, { f: 170, dur: 0.2, g: 1.0 });
+    tick(o, r, { at: 0.01, f: 700, q: 1.2, dur: 0.05, g: 0.6 });
+    grains(o, r, { at: 0.02, count: 14, fMin: 900, fMax: 3200, dur: 0.3, g: 0.5, q: 2.5 });
+  }),
+  door_open: () => oneShot("door_open", 0.85, (o, r) => {
+    tick(o, r, { f: 1900, q: 2, dur: 0.03, g: 0.5 });
+    creak(o, r, { f: 560, q: 6, dur: 0.7, g: 0.5 });
+    tick(o, r, { at: 0.55, f: 1500, q: 2, dur: 0.03, g: 0.3 });
+  }),
+  crate_hum: () => crateHumLoop("crate_hum"),
+  crate_open: () => oneShot("crate_open", 1.05, (o, r) => {
+    tick(o, r, { f: 1600, q: 2, dur: 0.03, g: 0.6 });
+    thud(o, r, { at: 0.05, f: 230, dur: 0.14, g: 0.7 });
+    creak(o, r, { at: 0.08, f: 480, q: 5, dur: 0.3, g: 0.4 });
+    thud(o, r, { at: 0.4, f: 180, dur: 0.1, g: 0.5 });
+  }),
+  ping_normal: () => oneShot("ping_normal", 0.28, (o) => {
+    seg(o, sineConst(1240, 0.24, { tau: 0.06 }), 0, 0.5);
+  }),
+  ping_enemy: () => oneShot("ping_enemy", 0.4, (o) => {
+    seg(o, sineConst(880, 0.12, { tau: 0.04 }), 0, 0.55);
+    seg(o, sineConst(880, 0.18, { tau: 0.05 }), 0.13, 0.55);
+  }),
+  footstep_concrete: () => oneShot("footstep_concrete", 0.14, (o, r) => {
+    tick(o, r, { f: 1850, q: 1, dur: 0.035, g: 0.85 });
+    thud(o, r, { f: 500, dur: 0.05, g: 0.3 });
+    tick(o, r, { at: 0.045, f: 1250, q: 1.2, dur: 0.03, g: 0.4 });
+  }),
+  footstep_dirt: () => oneShot("footstep_dirt", 0.18, (o, r) => {
+    const w = white(r, secs(0.16));
+    seg(o, env(lp(w, 520), { attack: 0.003, tau: 0.05 }), 0, 0.75);
+    grains(o, r, { at: 0.02, count: 5, fMin: 400, fMax: 950, dur: 0.06, g: 0.3, q: 1.5 });
+    thud(o, r, { f: 140, dur: 0.07, g: 0.35 });
+  }),
+  uav_ping: () => oneShot("uav_ping", 0.75, (o) => {
+    seg(o, sineConst(1450, 0.65, { tau: 0.18 }), 0, 0.45);
+    seg(o, sineConst(1450, 0.45, { tau: 0.15 }), 0.22, 0.2);
+  }),
+};
+
+const LOOPS = new Set(["suv_idle", "suv_rev", "atv_loop", "tire_skid", "fire_loop", "crate_hum"]);
+const SLOTS = Object.keys(RENDERERS).sort();
+
+/* ------------------------------------------------------------------ output */
+
+function writeWav(path, buf) {
+  const n = buf.length;
+  const data = new ArrayBuffer(44 + n * 2);
+  const v = new DataView(data);
+  const wstr = (off, s) => {
+    for (let i = 0; i < s.length; i++) v.setUint8(off + i, s.charCodeAt(i));
+  };
+  wstr(0, "RIFF");
+  v.setUint32(4, 36 + n * 2, true);
+  wstr(8, "WAVEfmt ");
+  v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true);
+  v.setUint16(22, 1, true);
+  v.setUint32(24, SR, true);
+  v.setUint32(28, SR * 2, true);
+  v.setUint16(32, 2, true);
+  v.setUint16(34, 16, true);
+  wstr(36, "data");
+  v.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) {
+    const s = Math.max(-32768, Math.min(32767, Math.round(buf[i] * 32767)));
+    v.setInt16(44 + i * 2, s, true);
+  }
+  writeFileSync(path, new Uint8Array(data));
+}
+
+function findFfmpeg() {
+  const env = process.env.FFMPEG_PATH;
+  const candidates = [
+    env,
+    "ffmpeg",
+    join(OUT, "..", "..", "node_modules", ".bin", "ffmpeg"),
+  ].filter(Boolean);
+  for (const c of candidates) {
+    const r = spawnSync(c, ["-version"], { encoding: "utf8" });
+    if (r.status === 0) return c;
+  }
+  return null;
+}
+
+const ffmpeg = findFfmpeg();
+const manifest = [];
+
+for (const slot of SLOTS) {
+  const buf = RENDERERS[slot]();
+  const wavPath = join(OUT, `${slot}.wav`);
+  writeWav(wavPath, buf);
+  const entry = { slot, loop: LOOPS.has(slot), wav: statSync(wavPath).size };
+  if (ffmpeg) {
+    const mp3 = join(OUT, `${slot}.mp3`);
+    let r = spawnSync(ffmpeg, ["-y", "-v", "error", "-i", wavPath, "-ac", "1", "-ar", String(SR), "-codec:a", "libmp3lame", "-b:a", "96k", mp3], { encoding: "utf8" });
+    if (r.status === 0) entry.mp3 = statSync(mp3).size;
+    if (LOOPS.has(slot)) {
+      const ogg = join(OUT, `${slot}.ogg`);
+      r = spawnSync(ffmpeg, ["-y", "-v", "error", "-i", wavPath, "-ac", "1", "-ar", String(SR), "-codec:a", "libvorbis", "-q:a", "5", ogg], { encoding: "utf8" });
+      if (r.status === 0) entry.ogg = statSync(ogg).size;
+    }
+    if (entry.mp3) rmSync(wavPath);
+  }
+  manifest.push(entry);
+  const parts = [entry.mp3 ? `mp3 ${(entry.mp3 / 1024).toFixed(1)}KB` : `wav ${(entry.wav / 1024).toFixed(1)}KB`];
+  if (entry.ogg) parts.push(`ogg ${(entry.ogg / 1024).toFixed(1)}KB`);
+  console.log(`${slot.padEnd(18)} ${entry.loop ? "LOOP " : "     "} ${parts.join(" + ")}`);
+}
+
+/* LICENSES.md — every asset is an original procedural bake (public domain).
+ * Build-sandbox note: outbound access to kenney.nl / freesound.org was
+ * blocked (HTTP 000), so Plan A CC0 downloads were unavailable; no
+ * third-party recordings of any license are used. */
+const totalBytes = readdirSync(OUT)
+  .filter((f) => !f.endsWith(".md"))
+  .reduce((acc, f) => acc + statSync(join(OUT, f)).size, 0);
+const fmt = ffmpeg ? (manifest[0].mp3 ? "MP3 96 kbps"+(manifest.some((m) => m.ogg) ? " (+ OGG Vorbis for loops)" : "") : "WAV") : "WAV";
+const licenses = `# mythicplay SFX licenses
+
+Every file in this directory was synthesized in-repo by the deterministic
+DSP baker \`scripts/bake-sfx.mjs\` (seeded physical models: bandpassed noise
+formants, comb-filtered mechanics, combustion pulse trains). No third-party
+recordings are used.
+
+- **Source:** Original Procedural Acoustic Bake — public domain (CC0-equivalent, authored for this project)
+- **Generator:** \`scripts/bake-sfx.mjs\` (re-run \`node scripts/bake-sfx.mjs\` to reproduce byte-identical assets)
+- **Format:** ${fmt}, mono 44.1 kHz${ffmpeg ? " (loops crossfade-wrapped for gapless playback)" : ""}
+
+Build note: outbound access to public CC0 hosts (kenney.nl, freesound.org)
+was unavailable from the build environment, so no downloaded CC0 packs were
+used; all 46 slots are original bakes.
+
+## Assets
+
+${manifest.map((m) => `- \`${m.slot}\`${m.loop ? " (loop)" : ""} — Original Procedural Acoustic Bake`).join("\n")}
+
+Total payload: ${(totalBytes / 1024).toFixed(0)} KB across ${manifest.length} slots.
+`;
+writeFileSync(join(OUT, "LICENSES.md"), licenses);
+console.log(`\n${manifest.length} slots -> ${OUT}`);
+console.log(`total public/sfx payload: ${(totalBytes / 1024).toFixed(0)} KB (${(totalBytes / 1048576).toFixed(2)} MB), ffmpeg: ${ffmpeg ?? "none (WAV)"}`);

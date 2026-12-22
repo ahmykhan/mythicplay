@@ -123,6 +123,8 @@ export class LocalPlayer {
   private stimApplied = false;
   /** silent plate timer while driving (consumables work in-vehicle, FPP viewmodels stay hidden in TPP) */
   private plateDriveT = 0;
+  private prevVehSpeed = 0;
+  private crashSfxT = 0;
   private readonly stimVm = createStimViewmodel();
   private readonly plateAnim = new WarzonePlateAnimation();
   aimT = 0;
@@ -709,6 +711,8 @@ export class LocalPlayer {
       this.pitch = 0;
       me.pos.copy(v.pos);
       this.d.audio.ignition();
+      this.prevVehSpeed = 0;
+      this.crashSfxT = 0;
     } else {
       v.seatWorld(idx, 0, me.pos);
       this.d.audio.swap();
@@ -756,7 +760,15 @@ export class LocalPlayer {
       if (input.lookSource !== "mouse") this.yaw += wrapAngle(me.yaw - this.yaw) * Math.min(1, dt * 2);
       this.leanAlpha = 0;
       // engine note follows road speed (gears) + throttle load; tires screech on drift
-      audio.engine(Math.min(1, v.speed / 19), 1, 0, 0, Math.max(0, move.y));
+      const spdNow = Math.abs(v.speed);
+      const spdDrop = this.prevVehSpeed - spdNow;
+      this.crashSfxT -= dt;
+      if (spdDrop > 5 && this.crashSfxT <= 0) {
+        audio.carCrash(Math.min(1, spdDrop / 14));
+        this.crashSfxT = 0.7;
+      }
+      this.prevVehSpeed = spdNow;
+      audio.engine(Math.min(1, v.speed / 19), 1, 0, 0, Math.max(0, move.y), v.kind);
       audio.screech(v.driftAmt, 1, 0, 0);
     } else {
       const sd = v.spec.seats[me.seat];
@@ -819,6 +831,8 @@ export class LocalPlayer {
       me.pos.copy(v.pos);
       this.leanAlpha = 0;
       this.d.audio.ignition();
+      this.prevVehSpeed = 0;
+      this.crashSfxT = 0;
       this.d.audio.reload();
     } else {
       this.leanAlpha = v.spec.seats[seat].arcHalf === Infinity ? 1 : 0;
@@ -881,6 +895,7 @@ export class LocalPlayer {
       this.d.audio.engine(0, 0);
       this.d.audio.screech(0, 0);
     }
+    this.d.audio.carDoor();
     if (this.plateT >= 0) {
       this.plateAnim.start(true); // resume plating visibly now we're back in FPP
       this.plateDriveT = 0;
@@ -1282,7 +1297,7 @@ export class LocalPlayer {
       this.step += me.speed * dt;
       if (this.step > (this.tacSprint ? 2.7 : this.sprinting ? 2.4 : 1.9)) {
         this.step = 0;
-        audio.step(me.stance === 1 ? 0.4 : 1, 0, this.tacSprint ? 1.25 : this.sprinting ? 1.08 : 0.92);
+        audio.step(me.stance === 1 ? 0.4 : 1, 0, this.tacSprint ? 1.25 : this.sprinting ? 1.08 : 0.92, !world.isInside(me.pos.x, me.pos.z));
         if (world.nearestShatteredGlass(me.pos.x, me.pos.z) < 1.4) audio.glassTick(0.8, 0);
       }
     }

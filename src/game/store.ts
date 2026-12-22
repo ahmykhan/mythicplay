@@ -80,6 +80,16 @@ export interface Settings {
   brMode: "solos" | "duos";
   /** Resurgence: eliminated fighters redeploy after 12s in the early circles */
   resurgence: boolean;
+  /** master volume 0..1 */
+  volMaster: number;
+  /** effects (SFX bus) volume 0..1 */
+  volSfx: number;
+  /** vehicle bus volume 0..1 */
+  volVeh: number;
+  /** master-bus EQ preset */
+  audioPreset: "boost_high" | "balanced";
+  /** quick mute (key 0), independent of the Sound switch */
+  muted: boolean;
 }
 
 export type PopKind = "armor" | "elim" | "head" | "long" | "multi" | "info";
