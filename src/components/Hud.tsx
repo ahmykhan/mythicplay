@@ -175,10 +175,20 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
           }}
         >
           <div
-            className="scope-lens absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2"
-            style={{ width: `${OPTICS[hud.optic].lens}vmin`, height: `${OPTICS[hud.optic].lens}vmin` }}
+            className="scope-lens absolute left-1/2 top-1/2"
+            style={{
+              width: `${OPTICS[hud.optic].lens}vmin`,
+              height: `${OPTICS[hud.optic].lens}vmin`,
+              transform: `translate(calc(-50% + ${hud.scopeSwayX.toFixed(1)}px), calc(-50% + ${hud.scopeSwayY.toFixed(1)}px))`,
+            }}
           />
-          <svg className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2" width={`${OPTICS[hud.optic].lens}vmin`} height={`${OPTICS[hud.optic].lens}vmin`} viewBox="0 0 100 100">
+          <svg
+            className="absolute left-1/2 top-1/2"
+            style={{ transform: `translate(calc(-50% + ${hud.scopeSwayX.toFixed(1)}px), calc(-50% + ${hud.scopeSwayY.toFixed(1)}px))` }}
+            width={`${OPTICS[hud.optic].lens}vmin`}
+            height={`${OPTICS[hud.optic].lens}vmin`}
+            viewBox="0 0 100 100"
+          >
             <g stroke="rgba(0,0,0,0.85)" strokeWidth="0.3">
               <line x1="0" y1="50" x2="42" y2="50" />
               <line x1="58" y1="50" x2="100" y2="50" />
@@ -201,30 +211,26 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
       <div
         ref={crosshairRef}
         data-target="0"
-        className={cn(
-          "crosshair",
-          weapon === "shotgun" && "crosshair-ring",
-          (hud.scoped || hud.aiming || !onFoot || hud.downed >= 0) && "opacity-0",
-        )}
+        className={cn("crosshair", weapon === "shotgun" && "crosshair-ring")}
+        style={{
+          opacity:
+            hud.scoped || !onFoot || hud.downed >= 0
+              ? 0
+              : Math.min(1, Math.max(0, 1 - (hud.aimK - 0.35) / 0.35)),
+        }}
       >
         <i /><i /><i /><i /><b />
       </div>
 
-      {onFoot && hud.aiming && !hud.scoped && hud.downed < 0 && OPTICS[hud.optic].overlay === "dot" && (
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-          <div className="reddot">
-            <span />
-          </div>
-        </div>
-      )}
-      {onFoot && hud.aiming && !hud.scoped && hud.downed < 0 && OPTICS[hud.optic].overlay === "holo" && (
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-          <svg width="68" height="68" viewBox="0 0 64 64" className="opacity-90">
-            <circle cx="32" cy="32" r="15" fill="none" stroke="#ff5040" strokeWidth="2.5" />
-            <circle cx="32" cy="32" r="2.2" fill="#ff5040" />
-            <path d="M32 1v11M32 52v11M1 32h11M52 32h11" stroke="#ff5040" strokeWidth="2" />
-          </svg>
-        </div>
+      {/* 2x: clean look-through the hollow 3D tube — only a whisper of edge vignette */}
+      {onFoot && hud.aiming && !hud.scoped && hud.downed < 0 && hud.optic === "2x" && (
+        <div
+          className="pointer-events-none absolute inset-0"
+          style={{
+            opacity: hud.aimK * 0.6,
+            background: "radial-gradient(circle at 50% 50%, transparent 58%, rgba(0,0,0,0.34) 100%)",
+          }}
+        />
       )}
 
       {hud.marker && (

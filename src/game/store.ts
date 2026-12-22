@@ -167,6 +167,8 @@ export interface HudState {
   optic: OpticId;
   /** 0..1 scope overlay fade */
   scopeK: number;
+  scopeSwayX: number;
+  scopeSwayY: number;
   /** raw ADS blend 0..1 */
   aimK: number;
   stance: number;

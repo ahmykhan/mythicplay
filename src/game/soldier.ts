@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import type { WeaponId } from "./config";
+import { WEAPON_OPTICS, type OpticId, type WeaponId } from "./config";
 import { gunSkinGeometry } from "./cosmetics";
 import { MUZZLE_Z, PALETTES, ball, box, characterMaterial, cyl, gunMaterial, headgear, headgearStyle, merge, type HeadStyle, type Palette, type SoldierKind } from "./models";
 import { clamp, damp, lerp } from "./utils";
@@ -205,6 +205,7 @@ export class Soldier {
   private readonly kind: SoldierKind;
   private weapon: WeaponId = "rifle";
   private gunSkinId = "standard";
+  private optic: OpticId = "reddot";
   private phase = Math.random() * 6;
   private amp = 0;
   private kick = 0;
@@ -265,8 +266,19 @@ export class Soldier {
 
   setWeapon(id: WeaponId) {
     this.weapon = id;
-    this.gun.geometry = gunSkinGeometry(id, this.gunSkinId);
+    this.optic = WEAPON_OPTICS[id];
+    this.refreshGun();
     this.muzzle.position.set(0, 0.015, MUZZLE_Z[id]);
+  }
+
+  /** Fitted optic housing on the third-person gun. */
+  setOptic(optic: OpticId) {
+    this.optic = optic;
+    this.refreshGun();
+  }
+
+  private refreshGun() {
+    this.gun.geometry = gunSkinGeometry(this.weapon, this.gunSkinId, this.optic);
   }
 
   /** Swap this soldier's outfit (palette, headwear, ghillie shag); cached per outfit, so switching back is free. */
@@ -288,7 +300,7 @@ export class Soldier {
   /** Apply a gun skin; future weapon switches keep it. */
   applyGunSkin(skinId: string) {
     this.gunSkinId = skinId;
-    this.gun.geometry = gunSkinGeometry(this.weapon, skinId);
+    this.refreshGun();
   }
 
   setShadows(on: boolean) {

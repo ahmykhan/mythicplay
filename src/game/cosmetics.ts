@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import type { WeaponId } from "./config";
+import type { OpticId, WeaponId } from "./config";
 import { gunGeometry, PALETTES, type HeadStyle, type Palette, type SoldierKind } from "./models";
 
 /**
@@ -129,11 +129,11 @@ const BASE_ROLES: { key: keyof GunSkinDef["map"]; bases: number[] }[] = [
 
 const skinCache = new Map<string, Geo>();
 
-export function gunSkinGeometry(weapon: WeaponId, skinId: string | undefined): Geo {
+export function gunSkinGeometry(weapon: WeaponId, skinId: string | undefined, optic: OpticId = "iron", bare = false): Geo {
   const skin = gunSkinById(skinId);
-  const base = gunGeometry(weapon);
+  const base = gunGeometry(weapon, optic, bare);
   if (skin.id === "standard") return base;
-  const key = `${weapon}:${skin.id}`;
+  const key = `${weapon}:${skin.id}:${optic}:${bare ? 1 : 0}`;
   let g = skinCache.get(key);
   if (g) return g;
   g = base.clone();

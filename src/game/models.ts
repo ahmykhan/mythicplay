@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
-import type { EnemyKind, WeaponId } from "./config";
+import type { EnemyKind, OpticId, WeaponId } from "./config";
+import * as Tex from "./textures";
 
 export type V3 = [number, number, number];
 type Geo = THREE.BufferGeometry;
@@ -206,11 +207,76 @@ const GUN_METAL = 0x3a3d40;
 const GUN_WOOD = 0x74461f;
 export const MUZZLE_Z: Record<WeaponId, number> = { rifle: 0.67, smg: 0.47, shotgun: 0.6, sniper: 0.94 };
 
-const gunCache = new Map<WeaponId, Geo>();
-export function gunGeometry(id: WeaponId): Geo {
-  let g = gunCache.get(id);
+/** Per-weapon rail height and iron-sight anchor (front-post tip) in gun space. */
+export const GUN_SIGHTS: Record<WeaponId, { railY: number; iron: V3; opticZ: number }> = {
+  rifle: { railY: 0.082, iron: [0, 0.117, 0.42], opticZ: 0 },
+  smg: { railY: 0.084, iron: [0, 0.12, 0.3], opticZ: 0 },
+  shotgun: { railY: 0.079, iron: [0, 0.116, 0.54], opticZ: 0.02 },
+  sniper: { railY: 0.07, iron: [0, 0.115, 0.5], opticZ: 0.02 },
+};
+
+/** Optic tube dimensions per tier (shared by the first-person hollow build and the soldier housing). */
+export const OPTIC_TUBES: Record<Exclude<OpticId, "iron">, { r: number; len: number; lift: number }> = {
+  reddot: { r: 0.018, len: 0.05, lift: 0.04 },
+  holo: { r: 0.022, len: 0.06, lift: 0.046 },
+  "2x": { r: 0.024, len: 0.135, lift: 0.05 },
+  "3x": { r: 0.027, len: 0.15, lift: 0.052 },
+  "4x": { r: 0.029, len: 0.165, lift: 0.055 },
+  "8x": { r: 0.033, len: 0.19, lift: 0.055 },
+};
+
+/** Folded flip-up backup sights lying flush on the rail while an optic is fitted. */
+function foldedBuis(railY: number, zRear: number, zFront: number): Geo[] {
+  return [
+    box(0.03, 0.014, 0.05, GUN_METAL, [0, railY + 0.006, zRear]),
+    box(0.03, 0.014, 0.05, GUN_METAL, [0, railY + 0.006, zFront]),
+  ];
+}
+
+/** Simple painted optic housing for third-person models (first person uses the hollow buildOptic). */
+function opticHousing(railY: number, zc: number, optic: OpticId): Geo[] {
+  if (optic === "iron") return [];
+  const t = OPTIC_TUBES[optic];
+  const x90: V3 = [Math.PI / 2, 0, 0];
+  const cy = railY + t.lift;
+  const mountH = Math.max(0.008, t.lift - t.r * 0.35);
+  return [
+    box(0.026, mountH, Math.min(0.075, t.len * 0.55), GUN_DARK, [0, railY + mountH / 2, zc]),
+    cyl(t.r, t.r * 0.96, t.len, GUN_DARK, [0, cy, zc], x90, 14),
+    cyl(t.r * 0.9, t.r * 0.9, 0.005, 0x35566b, [0, cy, zc - t.len / 2 + 0.003], x90, 14),
+    cyl(t.r * 0.85, t.r * 0.85, 0.005, 0x1c2229, [0, cy, zc + t.len / 2 - 0.003], x90, 14),
+  ];
+}
+
+const gunCache = new Map<string, Geo>();
+
+/**
+ * Painted gun body in gun space (+Z toward the muzzle), built for the fitted
+ * optic: iron sights exist only with optic="iron" (otherwise folded backups
+ * lie flat so nothing pokes into the lens); bare=true omits the optic
+ * housing because the first-person hollow optic group replaces it.
+ */
+export function gunGeometry(id: WeaponId, optic: OpticId = "iron", bare = false): Geo {
+  const key = `${id}|${optic}|${bare ? 1 : 0}`;
+  let g = gunCache.get(key);
   if (g) return g;
   const x90: V3 = [Math.PI / 2, 0, 0];
+  const sight = GUN_SIGHTS[id];
+  const irons = optic === "iron";
+  const top: Geo[] = irons ? [] : foldedBuis(sight.railY, sight.opticZ - 0.035, sight.opticZ + 0.035);
+  if (!bare && !irons) {
+    if (id === "sniper" && optic === "8x") {
+      top.push(
+        cyl(0.037, 0.037, 0.28, GUN_DARK, [0, 0.125, 0.02], x90, 10),
+        cyl(0.05, 0.045, 0.07, GUN_DARK, [0, 0.125, 0.18], x90, 10),
+        cyl(0.046, 0.042, 0.06, GUN_DARK, [0, 0.125, -0.13], x90, 10),
+        box(0.025, 0.05, 0.03, GUN_DARK, [0, 0.08, -0.06]),
+        box(0.025, 0.05, 0.03, GUN_DARK, [0, 0.08, 0.1]),
+      );
+    } else {
+      top.push(...opticHousing(sight.railY, sight.opticZ, optic));
+    }
+  }
   if (id === "rifle") {
     g = merge([
       box(0.075, 0.11, 0.42, GUN_DARK, [0, 0, 0]),
@@ -222,9 +288,14 @@ export function gunGeometry(id: WeaponId): Geo {
       box(0.06, 0.085, 0.2, 0x6e6248, [0, -0.01, -0.3]),
       box(0.066, 0.15, 0.045, GUN_DARK, [0, -0.035, -0.41]),
       box(0.05, 0.028, 0.09, GUN_METAL, [0, 0.068, 0]),
-      box(0.012, 0.042, 0.028, GUN_METAL, [0.027, 0.098, -0.01]),
-      box(0.012, 0.042, 0.028, GUN_METAL, [-0.027, 0.098, -0.01]),
-      box(0.01, 0.062, 0.016, GUN_METAL, [0, 0.084, 0.42]),
+      ...top,
+      ...(irons
+        ? [
+            box(0.012, 0.042, 0.028, GUN_METAL, [0.027, 0.098, -0.01]),
+            box(0.012, 0.042, 0.028, GUN_METAL, [-0.027, 0.098, -0.01]),
+            box(0.01, 0.062, 0.016, GUN_METAL, [0, 0.084, 0.42]),
+          ]
+        : []),
     ]);
   } else if (id === "smg") {
     g = merge([
@@ -236,9 +307,14 @@ export function gunGeometry(id: WeaponId): Geo {
       box(0.045, 0.05, 0.2, GUN_METAL, [0, 0.01, -0.26]),
       box(0.05, 0.13, 0.04, GUN_DARK, [0, -0.02, -0.37]),
       box(0.045, 0.025, 0.07, GUN_METAL, [0, 0.072, 0]),
-      box(0.011, 0.04, 0.024, GUN_METAL, [0.024, 0.102, -0.008]),
-      box(0.011, 0.04, 0.024, GUN_METAL, [-0.024, 0.102, -0.008]),
-      box(0.01, 0.055, 0.015, GUN_METAL, [0, 0.09, 0.3]),
+      ...top,
+      ...(irons
+        ? [
+            box(0.011, 0.04, 0.024, GUN_METAL, [0.024, 0.102, -0.008]),
+            box(0.011, 0.04, 0.024, GUN_METAL, [-0.024, 0.102, -0.008]),
+            box(0.01, 0.055, 0.015, GUN_METAL, [0, 0.09, 0.3]),
+          ]
+        : []),
     ]);
   } else if (id === "shotgun") {
     g = merge([
@@ -249,9 +325,14 @@ export function gunGeometry(id: WeaponId): Geo {
       box(0.05, 0.13, 0.065, GUN_DARK, [0, -0.11, -0.12], [0.3, 0, 0]),
       box(0.065, 0.11, 0.24, GUN_DARK, [0, -0.02, -0.3]),
       box(0.045, 0.025, 0.07, GUN_METAL, [0, 0.067, 0.02]),
-      box(0.011, 0.04, 0.024, GUN_METAL, [0.024, 0.097, 0.012]),
-      box(0.011, 0.04, 0.024, GUN_METAL, [-0.024, 0.097, 0.012]),
-      box(0.012, 0.052, 0.014, GUN_METAL, [0, 0.089, 0.54]),
+      ...top,
+      ...(irons
+        ? [
+            box(0.011, 0.04, 0.024, GUN_METAL, [0.024, 0.097, 0.012]),
+            box(0.011, 0.04, 0.024, GUN_METAL, [-0.024, 0.097, 0.012]),
+            box(0.012, 0.052, 0.014, GUN_METAL, [0, 0.089, 0.54]),
+          ]
+        : []),
     ]);
   } else {
     g = merge([
@@ -259,17 +340,88 @@ export function gunGeometry(id: WeaponId): Geo {
       box(0.065, 0.13, 0.27, GUN_WOOD, [0, -0.055, -0.32], [-0.12, 0, 0]),
       box(0.06, 0.06, 0.3, GUN_METAL, [0, 0.04, 0.02]),
       cyl(0.017, 0.017, 0.58, GUN_METAL, [0, 0.03, 0.66], x90),
-      cyl(0.037, 0.037, 0.28, GUN_DARK, [0, 0.125, 0.02], x90, 10),
-      cyl(0.05, 0.045, 0.07, GUN_DARK, [0, 0.125, 0.18], x90, 10),
-      cyl(0.046, 0.042, 0.06, GUN_DARK, [0, 0.125, -0.13], x90, 10),
-      box(0.025, 0.05, 0.03, GUN_DARK, [0, 0.08, -0.06]),
-      box(0.025, 0.05, 0.03, GUN_DARK, [0, 0.08, 0.1]),
       cyl(0.012, 0.012, 0.1, GUN_METAL, [-0.07, 0.02, -0.04], [0, 0, Math.PI / 2]),
       ball(0.025, GUN_METAL, [-0.125, 0.02, -0.04]),
+      ...top,
+      ...(irons
+        ? [
+            box(0.012, 0.05, 0.014, GUN_METAL, [0, 0.09, 0.5]),
+            box(0.032, 0.03, 0.02, GUN_METAL, [0, 0.085, -0.08]),
+          ]
+        : []),
     ]);
   }
-  gunCache.set(id, g);
+  gunCache.set(key, g);
   return g;
+}
+
+/**
+ * First-person hollow optic: open-ended tube + slim bezel rings + tinted lens
+ * + glowing reticle quad, with the sightAnchor dead-centre in the lens. The
+ * group origin sits on the weapon's rail top; the returned anchor (in the
+ * group's local space) is what local.ts centres on screen at the optic's
+ * eye relief. Iron returns an empty group anchored at the front-post tip.
+ */
+export function buildOptic(id: WeaponId, optic: OpticId): { group: THREE.Group; sightAnchor: THREE.Object3D } {
+  const group = new THREE.Group();
+  const sight = GUN_SIGHTS[id];
+  const sightAnchor = new THREE.Object3D();
+  if (optic === "iron") {
+    sightAnchor.position.set(sight.iron[0], sight.iron[1], sight.iron[2]);
+    group.add(sightAnchor);
+    return { group, sightAnchor };
+  }
+  const t = OPTIC_TUBES[optic];
+  const cy = t.lift;
+  group.position.set(0, sight.railY, sight.opticZ);
+  const housingMat = new THREE.MeshStandardMaterial({ color: 0x1b1e22, roughness: 0.45, metalness: 0.65 });
+  const rimMat = new THREE.MeshStandardMaterial({ color: 0x2a2f36, roughness: 0.35, metalness: 0.75 });
+  // rail riser (never reaches the lens centre)
+  const mountH = Math.max(0.008, cy - t.r * 0.35);
+  const mount = new THREE.Mesh(new THREE.BoxGeometry(0.026, mountH, Math.min(0.075, t.len * 0.55)), housingMat);
+  mount.position.set(0, mountH / 2, 0);
+  group.add(mount);
+  // hollow outer tube: open-ended + DoubleSide so the inner wall renders dark — never a solid cap
+  const tube = new THREE.Mesh(
+    new THREE.CylinderGeometry(t.r, t.r * 0.96, t.len, 20, 1, true),
+    new THREE.MeshStandardMaterial({ color: 0x15181c, roughness: 0.5, metalness: 0.6, side: THREE.DoubleSide }),
+  );
+  tube.rotation.x = Math.PI / 2;
+  tube.position.set(0, cy, 0);
+  group.add(tube);
+  // slim front/rear bezel rings give the crisp circular optic rim
+  const rearRing = new THREE.Mesh(new THREE.TorusGeometry(t.r, 0.0032, 8, 24), rimMat);
+  rearRing.position.set(0, cy, t.len / 2);
+  const frontRing = new THREE.Mesh(new THREE.TorusGeometry(t.r * 0.96, 0.003, 8, 24), rimMat);
+  frontRing.position.set(0, cy, -t.len / 2);
+  group.add(rearRing, frontRing);
+  // lightly tinted clear lens glass
+  const lens = new THREE.Mesh(
+    new THREE.CircleGeometry(t.r * 0.94, 24),
+    new THREE.MeshBasicMaterial({ color: 0x9fd0ff, transparent: true, opacity: 0.1, depthWrite: false, side: THREE.DoubleSide }),
+  );
+  lens.position.set(0, cy, -t.len * 0.16);
+  lens.renderOrder = 5;
+  group.add(lens);
+  // glowing reticle centred exactly on the anchor
+  const retKind = optic === "reddot" ? "dot" : optic === "holo" ? "holo" : optic === "2x" ? "2x" : "mil";
+  const reticle = new THREE.Mesh(
+    new THREE.PlaneGeometry(t.r * 1.85, t.r * 1.85),
+    new THREE.MeshBasicMaterial({
+      map: Tex.reticleTexture(retKind),
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+    }),
+  );
+  reticle.rotation.y = Math.PI;
+  reticle.position.set(0, cy, -t.len * 0.1);
+  reticle.renderOrder = 6;
+  group.add(reticle);
+  sightAnchor.position.set(0, cy, 0);
+  group.add(sightAnchor);
+  return { group, sightAnchor };
 }
 
 export const characterMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82, metalness: 0.05 });

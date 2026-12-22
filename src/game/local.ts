@@ -5,7 +5,7 @@ import type { AudioEngine } from "./audio";
 import { MAX_ARMOR, MOVE, OPTIC_ORDER, OPTICS, PLATE_ARMOR, WEAPONS, WEAPON_OPTICS, WEAPON_ORDER, type BuyItemId, type LevelConfig, type OpticId, type WeaponId } from "./config";
 import type { Effects } from "./effects";
 import { gunSkinGeometry, type OutfitDef } from "./cosmetics";
-import { box, createStimViewmodel, merge, MUZZLE_Z } from "./models";
+import { box, buildOptic, createStimViewmodel, merge, MUZZLE_Z } from "./models";
 import type { Action, Input } from "./input";
 import type { LootType } from "./models";
 import { slotOrder, type Loadout } from "./loadout";
@@ -191,7 +191,11 @@ export class LocalPlayer {
 
   /* first-person view-model */
   private readonly view = new THREE.Group();
-  private readonly viewGun: THREE.Mesh;
+  private readonly viewGun = new THREE.Group();
+  private viewBody: THREE.Mesh | null = null;
+  private opticGroup: THREE.Group | null = null;
+  /** sight anchor in gun space (front-post tip / lens centre), refreshed by applyViewWeapon */
+  private readonly adsAnchor = new THREE.Vector3();
   private readonly viewMuzzle = new THREE.Object3D();
   /* first-person arm rigs (camera space; posed every frame in updateView) */
   private readonly armR = new THREE.Group();
@@ -265,7 +269,6 @@ export class LocalPlayer {
       me.soldier.setOutfit(cosmetics.outfit.palette, cosmetics.outfit.id, cosmetics.outfit.head, cosmetics.outfit.ghillie);
       me.soldier.applyGunSkin(cosmetics.gunSkinId);
     }
-    this.viewGun = new THREE.Mesh(gunSkinGeometry(me.weapon, this.gunSkinId), new THREE.MeshLambertMaterial({ vertexColors: true }));
     this.viewGun.scale.setScalar(0.68);
     this.viewGun.rotation.y = Math.PI; // gun space is +Z forward; the camera looks down -Z
     this.sleeveColor = cosmetics?.outfit.palette.jacket ?? 0x7d8f55;
@@ -281,7 +284,33 @@ export class LocalPlayer {
 
   /** Point the view-model at a weapon: gun geometry, muzzle anchor and gripping hands. */
   private applyViewWeapon(id: WeaponId) {
-    this.viewGun.geometry = gunSkinGeometry(id, this.gunSkinId);
+    const optic = this.optics[id];
+    // painted body (cached; bare = no housing when the hollow FP optic rides on top)
+    if (!this.viewBody) {
+      this.viewBody = new THREE.Mesh(
+        gunSkinGeometry(id, this.gunSkinId, optic, optic !== "iron"),
+        new THREE.MeshLambertMaterial({ vertexColors: true }),
+      );
+      this.viewGun.add(this.viewBody);
+    } else {
+      this.viewBody.geometry = gunSkinGeometry(id, this.gunSkinId, optic, optic !== "iron");
+    }
+    // hollow first-person optic (per-build meshes; disposed on swap)
+    if (this.opticGroup) {
+      this.viewGun.remove(this.opticGroup);
+      this.opticGroup.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (!m.isMesh) return;
+        m.geometry.dispose();
+        (m.material as THREE.Material).dispose();
+      });
+      this.opticGroup = null;
+    }
+    const built = buildOptic(id, optic);
+    this.opticGroup = built.group;
+    this.viewGun.add(built.group);
+    // sight anchor in gun space (optic-group offset + anchor offset; nothing rotates between)
+    this.adsAnchor.copy(built.group.position).add(built.sightAnchor.position);
     this.viewMuzzle.position.set(0, 0.01, -MUZZLE_Z[id] * 0.68);
     // grip anchors in view space (gun turned PI about Y and scaled by 0.68)
     const rig = HAND_RIG[id];
@@ -390,7 +419,7 @@ export class LocalPlayer {
       const mesh = o as THREE.Mesh;
       if (!mesh.isMesh) return;
       // the view gun's geometry comes from the shared cache in models.ts — never dispose it
-      if (mesh !== this.viewGun) mesh.geometry.dispose();
+      if (mesh !== this.viewBody) mesh.geometry.dispose();
       const mat = mesh.material as THREE.Material | THREE.Material[];
       (Array.isArray(mat) ? mat : [mat]).forEach((m) => m.dispose());
     });
@@ -560,10 +589,10 @@ export class LocalPlayer {
   }
 
   private updateLook(dt: number, f: LocalFrame) {
-    const { input, camera } = this.d;
+    const { input } = this.d;
     const look = input.takeLook();
     if (!this.me.alive || f.blocked) return;
-    const zoom = clamp(camera.fov / this.baseFov(), 0.2, 1);
+    const zoom = clamp(lerp(1, this.optic.sensMultiplier, this.aimT), 0.15, 1);
     const sticky = this.onTarget && input.lookSource !== "mouse" ? 0.65 : 1;
     const sens = f.sensitivity * zoom * sticky;
     this.yaw -= look.x * 0.0023 * sens;
@@ -1379,6 +1408,8 @@ export class LocalPlayer {
       // cycle this weapon's optic: iron -> red dot -> holo -> 2x -> 3x -> 4x -> 8x
       const next = OPTIC_ORDER[(OPTIC_ORDER.indexOf(this.opticId) + 1) % OPTIC_ORDER.length];
       this.optics[me.weapon] = next;
+      this.applyViewWeapon(me.weapon);
+      me.soldier.setOptic(next);
       audio.swap();
       this.d.say(OPTICS[next].name, "optic fitted", "info");
     }
@@ -2018,12 +2049,21 @@ export class LocalPlayer {
 
   /** 0..1 scope-overlay fade: fades in as the gun comes up, so the reticle never pops */
   get scopeK() {
-    return this.optic.overlay === "scope" ? smooth(clamp((this.aimT - 0.5) / 0.5, 0, 1)) : 0;
+    return this.optic.scopeMode === "2d_overlay" ? smooth(clamp((this.aimT - 0.5) / 0.5, 0, 1)) : 0;
   }
 
-  /** fully scoped in (gun hidden, breath sway) for optics that hide the gun */
+  /** fully scoped in: 3D gun + hands hidden behind the 2D scope overlay */
   get scoped() {
-    return this.optic.hideGun && this.aimT > 0.7;
+    return this.optic.scopeMode === "2d_overlay" && this.aimT >= 0.82;
+  }
+
+  /** subtle reticle drift inside the 2D scope lens (px) */
+  get scopeSwayX() {
+    return this.swayX * 26;
+  }
+
+  get scopeSwayY() {
+    return -this.swayY * 26;
   }
 
   /* -------------------------------------------------------------- camera */
@@ -2232,10 +2272,18 @@ export class LocalPlayer {
     const lower = 1 - this.raiseT;
     const v = this.view;
 
-    // hip-fire stance blended into ADS sight alignment
-    let px = lerp(0.17, 0, ads);
-    let py = lerp(-0.1, -0.08, ads);
-    let pz = lerp(-0.52, -0.42, ads);
+    // hip-fire stance blended into ADS sight alignment: the fitted sight's
+    // anchor (front-post tip / lens centre, gun space) is driven dead-centre
+    // at the optic's eye relief — every weapon/optic computed from its anchor,
+    // no shared hardcoded ADS pose. (viewGun is rotY(PI) + scale 0.68, so the
+    // anchor lands at P + 0.68*(-ax, ay, -az); solve P for (0, 0, -eyeRelief).)
+    const adsDef = this.optic;
+    const adsX = 0.68 * this.adsAnchor.x;
+    const adsY = -0.68 * this.adsAnchor.y;
+    const adsZ = 0.68 * this.adsAnchor.z - adsDef.eyeRelief;
+    let px = lerp(0.17, adsX, ads);
+    let py = lerp(-0.1, adsY, ads);
+    let pz = lerp(-0.52, adsZ, ads);
     let rx = 0;
     let ry = 0;
     let rz = 0;
@@ -2273,12 +2321,16 @@ export class LocalPlayer {
     pz += this.wallK * 0.15;
     py -= this.wallK * 0.03;
     // walk bob, look sway, recoil kick, melee punch, slide roll, landing dip
-    px += Math.cos(this.walkCycle) * 0.008 * speedK - this.meleeK * 0.12;
-    py += Math.sin(this.walkCycle * 2) * 0.012 * speedK - this.meleeK * 0.05 - this.landDip * 0.06;
-    py += Math.sin(this.armPhase) * 0.0032 * (1 - speedK); // idle breathing
-    pz += this.viewKick * 0.3 - this.meleeK * 0.25; // per-shot Z kickback (~55mm on the rifle)
-    rx += this.swayY + this.viewKick * 0.07 + this.meleeK * 0.5 + this.landDip * 0.1;
-    ry += this.swayX + this.meleeK * 0.4;
+    // in ADS the gun settles hard onto the anchor: bob/breathing nearly off,
+    // recoil kick + look sway dampened 55% so the eyepiece never slams the near plane
+    const stillK = 1 - 0.85 * ads;
+    const kickK = 1 - 0.55 * ads;
+    px += Math.cos(this.walkCycle) * 0.008 * speedK * stillK - this.meleeK * 0.12;
+    py += Math.sin(this.walkCycle * 2) * 0.012 * speedK * stillK - this.meleeK * 0.05 - this.landDip * 0.06 * (1 - ads * 0.7);
+    py += Math.sin(this.armPhase) * 0.0032 * (1 - speedK) * stillK; // idle breathing
+    pz += this.viewKick * 0.3 * kickK - this.meleeK * 0.25; // per-shot Z kickback (~55mm on the rifle)
+    rx += (this.swayY + this.viewKick * 0.07) * kickK + this.meleeK * 0.5 + this.landDip * 0.1 * (1 - ads * 0.7);
+    ry += this.swayX * kickK + this.meleeK * 0.4;
     rz += this.slideK * 0.52 + this.meleeK * 0.3;
     // plating: weapon drops down-right out of frame while the plate goes in
     const hide = this.plateAnim.weaponHideAmount;

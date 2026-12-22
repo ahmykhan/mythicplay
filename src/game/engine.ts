@@ -87,7 +87,7 @@ export class Game {
   private readonly audio = new AudioEngine();
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene = new THREE.Scene();
-  private readonly camera = new THREE.PerspectiveCamera(62, 1, 0.1, 2200);
+  private readonly camera = new THREE.PerspectiveCamera(62, 1, 0.05, 2200);
   private readonly world: World;
   private readonly effects: Effects;
   private readonly zone: Zone;
@@ -180,7 +180,7 @@ export class Game {
       voiceOn: false, voiceError: null, voiceChannel: "all", voiceTalking: false, voicePeers: [],
       friends: [], friendsBusy: false, friendInvite: null, joinCode: roomCodeFromUrl(),
       mode: "campaign", level: 1, themeName: "", score: 0, kills: 0, alive: 0, teamsAlive: 0, health: 100, armor: 0, armorAbs: 0, plateFlash: 0, uavActive: false, stimActive: false, stims: 0, uavCharges: 0, cash: 0, gasMask: 0, hasSelfRevive: false, counterActive: false, advancedUav: false, uavStack: 0, trophies: 1, buyOpen: false, buyStation: "", duos: false, redeployReady: false, respawnIn: -1, stamina: 1, armorBreakAt: 0, inGas: false, helmet: false,
-      medkits: 0, frags: 0, smokes: 0, lethal: "frag", tactical: "smoke", weapon: "rifle", arsenal: [], reload: -1, heal: -1, scoped: false, optic: "reddot", scopeK: 0, aimK: 0,
+      medkits: 0, frags: 0, smokes: 0, lethal: "frag", tactical: "smoke", weapon: "rifle", arsenal: [], reload: -1, heal: -1, scoped: false, optic: "reddot", scopeK: 0, scopeSwayX: 0, scopeSwayY: 0, aimK: 0,
       aiming: false, stance: 0, lean: 0, air: GROUND, altitude: 0, canJump: false, vehicle: null, speed: 0,
       sliding: false, sprintLock: false, doorPrompt: null, loadout: this.loadout, stateName: "idle",
       plates: 0, plating: -1, downed: -1, selfRevive: -1, reviving: false, invOpen: false, team: [],
@@ -2122,6 +2122,8 @@ export class Game {
       aiming: local.aimT > 0.35,
       optic: local.opticId,
       scopeK: local.scopeK,
+      scopeSwayX: local.scopeSwayX,
+      scopeSwayY: local.scopeSwayY,
       aimK: local.aimT,
       stance: me.stance,
       lean: me.lean,

@@ -668,3 +668,79 @@ export const puffTexture = () =>
     },
     false,
   );
+
+/* ------------------------------------------------------------ reticles */
+
+/** Glowing sight reticles drawn on transparent quads inside the 3D optics. */
+const reticleCache = new Map<string, THREE.CanvasTexture>();
+export function reticleTexture(kind: "dot" | "holo" | "2x" | "mil"): THREE.CanvasTexture {
+  let tex = reticleCache.get(kind);
+  if (tex) return tex;
+  tex = make(
+    256,
+    (g, s) => {
+      const m = s / 2;
+      const red = "rgba(255,64,40,0.95)";
+      g.shadowColor = "rgba(255,50,25,0.85)";
+      g.shadowBlur = 7;
+      g.fillStyle = red;
+      g.strokeStyle = red;
+      const dot = (x: number, y: number, r: number) => {
+        g.beginPath();
+        g.arc(x, y, r, 0, Math.PI * 2);
+        g.fill();
+      };
+      const line = (x0: number, y0: number, x1: number, y1: number, w: number) => {
+        g.lineWidth = w;
+        g.beginPath();
+        g.moveTo(x0, y0);
+        g.lineTo(x1, y1);
+        g.stroke();
+      };
+      if (kind === "dot") {
+        dot(m, m, 7);
+      } else if (kind === "holo") {
+        g.lineWidth = 7;
+        g.beginPath();
+        g.arc(m, m, 54, 0, Math.PI * 2);
+        g.stroke();
+        dot(m, m, 7.5);
+        line(m, m - 92, m, m - 64, 7);
+        line(m, m + 64, m, m + 92, 7);
+        line(m - 92, m, m - 64, m, 7);
+        line(m + 64, m, m + 92, m, 7);
+      } else if (kind === "2x") {
+        // Warzone-style illuminated chevron over a fine cross with mil ticks
+        g.lineWidth = 7;
+        g.beginPath();
+        g.moveTo(m - 30, m - 66);
+        g.lineTo(m, m - 36);
+        g.lineTo(m + 30, m - 66);
+        g.stroke();
+        line(m - 86, m, m - 22, m, 5);
+        line(m + 22, m, m + 86, m, 5);
+        line(m, m + 22, m, m + 90, 5);
+        dot(m, m, 6);
+        for (const dx of [-44, -24, 24, 44]) dot(m + dx, m + 46, 3);
+        dot(m, m + 46, 3);
+      } else {
+        // mil-dot precision reticle for the high-zoom tubes
+        g.shadowBlur = 4;
+        line(6, m, m - 12, m, 3);
+        line(m + 12, m, s - 6, m, 3);
+        line(m, 6, m, m - 12, 3);
+        line(m, m + 12, m, s - 6, 3);
+        for (const o of [28, 56, 84]) {
+          dot(m - o, m, 2.6);
+          dot(m + o, m, 2.6);
+          dot(m, m - o, 2.6);
+          dot(m, m + o, 2.6);
+        }
+        dot(m, m, 4);
+      }
+    },
+    false,
+  );
+  reticleCache.set(kind, tex);
+  return tex;
+}

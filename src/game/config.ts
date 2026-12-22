@@ -71,16 +71,24 @@ export interface OpticDef {
   lens: number;
   /** hide the view-model gun once fully scoped in */
   hideGun: boolean;
+  /** nominal magnification vs hip FOV */
+  zoomFactor: number;
+  /** metres from the eye to the sight anchor (front-post tip / lens centre) at full ADS */
+  eyeRelief: number;
+  /** look-sensitivity multiplier at full ADS */
+  sensMultiplier: number;
+  /** iron: aligned iron sights · 3d_optic: hollow look-through tube · 2d_overlay: HUD scope at full ADS */
+  scopeMode: "iron" | "3d_optic" | "2d_overlay";
 }
 
 export const OPTICS: Record<OpticId, OpticDef> = {
-  iron: { name: "IRON SIGHTS", fov: 55, overlay: "none", lens: 0, hideGun: false },
-  reddot: { name: "RED DOT", fov: 55, overlay: "dot", lens: 0, hideGun: false },
-  holo: { name: "HOLO", fov: 49, overlay: "holo", lens: 0, hideGun: false },
-  "2x": { name: "2X SCOPE", fov: 37, overlay: "scope", lens: 88, hideGun: false },
-  "3x": { name: "3X SCOPE", fov: 28, overlay: "scope", lens: 82, hideGun: true },
-  "4x": { name: "4X SCOPE", fov: 21, overlay: "scope", lens: 77, hideGun: true },
-  "8x": { name: "8X SNIPER", fov: 16, overlay: "scope", lens: 70, hideGun: true },
+  iron: { name: "IRON SIGHTS", fov: 55, overlay: "none", lens: 0, hideGun: false, zoomFactor: 1.2, eyeRelief: 0.52, sensMultiplier: 0.83, scopeMode: "iron" },
+  reddot: { name: "RED DOT", fov: 55, overlay: "dot", lens: 0, hideGun: false, zoomFactor: 1.3, eyeRelief: 0.24, sensMultiplier: 0.77, scopeMode: "3d_optic" },
+  holo: { name: "HOLO", fov: 49, overlay: "holo", lens: 0, hideGun: false, zoomFactor: 1.4, eyeRelief: 0.24, sensMultiplier: 0.71, scopeMode: "3d_optic" },
+  "2x": { name: "2X SCOPE", fov: 37, overlay: "none", lens: 0, hideGun: false, zoomFactor: 2.0, eyeRelief: 0.21, sensMultiplier: 0.5, scopeMode: "3d_optic" },
+  "3x": { name: "3X SCOPE", fov: 25, overlay: "scope", lens: 82, hideGun: true, zoomFactor: 3.5, eyeRelief: 0.19, sensMultiplier: 0.29, scopeMode: "2d_overlay" },
+  "4x": { name: "4X SCOPE", fov: 19, overlay: "scope", lens: 77, hideGun: true, zoomFactor: 4.5, eyeRelief: 0.17, sensMultiplier: 0.22, scopeMode: "2d_overlay" },
+  "8x": { name: "8X SNIPER", fov: 15, overlay: "scope", lens: 70, hideGun: true, zoomFactor: 6.0, eyeRelief: 0.16, sensMultiplier: 0.17, scopeMode: "2d_overlay" },
 };
 
 export const OPTIC_ORDER: OpticId[] = ["iron", "reddot", "holo", "2x", "3x", "4x", "8x"];
