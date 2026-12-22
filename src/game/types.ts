@@ -4,7 +4,7 @@ import type { LootType, SoldierKind } from "./models";
 export type V3 = [number, number, number];
 /** campaign = offline levels, ffa = online every player for themselves, team = online humans vs bots */
 export type MatchMode = "campaign" | "ffa" | "team";
-export type Nade = "frag" | "smoke" | "molotov" | "flash";
+export type Nade = "frag" | "smoke" | "molotov" | "flash" | "knife";
 export type Perk = "fastHands" | "lightweight" | "tracker";
 
 export interface ActorSeed {
@@ -70,7 +70,8 @@ export type Ev =
 
 /** Requests a player sends to the host. */
 export type Req =
-  | { k: "hit"; t: number; dmg: number; head: boolean; w: number }
+  | { k: "hit"; t: number; dmg: number; head: boolean; w: number; weapon?: string }
+  | { k: "knifeHit"; victim: number; part: "head" | "chest" | "limb"; x: number; y: number; z: number }
   | { k: "shot"; w: number; m: V3; ends: V3[] }
   | { k: "nade"; kind: Nade; p: V3; v: V3 }
   | { k: "heal" }

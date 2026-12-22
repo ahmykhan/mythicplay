@@ -19,7 +19,7 @@ import { ClientSession, HostSession } from "./net";
 import { VoiceChat, type VoiceRosterPeer, type VoiceSnap } from "./voice";
 import type { Peer } from "peerjs";
 import { Pickups } from "./pickups";
-import { Grenades } from "./props";
+import { Grenades, Knives } from "./props";
 import { DISABLED_FRAC, VEHICLE_SPOTS, spawnVehicle, type Vehicle } from "./vehicles";
 import { Soldier } from "./soldier";
 import { createStore, type FeedEntry, type FriendStatus, type HudState, type Phase, type PopItem, type PopKind, type Results, type Settings, type Store, type Toast } from "./store";
@@ -94,6 +94,7 @@ export class Game {
   private readonly zone: Zone;
   private readonly pickups: Pickups;
   private readonly grenades: Grenades;
+  private readonly knives: Knives;
   private readonly vehicles: Vehicle[];
   private readonly scratchV = new THREE.Vector3();
   private readonly hero = new Soldier("player", "rifle");
@@ -195,7 +196,7 @@ export class Game {
       voiceOn: false, voiceError: null, voiceChannel: "all", voiceTalking: false, voicePeers: [],
       friends: [], friendsBusy: false, friendInvite: null, joinCode: roomCodeFromUrl(),
       mode: "campaign", level: 1, themeName: "", score: 0, kills: 0, alive: 0, teamsAlive: 0, health: 100, armor: 0, armorAbs: 0, plateFlash: 0, uavActive: false, stimActive: false, stims: 0, uavCharges: 0, cash: 0, gasMask: 0, hasSelfRevive: false, counterActive: false, advancedUav: false, uavStack: 0, trophies: 1, buyOpen: false, buyStation: "", duos: false, redeployReady: false, respawnIn: -1, stamina: 1, armorBreakAt: 0, inGas: false, helmet: false,
-      medkits: 0, frags: 0, smokes: 0, molotovs: 0, flashes: 0, flash: 0, infilStage: 0, inPlane: 0, fallSpeed: 0, airDive: 0, lethal: "frag", tactical: "smoke", weapon: "rifle", arsenal: [], reload: -1, heal: -1, scoped: false, optic: "reddot", scopeK: 0, scopeSwayX: 0, scopeSwayY: 0, aimK: 0,
+      medkits: 0, frags: 0, smokes: 0, molotovs: 0, flashes: 0, knives: 0, knifeInv: 0, flash: 0, infilStage: 0, inPlane: 0, fallSpeed: 0, airDive: 0, lethal: "frag", tactical: "smoke", weapon: "rifle", arsenal: [], reload: -1, heal: -1, scoped: false, optic: "reddot", scopeK: 0, scopeSwayX: 0, scopeSwayY: 0, aimK: 0,
       aiming: false, stance: 0, lean: 0, air: GROUND, altitude: 0, canJump: false, vehicle: null, speed: 0,
       sliding: false, sprintLock: false, buyPrompt: false,
       doorPrompt: null, loadout: this.loadout, stateName: "idle",
@@ -222,6 +223,23 @@ export class Game {
       this.effects.burst(pos, 0xbfe3f2, 10, 2.4, 0.06);
     });
     this.grenades.setTrophyHook((kind, pos, owner) => this.tryTrophyIntercept(kind, pos, owner));
+    this.knives = new Knives(this.scene, this.world, this.effects, this.actors, () => this.local?.me.id ?? -1, {
+      onGlass: (pos) => {
+        const d = pos.distanceTo(this.camera.position);
+        this.audio.glass(clamp(1 - d / 70, 0.08, 1), this.panTo(pos.x, pos.z));
+      },
+      onHard: (pos) => {
+        const d = pos.distanceTo(this.camera.position);
+        const vol = clamp(1 - d / 38, 0, 1);
+        if (vol > 0.02) this.audio.knifeImpactHard(vol, this.panTo(pos.x, pos.z), d);
+      },
+      onFlesh: (pos) => {
+        const d = pos.distanceTo(this.camera.position);
+        const vol = clamp(1 - d / 30, 0, 1);
+        if (vol > 0.02) this.audio.knifeImpactFlesh(vol, this.panTo(pos.x, pos.z), d);
+      },
+      sendHit: (victim, part, x, y, z) => this.request({ k: "knifeHit", victim, part, x, y, z }),
+    });
     this.vehicles = VEHICLE_SPOTS.map((sp) => spawnVehicle(this.scene, this.world, sp.kind, sp.x, sp.z, sp.yaw));
     this.planeMesh.visible = false;
     this.scene.add(this.hero.root, this.planeMesh, this.camera);
@@ -574,6 +592,7 @@ export class Game {
     this.pickups.reset();
     this.world.resetDynamics(); // fresh glass + shut doors for the next match
     this.grenades.clear();
+    this.knives.clear();
     this.effects.clear();
     this.zone.hide();
     this.vehicles.forEach((v, i) => v.reset(VEHICLE_SPOTS[i].x, VEHICLE_SPOTS[i].z, VEHICLE_SPOTS[i].yaw));
@@ -700,7 +719,7 @@ export class Game {
       me,
       {
         input: this.input, world: this.world, effects: this.effects, audio: this.audio, camera: this.camera,
-        vehicles: this.vehicles, actors: this.actors, req: (r) => this.request(r), marker: (kind) => this.mark(kind),
+        vehicles: this.vehicles, actors: this.actors, knives: this.knives, req: (r) => this.request(r), marker: (kind) => this.mark(kind),
         dmg: (pos, amount, head) => this.dmgNums.push({ pos: pos.clone(), text: String(Math.round(amount)), head, t: this.mt }),
         door: (i, loud, ajar) => this.toggleDoor(i, loud, ajar),
         pickups: this.pickups,
@@ -1272,7 +1291,7 @@ export class Game {
           this.effects.burst(p, 0x66baff, 18, 4.5, 0.09); // blue shield sparks
         }
         if (me && e.by === me.id && e.id !== me.id) {
-          this.pushPop("ARMOR BROKEN", "armor");
+          this.pushPop("+50  ARMOR BROKEN", "armor");
           this.audio.armorBreak();
           this.stats.breaks++;
         }
@@ -1363,7 +1382,8 @@ export class Game {
         }
         break;
       case "nade":
-        this.grenades.add(e.id, e.kind, e.p, e.v);
+        if (e.kind === "knife") this.knives.add(e.id, e.p, e.v);
+        else this.grenades.add(e.id, e.kind, e.p, e.v);
         break;
       case "buyFail":
         if (me && e.id === me.id) {
@@ -1475,7 +1495,9 @@ export class Game {
       const long = e.dist > 40;
       const points = 100 + (e.head ? 50 : 0) + (long ? 150 : 0) + (s.streak > 1 ? (s.streak - 1) * 50 : 0);
       this.score += points;
-      this.pushPop("+100  ELIMINATION", "elim");
+      if (e.weapon === "THROWING KNIFE" || e.weapon === "KNIFE") this.pushPop("+100  SILENT KILL", "silent");
+      else if (e.weapon === "MELEE") this.pushPop("+100  MELEE ELIMINATION", "melee");
+      else this.pushPop("+100  ELIMINATION", "elim");
       if (e.head) this.pushPop("+50  HEADSHOT", "head");
       if (long) this.pushPop("+150  LONGSHOT", "long");
       if (s.streak > 1) this.pushPop(STREAKS[Math.min(s.streak, STREAKS.length - 1)], "multi");
@@ -1948,6 +1970,8 @@ export class Game {
     this.pickups.update(dt, this.mt);
     this.pickups.updateTrophies(this.vehicles);
     this.grenades.update(dt, this.mt);
+    this.knives.setViewer(this.camera.position);
+    this.knives.update(dt, this.mt);
     this.effects.update(dt, this.camera.position);
     this.footsteps(dt);
     this.world.update(dt, local?.me.pos ?? this.planePos, this.camera.position);
@@ -2262,6 +2286,8 @@ export class Game {
       helmet: me.helmet,
       medkits: local.medkits,
       frags: local.frags,
+      knives: local.knives,
+      knifeInv: local.knives,
       molotovs: local.molotovs,
       flashes: local.flashes,
       stims: local.stims,

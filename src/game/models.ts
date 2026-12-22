@@ -1109,8 +1109,8 @@ export function createAirdropCrate() {
   return mesh;
 }
 
-export type LootType = "ammo" | "medkit" | "armor" | "helmet" | "frag" | "smoke" | "molotov" | "flash" | "plate" | "stim" | "gasmask" | "cash" | "trophy";
-export const LOOT_COLORS: Record<LootType, number> = { ammo: 0xf2b41e, medkit: 0xff4a4a, armor: 0x48a8ff, helmet: 0x8fe06a, frag: 0xff8a1f, smoke: 0xd8d8d8, molotov: 0xff7a2a, flash: 0xf2f2f2, plate: 0x6fb7ff, stim: 0x35e0ff, gasmask: 0xb8e62e, cash: 0x7dff6a, trophy: 0x53d8ff };
+export type LootType = "ammo" | "medkit" | "armor" | "helmet" | "frag" | "smoke" | "molotov" | "flash" | "plate" | "stim" | "gasmask" | "cash" | "trophy" | "knife";
+export const LOOT_COLORS: Record<LootType, number> = { ammo: 0xf2b41e, medkit: 0xff4a4a, armor: 0x48a8ff, helmet: 0x8fe06a, frag: 0xff8a1f, smoke: 0xd8d8d8, molotov: 0xff7a2a, flash: 0xf2f2f2, plate: 0x6fb7ff, stim: 0x35e0ff, gasmask: 0xb8e62e, cash: 0x7dff6a, trophy: 0x53d8ff, knife: 0xffc23d };
 
 const lootCache = new Map<LootType, Geo>();
 const ringGeometry = new THREE.RingGeometry(0.46, 0.6, 28);
@@ -1139,6 +1139,61 @@ export function createStimViewmodel() {
   g.add(barrel, fluid, plunger, thumbPad, needle, glove);
   g.visible = false;
   return g;
+}
+
+/**
+ * Throwing knife geometry, built along +Z (tip forward, pommel ring aft):
+ * matte dark double-edged blade with a fuller groove, cord-wrapped grip and
+ * a pommel ring. One merged vertex-coloured mesh for the world projectile,
+ * the stuck-in-surface prop and the loot pickup.
+ */
+let knifeGeoCache: Geo | null = null;
+export function knifeGeometry(): Geo {
+  if (knifeGeoCache) return knifeGeoCache;
+  const steel = 0x707a84, dark = 0x2e3338, cord = 0x3b2d1e, ringMetal = 0x8a929a;
+  const blade = box(0.042, 0.007, 0.235, steel, [0, 0, 0.175]);
+  // tapered point: a flattened 4-sided cone finishing the blade
+  const tip = paint(place(new THREE.CylinderGeometry(0.002, 0.021, 0.075, 4), [0, 0, 0.33], [Math.PI / 2, 0, Math.PI / 4]), steel);
+  tip.scale(1, 1, 0.22);
+  // fuller groove: a dark inset strip along the blade's spine
+  const fuller = box(0.05, 0.0085, 0.19, dark, [0, 0, 0.16]);
+  fuller.scale(0.32, 1, 1); // narrower than the blade face, reads as a machined groove
+  const guard = box(0.062, 0.016, 0.018, dark, [0, 0, 0.045]);
+  const grip = cyl(0.0155, 0.0175, 0.115, cord, [0, 0, -0.02], [Math.PI / 2, 0, 0], 10);
+  const wraps: Geo[] = [];
+  for (let i = 0; i < 5; i++) {
+    wraps.push(paint(place(new THREE.TorusGeometry(0.0175, 0.0028, 6, 12), [0, 0, -0.062 + i * 0.021]), 0x241a10));
+  }
+  const pommel = paint(place(new THREE.TorusGeometry(0.019, 0.0042, 6, 14), [0, 0, -0.095], [0, Math.PI / 2, 0]), ringMetal);
+  knifeGeoCache = merge([blade, tip, fuller, guard, grip, ...wraps, pommel]);
+  return knifeGeoCache;
+}
+
+/** World-space throwing knife (spinning projectile / stuck prop / dropped pickup). */
+export function createThrowingKnife() {
+  const m = new THREE.Mesh(knifeGeometry(), characterMaterial);
+  m.castShadow = true;
+  return m;
+}
+
+/**
+ * First-person gloved-hand viewmodel gripping a throwing knife (throw snap
+ * and combat-blade slash). Built in camera space: blade toward -Z.
+ */
+export function createKnifeHandViewmodel() {
+  const glove = 0x2a2723, gloveDark = 0x1b1916;
+  const knife = knifeGeometry().clone();
+  knife.applyQuaternion(new THREE.Quaternion().setFromEuler(new THREE.Euler(0, Math.PI, 0)));
+  knife.translate(0, 0.012, -0.10);
+  const geo = merge([
+    knife,
+    box(0.075, 0.07, 0.11, glove, [0, -0.045, 0.015]),          // fist core around the grip
+    box(0.08, 0.03, 0.05, gloveDark, [0, -0.085, 0.045]),       // palm heel
+    box(0.07, 0.026, 0.045, gloveDark, [0, -0.012, -0.055]),    // curled fingers over the top
+    box(0.026, 0.045, 0.07, glove, [0.045, -0.03, 0.01]),       // thumb side
+  ]);
+  const m = new THREE.Mesh(geo, characterMaterial);
+  return m;
 }
 
 export function createLoot(type: LootType) {
@@ -1209,6 +1264,16 @@ export function createLoot(type: LootType) {
         cyl(0.075, 0.075, 0.05, 0xd42b2b, [-0.12, 0.3, 0]),
         cyl(0.07, 0.07, 0.32, 0xaab0b6, [0.15, 0.16, 0.05]),
         cyl(0.075, 0.075, 0.05, 0xd42b2b, [0.15, 0.3, 0.05]),
+      ]);
+    } else if (type === "knife") {
+      const k = knifeGeometry().clone();
+      k.applyQuaternion(new THREE.Quaternion().setFromEuler(new THREE.Euler(-Math.PI / 2, 0, 0.35)));
+      k.scale(1.35, 1.35, 1.35);
+      k.translate(0, 0.30, 0);
+      geo = merge([
+        k,
+        box(0.20, 0.12, 0.14, 0x33302a, [0, 0.06, 0]),
+        box(0.22, 0.03, 0.16, 0x1d1c18, [0, 0.015, 0]),
       ]);
     } else if (type === "frag" || type === "smoke") {
       const body = type === "frag" ? 0x3d4a2a : 0x8d949c;

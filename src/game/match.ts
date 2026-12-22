@@ -121,7 +121,7 @@ export class Match {
     zone.reset(cfg.zonePace);
 
     const rng = mulberry32(setup.seed ^ 0x99);
-    const kinds: LootType[] = ["ammo", "medkit", "armor", "helmet", "frag", "ammo", "smoke", "plate", "medkit", "plate", "stim", "gasmask", "cash", "molotov", "flash"];
+    const kinds: LootType[] = ["ammo", "medkit", "armor", "helmet", "frag", "ammo", "smoke", "plate", "medkit", "plate", "stim", "gasmask", "cash", "molotov", "flash", "knife"];
     const spots = [...world.lootSpots].sort(() => rng() - 0.5);
     const humans = actors.filter((a) => !a.bot).length;
     for (let i = 0; i < 22 + humans * 6; i++) {
@@ -316,7 +316,19 @@ export class Match {
     if (r.k === "hit") {
       const t = this.d.actors[r.t];
       const def = WEAPONS[WEAPON_ORDER[r.w]];
-      if (t && def && a.air === GROUND) this.damage(t, clamp(r.dmg, 0, 300), a, r.head, def.name);
+      if (t && def && a.air === GROUND) this.damage(t, clamp(r.dmg, 0, 300), a, r.head, r.weapon ?? def.name);
+    } else if (r.k === "knifeHit") {
+      // throwing-knife impact: host-authoritative and completely silent — no
+      // shot event and no lastShot stamp, so no red firing dot ever appears.
+      // Head damage is 500 raw so the helmet 0.65 factor still leaves 325:
+      // a one-shot kill through any armor. Body/limb is 200 (shreds a full
+      // plate, instant-kills the unplated or wounded, finishes the downed).
+      const t = this.d.actors[r.victim];
+      if (!t || !t.alive || t === a) return;
+      const dx = r.x - a.pos.x, dy = r.y - (a.pos.y + 1.4), dz = r.z - a.pos.z;
+      if (dx * dx + dy * dy + dz * dz > 130 * 130) return; // sanity: plausible flight
+      const head = r.part === "head";
+      this.damage(t, head ? 500 : 200, a, head, "THROWING KNIFE");
     } else if (r.k === "shot") {
       a.lastShot = this.time;
       this.d.emit({ k: "shot", id: from, w: r.w, m: r.m, ends: r.ends });

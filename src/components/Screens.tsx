@@ -148,13 +148,13 @@ const KEYBOARD: [string, string][] = [
   ["4", "Use armor plate"],
   ["Shift  /  C  /  Z", "Sprint (tap Shift to lock) / crouch / prone"],
   ["R  /  H", "Reload / medkit"],
-  ["G  /  T", "Throw lethal / tactical grenade"],
-  ["V (hold)", "Talk on voice chat"],
+  ["G  /  T", "Throw lethal / tactical grenade (throwing knife: tap G)"],
+  ["B (hold)", "Talk on voice chat"],
   ["Y", "Voice channel: everyone / team"],
   ["5", "Change optic (iron / dot / holo / scopes)"],
   ["X", "Use stim (speed & HP surge)"],
   ["U", "Call in UAV"],
-  ["B  /  middle mouse", "Melee"],
+  ["V  /  side mouse", "Melee — gun-butt combo / blade slash"],
   ["Tab", "Inventory / squad status"],
   ["E", "Enter or leave a buggy"],
   ["1–4  /  Wheel", "Switch weapon"],
@@ -872,7 +872,7 @@ function LoadoutPanel({ game, hud }: { game: Game; hud: HudState }) {
       <div className="grid grid-cols-2 gap-2">
         <div>
           <div className="mb-1 font-cond text-[13px] font-semibold tracking-widest text-white/60">LETHAL (G)</div>
-          {nadeRow("lethal", [{ kind: "frag", label: "FRAG" }, { kind: "molotov", label: "MOLOTOV" }])}
+          {nadeRow("lethal", [{ kind: "frag", label: "FRAG" }, { kind: "molotov", label: "MOLOTOV" }, { kind: "knife", label: "THROWING KNIFE" }])}
         </div>
         <div>
           <div className="mb-1 font-cond text-[13px] font-semibold tracking-widest text-white/60">TACTICAL (T)</div>

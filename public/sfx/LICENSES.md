@@ -11,7 +11,7 @@ recordings are used.
 
 Build note: outbound access to public CC0 hosts (kenney.nl, freesound.org)
 was unavailable from the build environment, so no downloaded CC0 packs were
-used; all 55 slots are original bakes.
+used; all 61 slots are original bakes.
 
 ## Assets
 
@@ -47,7 +47,13 @@ used; all 55 slots are original bakes.
 - `hit_headshot` — Original Procedural Acoustic Bake
 - `jump_horn` — Original Procedural Acoustic Bake
 - `kill_confirm` — Original Procedural Acoustic Bake
+- `knife_impact_flesh` — Original Procedural Acoustic Bake
+- `knife_impact_hard` — Original Procedural Acoustic Bake
+- `knife_pickup` — Original Procedural Acoustic Bake
+- `knife_throw` — Original Procedural Acoustic Bake
 - `land_heavy` — Original Procedural Acoustic Bake
+- `melee_hit` — Original Procedural Acoustic Bake
+- `melee_swing` — Original Procedural Acoustic Bake
 - `molotov_shatter` — Original Procedural Acoustic Bake
 - `ping_enemy` — Original Procedural Acoustic Bake
 - `ping_normal` — Original Procedural Acoustic Bake
@@ -71,4 +77,4 @@ used; all 55 slots are original bakes.
 - `uav_ping` — Original Procedural Acoustic Bake
 - `weapon_swap` — Original Procedural Acoustic Bake
 
-Total payload: 1126 KB across 55 slots.
+Total payload: 1146 KB across 61 slots.

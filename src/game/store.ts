@@ -98,7 +98,7 @@ export interface Settings {
   quickDrop: boolean;
 }
 
-export type PopKind = "armor" | "elim" | "head" | "long" | "multi" | "info";
+export type PopKind = "armor" | "elim" | "head" | "long" | "multi" | "info" | "silent" | "melee";
 
 export interface VoicePeerView {
   slot: number;
@@ -169,9 +169,11 @@ export interface HudState {
   helmet: boolean;
   medkits: number;
   frags: number;
+  knives: number;
   smokes: number;
   molotovs: number;
   flashes: number;
+  knifeInv: number;
   /** flashbang whiteout 0..1 (decaying) */
   flash: number;
   /** infil stage: 0 none, 1 cargo bay, 2 plane flyover, 3 freefall, 4 under canopy */

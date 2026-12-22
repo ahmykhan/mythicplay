@@ -6,13 +6,13 @@ import type { AudioEngine } from "./audio";
 import { MAX_ARMOR, MOVE, OPTICS, PLATE_ARMOR, WEAPONS, ATTACHMENT_OPTIC, OPTIC_ATTACHMENT, damageAt, effectiveDef, opticLegal, WEAPON_ORDER, type BuyItemId, type LevelConfig, type OpticId, type OpticSlot, type WeaponDef, type WeaponId } from "./config";
 import type { Effects } from "./effects";
 import { gunSkinGeometry, type OutfitDef } from "./cosmetics";
-import { box, buildOptic, createStimViewmodel, gunParts, merge, MUZZLE_Z, type GunPart } from "./models";
+import { box, buildOptic, createKnifeHandViewmodel, createStimViewmodel, gunParts, merge, MUZZLE_Z, type GunPart } from "./models";
 import type { Action, Input } from "./input";
 import type { LootType } from "./models";
 import { loadoutSlots, type Loadout } from "./loadout";
 import { raycastVehicles, seatOccupant, type Vehicle } from "./vehicles";
 import type { Pickups } from "./pickups";
-import { ARC_SEGMENTS, simulateArc } from "./props";
+import { ARC_SEGMENTS, simulateArc, type Knives } from "./props";
 import type { Nade, Perk, Req } from "./types";
 import { TAU, clamp, damp, lerp, rand, wrapAngle } from "./utils";
 import { WATER_Y, type World } from "./world";
@@ -42,6 +42,8 @@ export interface LocalDeps {
   dmg: (pos: THREE.Vector3, amount: number, head: boolean) => void;
   door: (i: number, loud?: boolean, ajar?: boolean) => void;
   pickups?: Pickups;
+  /** world throwing-knife simulation (silent walk-over recovery) */
+  knives?: Knives;
   say: (title: string, sub: string, tone: "info" | "warn") => void;
   stats: { shots: number; hits: number; platesUsed: number };
 }
@@ -280,7 +282,22 @@ export class LocalPlayer {
   private readonly tmpThrowVel = new THREE.Vector3();
   private readonly tmpHand = new THREE.Vector3();
   private throwT = 0;
+  private throwDur = 0.55;
   private meleeT = 0;
+  /** carried throwing knives (lethal slot, max 2) */
+  knives = 0;
+  private handKnife: THREE.Mesh | null = null;
+  private meleeDur = 0.44;
+  private meleeKind = "";
+  private meleeDir = 1;
+  /** screen-space roll punch applied on a landed melee hit (decays fast) */
+  private meleeRoll = 0;
+  private lastMeleeAt = -10;
+  private lastMeleeKind = "";
+  /** close-quarters lunge: remaining surge vector (m), consumed in movement */
+  private lungeT = 0;
+  private lungeX = 0;
+  private lungeZ = 0;
   private inspectT = 0;
   private lastPingTap = -1e9;
   private selfReviveT = 0;
@@ -410,6 +427,7 @@ export class LocalPlayer {
       if (kind === "frag") this.frags += base;
       else if (kind === "smoke") this.smokes += base;
       else if (kind === "molotov") this.molotovs += base;
+      else if (kind === "knife") this.knives = Math.min(2, this.knives + base);
       else this.flashes += base;
     };
     grantNade(loadout.lethal, 2);
@@ -439,6 +457,9 @@ export class LocalPlayer {
     deps.camera.add(this.throwArc);
     // held throwable riding the left glove (shown while aiming a throw)
     this.handNade = buildHandNade();
+    this.handKnife = createKnifeHandViewmodel();
+    this.handKnife.visible = false;
+    this.view.add(this.handKnife);
     this.handNade.visible = false;
     this.handL.add(this.handNade);
     this.view.visible = false;
@@ -654,6 +675,10 @@ export class LocalPlayer {
       this.flashes = Math.min(5, this.flashes + 2);
       return "+2 FLASHBANGS";
     }
+    if (loot === "knife") {
+      this.knives = Math.min(2, this.knives + 1);
+      return "+1 THROWING KNIFE";
+    }
     if (loot === "stim") {
       this.stims = Math.min(3, this.stims + 1);
       return "+1 STIM";
@@ -687,6 +712,7 @@ export class LocalPlayer {
     this.smokes = 3;
     this.molotovs = 3;
     this.flashes = 3;
+    this.knives = 2;
     this.reloadT = 0;
     this.d.audio.heal();
   }
@@ -1470,7 +1496,26 @@ export class LocalPlayer {
         this.velX += (ddx / len) * step;
         this.velZ += (ddz / len) * step;
       }
-      world.moveCircle(me.pos, this.velX * dt, this.velZ * dt, 0.45, bodyHeight(me.stance));
+      {
+        let mx = this.velX * dt;
+        let mz = this.velZ * dt;
+        if (this.lungeT > 0) {
+          this.lungeT -= dt;
+          const rem = Math.hypot(this.lungeX, this.lungeZ);
+          if (rem > 0.001) {
+            const sp = Math.min(11, rem * 11) * dt; // ~11 m/s surge, easing into the stop point
+            const step = Math.min(sp, rem);
+            const ux = (this.lungeX / rem) * step;
+            const uz = (this.lungeZ / rem) * step;
+            this.lungeX -= ux;
+            this.lungeZ -= uz;
+            mx += ux;
+            mz += uz;
+          }
+          if (rem <= 0.02) this.lungeT = 0;
+        }
+        world.moveCircle(me.pos, mx, mz, 0.45, bodyHeight(me.stance));
+      }
     }
     if (this.slideT <= 0) me.speed = dt > 0 ? Math.hypot(me.pos.x - px, me.pos.z - pz) / dt : 0;
     me.mx = moving > 0.05 ? move.x / moving : 0;
@@ -1648,6 +1693,13 @@ export class LocalPlayer {
     this.throwT -= dt;
     this.inspectT = Math.max(0, this.inspectT - dt);
     this.meleeT = Math.max(0, this.meleeT - dt);
+    this.meleeRoll = damp(this.meleeRoll, 0, 9, dt);
+    if (this.knives < 2 && this.d.knives && !f.blocked && me.veh < 0 && this.grounded) {
+      if (this.d.knives.tryRecover(me.pos.x, me.pos.y + 0.5, me.pos.z)) {
+        this.knives++;
+        this.d.audio.knifePickup();
+      }
+    }
     this.bloom = damp(this.bloom, 0, 5, dt);
     const settle = this.recoil * Math.min(1, dt * 7);
     this.recoil -= settle;
@@ -1712,7 +1764,7 @@ export class LocalPlayer {
       this.d.say(OPTICS[ATTACHMENT_OPTIC[nextSlot]].name, "optic fitted", "info");
     }
     this.updateThrowInput(dt, f);
-    if (input.consume("melee") && !f.blocked && this.meleeT <= 0) this.melee();
+    if (input.consume("melee") && !f.blocked) this.melee();
 
     // firing or aiming while sprinting cancels the sprint and raises the weapon first
     const wantsFire = input.firing() || (f.autoFire && this.onTarget);
@@ -1836,42 +1888,182 @@ export class LocalPlayer {
     }
   }
 
+  /**
+   * Gun-butt melee (V / side mouse): magnetic close-quarters lunge into
+   * range, then a two-hit combo — 95 dmg stock whip, chained within 0.75 s
+   * into a 160 dmg slam (two-hit elimination through full armor). Carrying
+   * a throwing knife swaps the butt for a faster 130 dmg blade slash.
+   * Whiffed swings still breach cracked glass and closed wooden doors.
+   */
   private melee() {
     const me = this.me;
-    this.meleeT = 0.45;
+    const slash = this.knives >= 1;
+    // self-gate: a fresh press is ignored mid-swing, accepted in recovery
+    if (this.meleeT > (slash ? 0.2 : 0.26)) return;
+    const chained = this.t - this.lastMeleeAt <= 0.75 && this.lastMeleeKind !== "";
+    let kind: string;
+    let dur: number;
+    let dmg: number;
+    let dir: number;
+    let weaponName: string;
+    if (slash) {
+      const second = chained && this.lastMeleeKind.startsWith("slash");
+      dir = second ? -this.meleeDir : 1;
+      kind = second ? "slash2" : "slash1";
+      dur = 0.16 + 0.18; // 0.16 s slash + 0.18 s recovery
+      dmg = 130;
+      weaponName = "KNIFE";
+    } else if (chained && this.lastMeleeKind.startsWith("butt")) {
+      kind = "butt2";
+      dir = -1; // left-to-right heavy slam
+      dur = 0.2 + 0.26;
+      dmg = 160;
+      weaponName = "MELEE";
+    } else {
+      kind = "butt1";
+      dir = 1; // right-to-left whip
+      dur = 0.2 + 0.24;
+      dmg = 95;
+      weaponName = "MELEE";
+    }
+    this.meleeKind = kind;
+    this.meleeDir = dir;
+    this.meleeDur = dur;
+    this.meleeT = dur;
+    this.lastMeleeAt = this.t;
+    this.lastMeleeKind = kind;
+    // cancel ADS / reload / plating / inspect cleanly
     this.heal = -1;
     this.stopPlating();
     this.reloadT = 0;
+    this.reloadP = 0;
     this.inspectT = 0;
-    this.sprintCancel = true;
-    this.sprintTime = 0;
-    this.d.input.sprintLocked = false;
-    this.d.audio.swap();
+    this.aimT = 0;
+    this.d.audio.meleeSwing();
+    this.aimBasis();
+    const eye = this.v1.set(me.pos.x, me.pos.y + eyeHeight(me.stanceT), me.pos.z);
     const fx = Math.sin(this.yaw);
     const fz = Math.cos(this.yaw);
+
+    // magnetic lunge: closest living enemy within 2.6 m, in a 35° cone, clear LOS
+    let target: Actor | null = null;
+    let targetDist = 2.6;
     for (const e of this.d.actors) {
       if (e === me || !e.alive || e.team === me.team) continue;
       const dx = e.pos.x - me.pos.x;
       const dz = e.pos.z - me.pos.z;
       const dist = Math.hypot(dx, dz);
-      if (dist > 2.3) continue;
-      if ((dx * fx + dz * fz) / (dist || 1) < 0.5) continue;
-      e.point(1, this.v1);
-      this.d.req({ k: "hit", t: e.id, dmg: 40, head: false, w: WEAPON_ORDER.indexOf(me.weapon) });
-      this.d.dmg(this.v1, 40, false);
-      break;
+      if (dist > targetDist || Math.abs(e.pos.y - me.pos.y) > 1.8) continue;
+      if (dist > 0.05 && (dx * fx + dz * fz) / dist < 0.819) continue; // cos 35°
+      this.v2.set(dx, e.pos.y + 1.1 - eye.y, dz).normalize();
+      if (this.d.world.raycast(eye, this.v2, dist * 0.92) < dist * 0.92) continue; // obstructed
+      target = e;
+      targetDist = dist;
+    }
+    if (target && this.grounded) {
+      const dx = target.pos.x - me.pos.x;
+      const dz = target.pos.z - me.pos.z;
+      const dist = Math.max(0.05, Math.hypot(dx, dz));
+      const move = Math.min(Math.max(0, dist - 0.85), 1.75);
+      this.lungeX = (dx / dist) * move;
+      this.lungeZ = (dz / dist) * move;
+      this.lungeT = 0.14;
+    }
+
+    // connect: a lunge-locked target is struck as the surge carries us in;
+    // otherwise re-scan at flat strike range for a point-blank whiff-hit
+    let victim: Actor | null = target;
+    if (!victim) {
+      let best = 2.3;
+      for (const e of this.d.actors) {
+        if (e === me || !e.alive || e.team === me.team) continue;
+        const dx = e.pos.x - me.pos.x;
+        const dz = e.pos.z - me.pos.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist > best) continue;
+        if (dist > 0.05 && (dx * fx + dz * fz) / dist < 0.5) continue;
+        victim = e;
+        best = dist;
+      }
+    }
+    const hitNow = victim !== null;
+    if (hitNow && victim) {
+      victim.point(1, this.v2);
+      this.d.req({ k: "hit", t: victim.id, dmg, head: false, w: WEAPON_ORDER.indexOf(me.weapon), weapon: weaponName });
+      this.d.dmg(this.v2, dmg, false);
+      if (slash) this.d.audio.knifeImpactFlesh(1, 0, 0);
+      else this.d.audio.meleeHit(kind === "butt2" ? 1 : 0.85, 0, 0);
+      this.meleeRoll = dir * (kind === "butt2" ? 0.1 : 0.065);
+      return;
+    }
+
+    // whiff: breach the world instead — glass shatters, wooden doors take 65
+    const gh = this.d.world.raycastGlass(eye, this.forward, 2.7);
+    if (gh) {
+      const idx = this.d.world.glass.indexOf(gh.pane);
+      if (idx >= 0 && this.d.world.hitGlassPane(idx, { heavy: true }) === "broken") {
+        const hp = this.v2.copy(eye).addScaledVector(this.forward, gh.t);
+        this.d.effects.shardBurst(hp, this.forward);
+        this.d.effects.dropGlitter(hp, gh.pane.y - gh.pane.h / 2);
+        this.d.req({ k: "glass", i: idx, heavy: true, dir: [this.forward.x, this.forward.y, this.forward.z] });
+        this.meleeRoll = dir * 0.05;
+      }
+      return;
+    }
+    const di = this.doorTarget();
+    if (di >= 0) {
+      const door = this.d.world.doors[di];
+      if (!door.steel && door.state === "closed") {
+        this.v2.set(door.x, me.pos.y + 1.1, door.z);
+        this.d.req({
+          k: "doorHit", i: di, dmg: 65,
+          x: this.v2.x, y: this.v2.y, z: this.v2.z,
+          dx: this.forward.x, dy: this.forward.y, dz: this.forward.z, lock: true,
+        });
+        this.meleeRoll = dir * 0.06;
+      }
     }
   }
 
   private nadeCount(kind: Nade) {
-    return kind === "frag" ? this.frags : kind === "smoke" ? this.smokes : kind === "molotov" ? this.molotovs : this.flashes;
+    return kind === "frag" ? this.frags : kind === "smoke" ? this.smokes : kind === "molotov" ? this.molotovs : kind === "knife" ? this.knives : this.flashes;
   }
 
   private spendNade(kind: Nade) {
     if (kind === "frag") this.frags--;
     else if (kind === "smoke") this.smokes--;
     else if (kind === "molotov") this.molotovs--;
+    else if (kind === "knife") this.knives--;
     else this.flashes--;
+  }
+
+  /**
+   * Silent throwing-knife release: a tap, not a hold — 0.13 s snap throw at
+   * 42 m/s along the crosshair ray, no movement slowdown, usable mid-sprint,
+   * mid-slide and mid-jump. No arc preview, no charge.
+   */
+  private releaseKnifeThrow() {
+    const me = this.me;
+    if (this.knives <= 0 || (me.veh >= 0 && me.seat === 0)) return;
+    this.knives--;
+    this.throwDur = 0.13;
+    this.throwT = 0.13;
+    this.reloadT = 0;
+    this.reloadP = 0;
+    this.heal = -1;
+    this.stopPlating();
+    this.inspectT = 0;
+    this.aimBasis();
+    const p = me.pos;
+    const from: [number, number, number] = [p.x + this.forward.x * 0.45, p.y + eyeHeight(me.stanceT) - 0.04, p.z + this.forward.z * 0.45];
+    const sp = 42;
+    const v: [number, number, number] = [
+      this.forward.x * sp + this.velX * 0.2,
+      this.forward.y * sp + 0.5,
+      this.forward.z * sp + this.velZ * 0.2,
+    ];
+    this.d.audio.knifeThrow();
+    this.d.req({ k: "nade", kind: "knife", p: from, v });
   }
 
   /**
@@ -1888,6 +2080,14 @@ export class LocalPlayer {
       const queued = input.consume(action);
       const held = input.actionDown(action);
       if (f.blocked || this.throwHold || this.throwT > 0) continue;
+      if (kind === "knife") {
+        // throwing knives release instantly on tap — no hold-to-aim state
+        if (queued && this.knives > 0) {
+          this.releaseKnifeThrow();
+          return;
+        }
+        continue;
+      }
       if (held && this.nadeCount(kind) > 0) {
         this.throwHold = { kind, action, t: 0 };
         const body = this.handNade?.children[0] as THREE.Mesh | undefined;
@@ -1939,6 +2139,7 @@ export class LocalPlayer {
     if (this.nadeCount(kind) <= 0) return;
     this.spendNade(kind);
     this.throwT = 0.55;
+    this.throwDur = 0.55;
     this.reloadT = 0;
     this.reloadP = 0;
     this.heal = -1;
@@ -2614,7 +2815,7 @@ export class LocalPlayer {
         const jk = clamp(this.chuteJoltT / 0.3, 0, 1);
         camera.rotateX(0.22 * jk * jk);
       }
-      if (onFoot) camera.rotateZ(-lean * 0.085 - this.strafeK * 0.026 + this.slideK * 0.055 * this.slideRollDir);
+      if (onFoot) camera.rotateZ(-lean * 0.085 - this.strafeK * 0.026 + this.slideK * 0.055 * this.slideRollDir + this.meleeRoll);
       // scoped breathing sway; hold Shift to hold your breath
       if (scoped) {
         this.breathCd = Math.max(0, this.breathCd - dt);
@@ -2752,7 +2953,7 @@ export class LocalPlayer {
       rz += this.throwHoldK * 0.18;
     }
     if (this.throwT > 0) {
-      const whip0 = Math.sin(clamp(1 - this.throwT / 0.55, 0, 1) * Math.PI);
+      const whip0 = Math.sin(clamp(1 - this.throwT / this.throwDur, 0, 1) * Math.PI);
       rx -= whip0 * 0.35;
       py -= whip0 * 0.05;
     }
@@ -2792,6 +2993,17 @@ export class LocalPlayer {
     rx += (this.swayY + this.viewKick * 0.07) * kickK + this.meleeK * 0.5 + this.landDip * 0.1 * (1 - ads * 0.7);
     ry += this.swayX * kickK + this.meleeK * 0.4;
     rz += this.slideK * 0.52 + this.meleeK * 0.3;
+    if (this.meleeT > 0) {
+      const mp = clamp(1 - this.meleeT / this.meleeDur, 0, 1);
+      const mwp = Math.sin(mp * Math.PI);
+      const blade = this.meleeKind.startsWith("slash");
+      const amp = blade ? 0.22 : 1;
+      ry += this.meleeDir * mwp * 0.85 * amp;
+      rz += this.meleeDir * mwp * 0.5 * amp;
+      px += this.meleeDir * mwp * 0.09 * amp;
+      py -= mwp * (blade ? 0.09 : 0.05);
+      pz += mwp * 0.12 * amp;
+    }
     // plating: weapon drops down-right out of frame while the plate goes in
     const hide = this.plateAnim.weaponHideAmount;
     if (hide > 0.001) {
@@ -2842,13 +3054,29 @@ export class LocalPlayer {
     }
     if (this.throwHold || this.throwT > 0) {
       // grenade raised in the left hand; the release whips it forward
-      const throwWhip = this.throwT > 0 ? Math.sin(clamp(1 - this.throwT / 0.55, 0, 1) * Math.PI) : 0;
+      const throwWhip = this.throwT > 0 ? Math.sin(clamp(1 - this.throwT / this.throwDur, 0, 1) * Math.PI) : 0;
       const rk = Math.max(this.throwHoldK, throwWhip);
       hx = lerp(hx, 0.02 + throwWhip * 0.1, rk);
       hy = lerp(hy, -0.02 + throwWhip * 0.22, rk);
       hz = lerp(hz, -0.38 - throwWhip * 0.3, rk);
     }
     if (this.handNade) this.handNade.visible = this.throwHold !== null || this.throwT > 0.25;
+    if (this.handKnife) {
+      const throwing = this.throwDur < 0.3 && this.throwT > 0;
+      const slashing = this.meleeT > 0 && this.meleeKind.startsWith("slash");
+      this.handKnife.visible = throwing || slashing;
+      if (throwing) {
+        const wp = Math.sin(clamp(1 - this.throwT / this.throwDur, 0, 1) * Math.PI);
+        this.handKnife.position.set(0.17, -0.19 + wp * 0.1, -0.42 - wp * 0.3);
+        this.handKnife.rotation.set(-0.5 + wp * 0.9, 0.25, -0.35);
+        py -= wp * 0.045; // primary dips as the knife leaves the hand
+      } else if (slashing) {
+        const sp = clamp(1 - this.meleeT / this.meleeDur, 0, 1);
+        const sweep = this.meleeDir * (0.34 - 0.68 * sp);
+        this.handKnife.position.set(sweep, -0.13 + Math.sin(sp * Math.PI) * 0.05, -0.5);
+        this.handKnife.rotation.set(-0.45, this.meleeDir * (0.5 - 0.9 * sp), this.meleeDir * 0.85);
+      }
+    }
     this.leftGripT = Math.max(0, this.leftGripT - dt);
     const wantGrip = !this.tacSprint || this.aimT >= 0.35 || this.leftGripT > 0 || this.slideT > 0 || this.throwHold !== null || this.throwT > 0 || (this.reloadT > 0 && (rPose.handToMag > 0.05 || rPose.handToBolt > 0.05));
     this.leftGrip = damp(this.leftGrip, wantGrip ? 1 : 0, wantGrip ? 30 : 8, dt);

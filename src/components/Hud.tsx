@@ -41,6 +41,8 @@ const POP_COLORS: Record<string, string> = {
   long: "#c09aff",
   multi: "#ff5e7a",
   info: "#9be7ff",
+  silent: "#ffb020",
+  melee: "#ff8a3d",
 };
 
 export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
@@ -114,10 +116,10 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
 
   // Stacked full-width rows: in a side-by-side row the second (tactical/smoke)
   // button's content is wider than its slot and spilled off the right edge.
-  const nadeLabel = (kind: "frag" | "smoke" | "molotov" | "flash") =>
-    kind === "frag" ? `FRAG ${hud.frags}` : kind === "smoke" ? `SMOKE ${hud.smokes}` : kind === "molotov" ? `MOLOTOV ${hud.molotovs}` : `FLASH ${hud.flashes}`;
-  const nadeAria = (kind: "frag" | "smoke" | "molotov" | "flash") =>
-    kind === "frag" ? `Throw frag grenade, ${hud.frags} left` : kind === "smoke" ? `Throw smoke grenade, ${hud.smokes} left` : kind === "molotov" ? `Throw molotov, ${hud.molotovs} left` : `Throw flashbang, ${hud.flashes} left`;
+  const nadeLabel = (kind: "frag" | "smoke" | "molotov" | "flash" | "knife") =>
+    kind === "frag" ? `FRAG ${hud.frags}` : kind === "smoke" ? `SMOKE ${hud.smokes}` : kind === "molotov" ? `MOLOTOV ${hud.molotovs}` : kind === "knife" ? `KNIFE ${hud.knives}/2` : `FLASH ${hud.flashes}`;
+  const nadeAria = (kind: "frag" | "smoke" | "molotov" | "flash" | "knife") =>
+    kind === "frag" ? `Throw frag grenade, ${hud.frags} left` : kind === "smoke" ? `Throw smoke grenade, ${hud.smokes} left` : kind === "molotov" ? `Throw molotov, ${hud.molotovs} left` : kind === "knife" ? `Throw knife, ${hud.knives} left` : `Throw flashbang, ${hud.flashes} left`;
   const nadeCard = (
     <div className="flex w-full min-w-0 flex-col gap-1">
       <button
@@ -128,8 +130,8 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
         onClick={() => game.input.press("lethal")}
         className="pointer-events-auto flex w-full min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-sm border border-white/20 bg-black/55 px-1.5 py-0.5 text-xs font-bold"
       >
-        <Icon name="grenade" className="h-4 w-4 shrink-0 text-[#ffb45a]" />
-        <span className="min-w-0 truncate">{nadeLabel(hud.lethal)}</span>
+        <Icon name={hud.lethal === "knife" ? "knife" : "grenade"} className={`h-4 w-4 shrink-0 ${hud.lethal === "knife" && hud.knives === 0 ? "text-[#ffb020]" : "text-[#ffb45a]"}`} />
+        <span className={`min-w-0 truncate ${hud.lethal === "knife" && hud.knives === 0 ? "text-[#ffb020]" : ""}`}>{nadeLabel(hud.lethal)}</span>
         {!touch && <kbd className="shrink-0 rounded bg-white/15 px-1 text-[10px]">G</kbd>}
       </button>
       <button

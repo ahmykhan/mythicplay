@@ -504,6 +504,76 @@ function chuteFlutterLoop(name) {
   return normalize(loopXfade(out, dur, xf), -8);
 }
 
+/* ------------------------------------------------------------- knife/melee
+ * Throwing-knife and gun-butt sounds: stepped bandpass air-slice formants,
+ * resonant steel pings (tuned noise bands + comb ring), wet flesh thuds,
+ * stock whoosh/crunch — all filtered-noise physical models. */
+function knifeThrow(name) {
+  return oneShot(name, 0.22, (o, r) => {
+    const w = white(r, secs(0.22));
+    seg(o, env(bp(w, 1700, 1.1), { attack: 0.008, tau: 0.055 }), 0, 0.85); // blade slicing air
+    seg(o, env(bp(w, 2600, 1.3), { attack: 0.004, tau: 0.045 }), 0.015, 0.7);
+    seg(o, env(hp(w, 4200), { attack: 0.002, tau: 0.035 }), 0.03, 0.45);
+    seg(o, env(lp(w, 900), { attack: 0.01, tau: 0.06 }), 0, 0.3);          // hand/cloth whoosh under the blade
+  });
+}
+
+function knifeImpactFlesh(name) {
+  return oneShot(name, 0.18, (o, r) => {
+    const w = white(r, secs(0.18));
+    const br = brown(r, secs(0.18));
+    thud(o, r, { f: 200, dur: 0.14, g: 0.9 });                              // dense low-mid wet thud
+    seg(o, env(bp(br, 340, 1.2), { attack: 0.002, tau: 0.07 }), 0, 0.7);   // body squelch
+    seg(o, env(bp(w, 1500, 1.6), { attack: 0.001, tau: 0.03 }), 0.004, 0.55); // blade sink edge
+    tick(o, r, { at: 0.002, f: 900, q: 1.2, dur: 0.03, g: 0.5 });
+  });
+}
+
+function knifeImpactHard(name) {
+  return oneShot(name, 0.32, (o, r) => {
+    const w = white(r, secs(0.32));
+    // resonant metallic ting: tuned noise-band pings + comb ring (concrete/steel)
+    seg(o, env(bp(w, 4300, 11), { attack: 0.001, tau: 0.16 }), 0, 0.8);
+    seg(o, env(bp(w, 6200, 13), { attack: 0.001, tau: 0.11 }), 0.004, 0.55);
+    seg(o, env(bp(w, 2700, 5), { attack: 0.001, tau: 0.2 }), 0.002, 0.5);
+    seg(o, env(comb(bp(w, 3400, 2), 2.6, 0.55), { attack: 0.001, tau: 0.09 }), 0.001, 0.45);
+    tick(o, r, { at: 0, f: 1800, q: 1.5, dur: 0.02, g: 0.6 });              // strike tick
+    thud(o, r, { at: 0, f: 900, dur: 0.05, g: 0.25 });                      // faint surface knock under the ring
+  });
+}
+
+function knifePickup(name) {
+  return oneShot(name, 0.16, (o, r) => {
+    const w = white(r, secs(0.16));
+    seg(o, env(hp(w, 3800), { attack: 0.001, tau: 0.03 }), 0, 0.6);        // sheath scrape
+    seg(o, env(bp(w, 5400, 9), { attack: 0.001, tau: 0.075 }), 0.01, 0.55); // steel shing ping
+    seg(o, env(bp(w, 2900, 4), { attack: 0.002, tau: 0.05 }), 0.03, 0.4);
+    tick(o, r, { at: 0.045, f: 2100, q: 2, dur: 0.02, g: 0.35 });          // sheath seat click
+  });
+}
+
+function meleeSwing(name) {
+  return oneShot(name, 0.2, (o, r) => {
+    const w = white(r, secs(0.2));
+    seg(o, env(lp(w, 750), { attack: 0.05, tau: 0.055 }), 0, 0.9);         // weighty stock whoosh
+    seg(o, env(bp(w, 1300, 1.4), { attack: 0.04, tau: 0.04 }), 0.01, 0.5);
+    tick(o, r, { at: 0.09, f: 2400, q: 2, dur: 0.025, g: 0.3 });           // tactical cloth snap at apex
+  });
+}
+
+function meleeHit(name) {
+  return oneShot(name, 0.24, (o, r) => {
+    const w = white(r, secs(0.24));
+    const br = brown(r, secs(0.24));
+    thud(o, r, { f: 165, dur: 0.2, g: 1.0 });                              // blunt stock crunch core
+    seg(o, env(lp(br, 300), { attack: 0.002, tau: 0.09 }), 0, 0.85);
+    seg(o, sineConst(58, 0.22, { tau: 0.08 }), 0, 0.6);                    // chest punch sub
+    grains(o, r, { at: 0.004, count: 9, fMin: 1300, fMax: 3400, dur: 0.09, g: 0.5, q: 1.6 }); // armor/bone crackle
+    tick(o, r, { at: 0, f: 720, q: 1.4, dur: 0.035, g: 0.65 });           // crack transient
+    seg(o, env(bp(w, 420, 1.2), { attack: 0.001, tau: 0.07 }), 0.002, 0.7); // meaty body band
+  });
+}
+
 /* --------------------------------------------------------------- one-shots */
 
 function oneShot(name, dur, render) {
@@ -654,6 +724,12 @@ const RENDERERS = {
   plane_exterior_loop: () => planeExteriorLoop("plane_exterior_loop"),
   skydive_wind_loop: () => skydiveWindLoop("skydive_wind_loop"),
   chute_flutter_loop: () => chuteFlutterLoop("chute_flutter_loop"),
+  knife_throw: () => knifeThrow("knife_throw"),
+  knife_impact_flesh: () => knifeImpactFlesh("knife_impact_flesh"),
+  knife_impact_hard: () => knifeImpactHard("knife_impact_hard"),
+  knife_pickup: () => knifePickup("knife_pickup"),
+  melee_swing: () => meleeSwing("melee_swing"),
+  melee_hit: () => meleeHit("melee_hit"),
   ramp_hydraulic: () => oneShot("ramp_hydraulic", 1.6, (o, r) => {
     const w = white(r, secs(1.6));
     // electric servo whine climbing in stages as the ramp drives down

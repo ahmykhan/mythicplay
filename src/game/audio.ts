@@ -75,6 +75,7 @@ const ALL_SLOTS = [
   "weapon_swap",
   "plane_interior_loop", "plane_exterior_loop", "skydive_wind_loop", "chute_flutter_loop",
   "ramp_hydraulic", "jump_horn", "chute_open", "chute_cut", "land_heavy",
+  "knife_throw", "knife_impact_flesh", "knife_impact_hard", "knife_pickup", "melee_swing", "melee_hit",
 ];
 /** Loaded first so combat audio is ready immediately after unlock. */
 const PRIORITY_SLOTS = [
@@ -87,6 +88,7 @@ const COMBAT_SLOTS = new Set([
   "gun_ar", "gun_ump", "gun_smg", "gun_shotgun", "gun_sniper", "gun_pistol", "gun_suppressed",
   "hit_flesh", "hit_armor", "armor_break", "hit_headshot", "kill_confirm", "squad_wipe",
   "explosion_close", "explosion_far", "car_crash",
+  "knife_throw", "knife_impact_flesh", "knife_impact_hard", "melee_swing", "melee_hit",
 ]);
 const MAX_COMBAT_VOICES = 24;
 
@@ -965,6 +967,48 @@ export class AudioEngine {
   chuteCut() {
     if (!this.play("chute_cut", 0.9, 0, {})) {
       this.burst({ dur: 0.05, gain: 0.3, freq: 2600, type: "highpass" });
+    }
+  }
+
+  /** Throwing-knife release (own throw, full volume). */
+  knifeThrow() {
+    if (!this.play("knife_throw", 1, 0, {})) {
+      this.burst({ dur: 0.16, gain: 0.3, freq: 2100, type: "bandpass", q: 1.2 });
+    }
+  }
+
+  /** Wet blade-into-flesh thud (vol/pan from the hit point). */
+  knifeImpactFlesh(vol = 1, pan = 0, dist = 0) {
+    if (!this.play("knife_impact_flesh", vol, pan, { dist })) {
+      this.burst({ dur: 0.12, gain: 0.4 * vol, freq: 380, pan });
+    }
+  }
+
+  /** Metallic ricochet/embed ting off a hard surface. */
+  knifeImpactHard(vol = 1, pan = 0, dist = 0) {
+    if (!this.play("knife_impact_hard", vol, pan, { dist })) {
+      this.burst({ dur: 0.2, gain: 0.3 * vol, freq: 3800, type: "bandpass", q: 8, pan });
+    }
+  }
+
+  /** Quiet steel shing when a knife is recovered off the ground. */
+  knifePickup() {
+    if (!this.play("knife_pickup", 0.8, 0, {})) {
+      this.burst({ dur: 0.1, gain: 0.18, freq: 5200, type: "bandpass", q: 9 });
+    }
+  }
+
+  /** Gun-butt / blade swing whoosh. */
+  meleeSwing() {
+    if (!this.play("melee_swing", 0.95, 0, {})) {
+      this.burst({ dur: 0.16, gain: 0.3, freq: 800, type: "lowpass" });
+    }
+  }
+
+  /** Blunt stock crunch on melee impact (own hit or nearby). */
+  meleeHit(vol = 1, pan = 0, dist = 0) {
+    if (!this.play("melee_hit", vol, pan, { dist })) {
+      this.burst({ dur: 0.18, gain: 0.5 * vol, freq: 300, pan });
     }
   }
 
