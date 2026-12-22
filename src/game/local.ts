@@ -1492,6 +1492,11 @@ export class LocalPlayer {
           this.d.audio.plateSfx("plateInserted");
         } else if (ev === "finished") this.stopPlating();
       }
+    } else if (me.veh < 0 && !this.plateAnim.active) {
+      // plating already stopped (cancelled by ADS/fire/heal/swap): keep ticking
+      // the inactive animation so weaponHideAmount eases the gun back up over
+      // ~0.15s instead of leaving it shifted down-right until the next plate
+      this.plateAnim.update(dt, false, 0, this.t);
     }
   }
 

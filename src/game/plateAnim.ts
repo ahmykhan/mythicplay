@@ -103,6 +103,10 @@ export class WarzonePlateAnimation {
     this.active = false;
     this.progress = 0;
     this.group.visible = false;
+    // never leave a frozen chest-shove tilt on the camera; the dropped-gun
+    // amount (weaponHideAmount) eases back to 0 in update() once inactive
+    this.cameraPitchKick = 0;
+    this.cameraRollKick = 0;
   }
 
   /**
