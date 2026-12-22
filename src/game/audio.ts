@@ -12,11 +12,23 @@ interface Burst {
 }
 
 interface EngineVoice {
-  osc: OscillatorNode;
-  sub: OscillatorNode;
-  filter: BiquadFilterNode;
-  gain: GainNode;
+  osc: OscillatorNode; // sawtooth fundamental
+  osc2: OscillatorNode; // square fundamental (hollow body)
+  sub: OscillatorNode; // sine sub-octave thump
+  subGain: GainNode;
+  mix: GainNode;
+  filter: BiquadFilterNode; // main lowpass (RPM/load brightness)
+  exhaustFilter: BiquadFilterNode; // bandpass for exhaust noise
+  exhaust: GainNode;
+  wind: GainNode;
+  crackle: GainNode;
+  gain: GainNode; // voice master (caller volume)
   pan: StereoPannerNode;
+  eng01: number; // smoothed in-gear RPM 0..1
+  gear: number;
+  prevLoad: number;
+  crackleUntil: number;
+  lastVol: number;
 }
 
 interface Tone {
@@ -294,34 +306,142 @@ export class AudioEngine {
     const osc = ctx.createOscillator();
     osc.type = "sawtooth";
     osc.frequency.value = 55;
+    const osc2 = ctx.createOscillator();
+    osc2.type = "square";
+    osc2.frequency.value = 55;
     const sub = ctx.createOscillator();
-    sub.type = "square";
+    sub.type = "sine";
     sub.frequency.value = 28;
+    // slow detune wander so the note sounds mechanical, not digital
+    const lfo = ctx.createOscillator();
+    lfo.type = "sine";
+    lfo.frequency.value = 7.3;
+    const lfoGain = ctx.createGain();
+    lfoGain.gain.value = 4;
+    lfo.connect(lfoGain);
+    lfoGain.connect(osc.detune);
+    lfoGain.connect(osc2.detune);
+
+    const mix = ctx.createGain();
+    mix.gain.value = 0.5;
+    const g2 = ctx.createGain();
+    g2.gain.value = 0.35;
     const subGain = ctx.createGain();
     subGain.gain.value = 0.55;
+    osc.connect(mix);
+    osc2.connect(g2);
+    g2.connect(mix);
+    sub.connect(subGain);
+    subGain.connect(mix);
+
+    // main lowpass, then two fixed formants for the chesty engine growl
     const filter = ctx.createBiquadFilter();
     filter.type = "lowpass";
     filter.frequency.value = 420;
     filter.Q.value = 1.1;
+    const formant = (freq: number, q: number, gainDb: number) => {
+      const f = ctx.createBiquadFilter();
+      f.type = "peaking";
+      f.frequency.value = freq;
+      f.Q.value = q;
+      f.gain.value = gainDb;
+      return f;
+    };
+    const f1 = formant(380, 1.1, 3.5);
+    const f2 = formant(820, 1.6, 2.5);
+
+    // gentle saturation for exhaust grit
+    const shaper = ctx.createWaveShaper();
+    const curve = new Float32Array(256);
+    for (let i = 0; i < 256; i++) {
+      const x = (i / 128) - 1;
+      curve[i] = Math.tanh(2.2 * x) * 0.8;
+    }
+    shaper.curve = curve;
+    shaper.oversample = "2x";
+
     const gain = ctx.createGain();
     gain.gain.value = 0;
     const pan = ctx.createStereoPanner();
-    osc.connect(filter);
-    sub.connect(subGain);
-    subGain.connect(filter);
-    filter.connect(gain);
+    mix.connect(filter);
+    filter.connect(f1);
+    f1.connect(f2);
+    f2.connect(shaper);
+    shaper.connect(gain);
+
+    // exhaust bark: looped noise through a bandpass, level follows load
+    const noiseSrc = (offset: number) => {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noise;
+      src.loop = true;
+      src.start(0, offset);
+      return src;
+    };
+    const exhaustFilter = ctx.createBiquadFilter();
+    exhaustFilter.type = "bandpass";
+    exhaustFilter.frequency.value = 400;
+    exhaustFilter.Q.value = 0.9;
+    const exhaust = ctx.createGain();
+    exhaust.gain.value = 0;
+    noiseSrc(0.3).connect(exhaustFilter);
+    exhaustFilter.connect(exhaust);
+    exhaust.connect(mix);
+
+    // wind/road rush, bypasses the saturation but follows voice volume
+    const windFilter = ctx.createBiquadFilter();
+    windFilter.type = "lowpass";
+    windFilter.frequency.value = 550;
+    const wind = ctx.createGain();
+    wind.gain.value = 0;
+    noiseSrc(1.1).connect(windFilter);
+    windFilter.connect(wind);
+    wind.connect(gain);
+
+    // decel/gear-shift pops plug in here
+    const crackle = ctx.createGain();
+    crackle.gain.value = 1;
+    crackle.connect(gain);
+
     gain.connect(pan);
     pan.connect(this.master!);
     osc.start();
+    osc2.start();
     sub.start();
-    return { osc, sub, filter, gain, pan };
+    lfo.start();
+    return {
+      osc, osc2, sub, subGain, mix, filter, exhaustFilter, exhaust, wind, crackle, gain, pan,
+      eng01: 0.22, gear: 1, prevLoad: 0, crackleUntil: 0, lastVol: 0,
+    };
+  }
+
+  /** Short exhaust pop through the voice's own pan/volume path. */
+  private pop(v: EngineVoice, scale: number) {
+    const ctx = this.ctx;
+    if (!ctx || !this.noise) return;
+    const t = ctx.currentTime;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noise;
+    const bp = ctx.createBiquadFilter();
+    bp.type = "bandpass";
+    bp.frequency.value = 900 + Math.random() * 1500;
+    bp.Q.value = 1.0;
+    const g = ctx.createGain();
+    const peak = (0.3 + Math.random() * 0.4) * scale * (0.35 + v.lastVol);
+    g.gain.setValueAtTime(peak, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.04 + Math.random() * 0.06);
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(v.crackle);
+    src.start(t, Math.random() * 1.2, 0.14);
   }
 
   /**
-   * Continuous buggy engine: rpm 0..1 drives pitch/filter brightness.
+   * Continuous buggy engine. `speed01` is road speed 0..1 (≈ ÷19 m/s);
+   * `load` is throttle 0..1. Gears subdivide the speed range, so pitch
+   * climbs within each gear and drops at shift points like a real car.
    * voice 0 = the player's own vehicle, voice 1 = nearest heard vehicle.
    */
-  engine(rpm: number, vol: number, pan = 0, voice = 0) {
+  engine(speed01: number, vol: number, pan = 0, voice = 0, load = 0) {
     if (!this.ctx || !this.master) return;
     let v = voice === 0 ? this.engOwn : this.engFar;
     if (!v) {
@@ -329,20 +449,54 @@ export class AudioEngine {
       if (voice === 0) this.engOwn = v;
       else this.engFar = v;
     }
-    const r = Math.max(0, Math.min(1, rpm));
+    const s = Math.max(0, Math.min(1, speed01));
+    const ld = Math.max(0, Math.min(1, load));
     const t = this.ctx.currentTime;
-    const f = 42 + r * 165;
-    v.osc.frequency.setTargetAtTime(f, t, 0.06);
-    v.sub.frequency.setTargetAtTime(f * 0.5 + 1.5, t, 0.06);
-    v.filter.frequency.setTargetAtTime(320 + r * 1100, t, 0.08);
-    v.gain.gain.setTargetAtTime(Math.max(0, vol) * (0.1 + r * 0.17), t, 0.09);
+
+    // gear bands over speed01; RPM sweeps 0.22..1 inside each gear
+    const edges = [0, 0.16, 0.34, 0.54, 0.76, 1.05];
+    let gear = 5;
+    for (let i = 1; i < edges.length; i++) {
+      if (s < edges[i]) {
+        gear = i;
+        break;
+      }
+    }
+    const frac = Math.max(0, Math.min(1, (s - edges[gear - 1]) / (edges[gear] - edges[gear - 1])));
+    const target = 0.22 + 0.78 * frac;
+    v.eng01 += (target - v.eng01) * (target > v.eng01 ? 0.14 : 0.09); // falls a touch slower: shift feel
+    if (gear > v.gear && ld > 0.25 && Math.random() < 0.75) this.pop(v, 0.55); // shift bark
+    v.gear = gear;
+
+    // lifting off the throttle at revs -> exhaust crackle for a second
+    if (v.prevLoad > 0.55 && ld < 0.12 && v.eng01 > 0.42) {
+      v.crackleUntil = t + 1.15;
+      this.pop(v, 1);
+    }
+    v.prevLoad += (ld - v.prevLoad) * 0.4;
+    if (t < v.crackleUntil && Math.random() < 0.055) this.pop(v, 0.8);
+
+    const e = v.eng01;
+    const f = 32 + e * 185; // ≈65 Hz idle burble → ≈217 Hz at the redline
+    v.osc.frequency.setTargetAtTime(f, t, 0.05);
+    v.osc2.frequency.setTargetAtTime(f * 1.004, t, 0.05);
+    v.sub.frequency.setTargetAtTime(f * 0.5, t, 0.05);
+    v.subGain.gain.setTargetAtTime(0.55 - e * 0.22, t, 0.1);
+    v.filter.frequency.setTargetAtTime(260 + e * 2400 + ld * 500, t, 0.07);
+    v.exhaustFilter.frequency.setTargetAtTime(240 + e * 650, t, 0.1);
+    v.exhaust.gain.setTargetAtTime(0.04 + e * 0.09 + ld * 0.24, t, 0.09);
+    v.wind.gain.setTargetAtTime(s * s * 0.55, t, 0.15);
+    v.gain.gain.setTargetAtTime(Math.max(0, vol) * (0.2 + e * 0.13 + ld * 0.04), t, 0.09);
     v.pan.pan.setTargetAtTime(Math.max(-1, Math.min(1, pan)), t, 0.1);
+    v.lastVol = Math.max(0, vol);
   }
 
-  /** Starter motor cranking, then the engine catches. */
+  /** Starter motor cranking, then the engine catches with a flare and a pop. */
   ignition() {
-    this.tone({ freq: 70, to: 150, dur: 0.35, gain: 0.1, type: "sawtooth" });
-    this.burst({ dur: 0.3, gain: 0.1, freq: 900, sweep: 300, type: "bandpass", q: 1.2 });
-    this.tone({ freq: 55, to: 98, dur: 0.5, gain: 0.15, type: "square", delay: 0.32 });
+    this.tone({ freq: 46, to: 68, dur: 0.55, gain: 0.13, type: "square" });
+    this.burst({ dur: 0.5, gain: 0.07, freq: 520, sweep: 260, type: "bandpass", q: 1.1 });
+    this.tone({ freq: 92, to: 215, dur: 0.4, gain: 0.16, type: "sawtooth", delay: 0.52 });
+    this.burst({ dur: 0.09, gain: 0.22, freq: 2400, type: "highpass", delay: 0.54 });
+    this.tone({ freq: 66, to: 50, dur: 0.85, gain: 0.12, type: "triangle", delay: 0.6 });
   }
 }

@@ -494,9 +494,8 @@ export class LocalPlayer {
     me.pos.y = world.getHeight(me.pos.x, me.pos.z);
     if (me.pos.y < -1) this.driveSpeed *= 0.9;
     me.speed = Math.abs(this.driveSpeed);
-    // engine note follows throttle + road speed
-    const rpm = 0.14 + Math.min(1, Math.abs(this.driveSpeed) / 19) * 0.72 + (move.y > 0.1 ? 0.14 : 0);
-    audio.engine(rpm, 1);
+    // engine note follows road speed (gears) + throttle load
+    audio.engine(Math.min(1, Math.abs(this.driveSpeed) / 19), 1, 0, 0, Math.max(0, Math.min(1, move.y)));
   }
 
   private exitVehicle() {
