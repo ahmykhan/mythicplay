@@ -1,5 +1,5 @@
 export type Action =
-  | "reload" | "jump" | "crouch" | "prone" | "heal" | "lethal" | "tactical" | "use" | "plate" | "melee" | "inventory"
+  | "reload" | "jump" | "crouch" | "prone" | "heal" | "lethal" | "tactical" | "use" | "plate" | "melee" | "inventory" | "ping"
   | "slot1" | "slot2" | "slot3" | "slot4" | "next" | "prev" | "pause" | "map" | "inspect" | "stim" | "uav" | "voiceChannel" | "optic";
 
 const KEY_ACTIONS: Record<string, Action> = {
@@ -143,6 +143,11 @@ export class Input {
     return this.has("KeyC");
   }
 
+  /** F (use) physically held — for hold-to-self-revive while downed */
+  useHeld() {
+    return this.has("KeyF");
+  }
+
   /** Push-to-talk held? (V key, or the touch Talk pad) */
   pttHeld() {
     return this.has("KeyV") || this.touch.ptt;
@@ -154,7 +159,14 @@ export class Input {
   }
 
   private onKeyDown = (e: KeyboardEvent) => {
-    if (!this.active || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (!this.active || e.ctrlKey || e.metaKey) return;
+    // Alt tap = contextual ping (Alt combos / browser menus are swallowed by preventDefault)
+    if (e.altKey && (e.code === "AltLeft" || e.code === "AltRight")) {
+      e.preventDefault();
+      if (!e.repeat) this.queue.add("ping");
+      return;
+    }
+    if (e.altKey) return;
     // tap Shift to lock/unlock sprint; pressing the second Shift key while the first is
     // held (or key repeat) must not flip it twice
     if (
@@ -199,7 +211,7 @@ export class Input {
     this.lookSource = "mouse";
     if (e.button === 0) this.mouseFire = true;
     if (e.button === 2) this.mouseAim = true;
-    if (e.button === 1) this.queue.add("melee");
+    if (e.button === 1) this.queue.add("ping"); // middle mouse = ping; melee stays on B / touch
   };
 
   private onMouseUp = (e: MouseEvent) => {

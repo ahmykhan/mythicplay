@@ -46,17 +46,41 @@ export class Match {
     this.window = jumpWindow(setup.path);
     this.airdropAt = this.window[1] + 28 + rng() * 14;
 
-    const taken: THREE.Vector3[] = [];
+    // multi-team spawns: each teamId gets its own POI; different teams land >=50m apart
+    // (relaxing to 45m only if the POI is crowded), while team-mates drop together.
+    const teamIds: number[] = [];
+    for (const a of actors) if (a.bot && !teamIds.includes(a.teamId)) teamIds.push(a.teamId);
+    const poiOrder = [...world.pois];
+    for (let i = poiOrder.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      [poiOrder[i], poiOrder[j]] = [poiOrder[j], poiOrder[i]];
+    }
+    const teamPoi = new Map<number, (typeof world.pois)[number]>();
+    teamIds.forEach((t, i) => teamPoi.set(t, poiOrder[i % poiOrder.length]));
+    const taken: { team: number; pos: THREE.Vector3 }[] = [];
+    const farFromOthers = (c: THREE.Vector3, min: number, team: number) =>
+      taken.every((q) => q.team === team || q.pos.distanceTo(c) >= min);
     for (const a of actors) {
       if (!a.bot) continue;
       let spot: THREE.Vector3 | null = null;
-      for (let t = 0; t < 60 && !spot; t++) {
-        const poi = rng() < 0.65 ? world.pois[Math.floor(rng() * world.pois.length)] : null;
-        const c = poi ? world.randomOpenPoint(poi.x, poi.z, 0, poi.r + 6, rng) : world.randomOpenPoint(0, 0, 8, 78, rng);
-        if (c && !taken.some((q) => q.distanceTo(c) < 14 - t * 0.2)) spot = c;
+      const mateSpot = taken.find((q) => q.team === a.teamId)?.pos;
+      if (mateSpot) {
+        for (let t = 0; t < 40 && !spot; t++) {
+          const c = world.randomOpenPoint(mateSpot.x, mateSpot.z, 3, 11, rng);
+          if (c && farFromOthers(c, 45, a.teamId)) spot = c;
+        }
       }
-      spot ??= new THREE.Vector3(rand(-30, 30), 0, rand(-30, 30));
-      taken.push(spot);
+      const poi = teamPoi.get(a.teamId)!;
+      for (let t = 0; t < 60 && !spot; t++) {
+        const c = world.randomOpenPoint(poi.x, poi.z, 0, poi.r * 0.75, rng);
+        if (c && farFromOthers(c, 50, a.teamId)) spot = c;
+      }
+      for (let t = 0; t < 60 && !spot; t++) {
+        const c = world.randomOpenPoint(poi.x, poi.z, 0, poi.r + 10, rng);
+        if (c && farFromOthers(c, 45, a.teamId)) spot = c;
+      }
+      spot ??= world.randomOpenPoint(0, 0, 0, 120, rng) ?? new THREE.Vector3(rand(-30, 30), 0, rand(-30, 30));
+      taken.push({ team: a.teamId, pos: spot });
       const jumpAt = clamp(alongFlight(setup.path, spot.x, spot.z) - 0.4 + rng() * 0.8, this.window[0] + rng(), this.window[1]);
       this.bots.set(a.id, new Bot(a, cfg, spot, jumpAt));
     }
@@ -77,7 +101,7 @@ export class Match {
     zone.reset(cfg.zonePace);
 
     const rng = mulberry32(setup.seed ^ 0x99);
-    const kinds: LootType[] = ["ammo", "medkit", "armor", "helmet", "frag", "ammo", "smoke", "plate", "medkit", "plate", "stim"];
+    const kinds: LootType[] = ["ammo", "medkit", "armor", "helmet", "frag", "ammo", "smoke", "plate", "medkit", "plate", "stim", "gasmask"];
     const spots = [...world.lootSpots].sort(() => rng() - 0.5);
     const humans = actors.filter((a) => !a.bot).length;
     for (let i = 0; i < 22 + humans * 6; i++) {
@@ -112,12 +136,18 @@ export class Match {
       this.bots.get(target.id)?.hurt(by);
     }
     if (target.hp > 0) return;
-    // team modes knock humans down once instead of killing them outright
-    if (!target.bot && this.d.setup.mode === "team" && !target.downedOnce) {
+    // Last Stand: knock down only if a living (non-downed) team-mate can revive you,
+    // or you carry a self-revive — otherwise the hit eliminates straight away.
+    const hasReviver = target.hasSelfRevive || this.d.actors.some(
+      (o) => o !== target && o.teamId === target.teamId && o.alive && !o.downed,
+    );
+    if (hasReviver && !target.downed) {
       target.downed = true;
       target.downedOnce = true;
+      target.lifeState = "downed";
       target.hp = 1;
-      target.bleed = 30;
+      target.bleed = 45;
+      target.bleedoutTimer = 45;
       target.revive = 0;
       target.veh = -1;
       this.d.emit({ k: "downed", id: target.id });
@@ -129,6 +159,9 @@ export class Match {
   private kill(target: Actor, by: Actor | null, head: boolean, weapon: string) {
     target.alive = false;
     target.downed = false;
+    target.lifeState = "eliminated";
+    target.bleed = 0;
+    target.bleedoutTimer = 0;
     target.hp = 0;
     target.speed = 0;
     target.veh = -1;
@@ -171,14 +204,30 @@ export class Match {
     } else if (r.k === "shot") {
       a.lastShot = this.time;
       this.d.emit({ k: "shot", id: from, w: r.w, m: r.m, ends: r.ends });
-      const range = WEAPON_ORDER[r.w] === "sniper" ? 65 : 45;
+      const range = WEAPON_ORDER[r.w] === "sniper" ? 90 : 75;
       for (const b of this.bots.values()) if (b.actor.pos.distanceTo(a.pos) < range) b.hear(a.pos, 6);
     } else if (r.k === "nade") {
       this.d.emit({ k: "nade", id: from, kind: r.kind, p: r.p, v: r.v });
     } else if (r.k === "heal") {
       a.hp = Math.min(100, a.hp + 75);
     } else if (r.k === "door") {
-      this.d.world.toggleDoor(r.i);
+      if (r.loud) {
+        // sprint-burst door: open it and alert bots within 22m to the noise
+        this.d.world.setDoor(r.i, true);
+        const d = this.d.world.doors[r.i];
+        if (d) {
+          const at = new THREE.Vector3(d.x, a.pos.y, d.z);
+          for (const b of this.bots.values()) {
+            if (b.actor.pos.distanceTo(at) < 22) b.hear(at, 3);
+          }
+        }
+      } else this.d.world.toggleDoor(r.i);
+    } else if (r.k === "glass") {
+      const pane = this.d.world.glass[r.i];
+      if (pane) {
+        this.d.world.breakGlass(r.i); // may already be broken on the shooter's client
+        this.d.emit({ k: "glassBreak", i: r.i, x: pane.x, y: pane.y, z: pane.z });
+      }
     } else if (r.k === "airdrop") {
       a.wantDrop = 2;
     }
@@ -198,8 +247,18 @@ export class Match {
     const m = a.soldier.muzzle.getWorldPosition(new THREE.Vector3());
     const chest = target.point(1, new THREE.Vector3());
     const range = m.distanceTo(chest);
+    let dmgMult = 1;
+    const gh = this.d.world.raycastGlass(m, chest.clone().sub(m).normalize(), range);
+    if (gh) {
+      const gi = this.d.world.glass.indexOf(gh.pane);
+      if (gi >= 0 && this.d.world.breakGlass(gi)) {
+        dmgMult = 0.85; // through the pane at 85% velocity
+        this.d.emit({ k: "glassBreak", i: gi, x: gh.pane.x, y: gh.pane.y, z: gh.pane.z });
+      }
+    }
+    // far fights skip tracer geometry entirely (>110m): cheaper frames, same fight
     const ends: [number, number, number][] = [];
-    for (let i = 0; i < (weapon === "shotgun" ? 4 : 1); i++) {
+    for (let i = 0; i < (weapon === "shotgun" && range <= 110 ? 4 : range <= 110 ? 1 : 0); i++) {
       const end = chest.clone();
       if (!hit || i > 0) {
         const miss = weapon === "shotgun" ? 0.8 : 1.3;
@@ -213,7 +272,12 @@ export class Match {
       ends.push([end.x, end.y, end.z]);
     }
     this.d.emit({ k: "shot", id: a.id, w: WEAPON_ORDER.indexOf(weapon), m: [m.x, m.y, m.z], ends });
-    if (hit) this.damage(target, damage, a, false, WEAPONS[weapon].name);
+    // nearby bots may third-party the noise (if they're not already seeing a fight)
+    for (const b of this.bots.values()) {
+      if (b.actor === a) continue;
+      if (b.actor.pos.distanceTo(a.pos) < 75 && Math.random() < 0.6) b.hear(a.pos, 6);
+    }
+    if (hit) this.damage(target, damage * dmgMult, a, false, WEAPONS[weapon].name);
   };
 
   update(dt: number, mt: number) {
@@ -243,19 +307,28 @@ export class Match {
     for (const a of actors) {
       if (!a.alive || a.air === PLANE) continue;
       if (a.downed) {
-        // bleed out, or get revived by a team-mate standing close
+        a.lifeState = "downed";
+        // no living team-mate left to revive you (and no self-revive) -> eliminated now
+        if (!a.hasSelfRevive && !actors.some((o) => o !== a && o.teamId === a.teamId && o.alive && !o.downed)) {
+          this.kill(a, null, false, "Eliminated");
+          continue;
+        }
+        // bleed out over 45s, or get revived by a team-mate standing close (5.5s channel)
         a.bleed -= dt;
+        a.bleedoutTimer = Math.max(0, a.bleed);
         if (a.bleed <= 0) {
           this.kill(a, null, false, "Bleed out");
           continue;
         }
-        const mate = actors.find((o) => o !== a && o.team === a.team && o.alive && !o.downed && o.air === GROUND && o.pos.distanceTo(a.pos) < 2.5);
+        const mate = actors.find((o) => o !== a && o.teamId === a.teamId && o.alive && !o.downed && o.air === GROUND && o.pos.distanceTo(a.pos) < 2.5);
         if (mate) {
           a.revive += dt;
-          if (a.revive >= 5) {
+          if (a.revive >= 5.5) {
             a.downed = false;
+            a.lifeState = "alive";
             a.hp = 40;
             a.bleed = 0;
+            a.bleedoutTimer = 0;
             a.revive = 0;
             this.d.emit({ k: "revived", id: a.id });
           }
@@ -263,18 +336,36 @@ export class Match {
         continue;
       }
       if (landing && (a.air === GROUND || a.air === CHUTE) && !zone.contains(a.pos.x, a.pos.z)) {
-        this.damage(a, cfg.zoneDps * dt, null, false, "Blue Zone", true);
+        if (a.gasMask > 0) a.gasMask = Math.max(0, a.gasMask - dt); // filter burns down instead of health
+        else this.damage(a, cfg.zoneDps * dt, null, false, "Blue Zone", true);
       }
       // HP regenerates after 5s out of combat (armor never does — plate up instead)
       if (mt - a.lastHurt > 5 && a.hp < 100) a.hp = Math.min(100, a.hp + 12 * dt);
       if (a.bot) continue;
       if (a.air !== GROUND || a.veh >= 0) continue;
+      // glowing supply crates pop their loot out when a fighter walks up to them
+      let crateOpened = false;
+      for (const crate of pickups.crates) {
+        if (crate.open) continue;
+        if (Math.hypot(crate.x - a.pos.x, crate.z - a.pos.z) > 2.1 || Math.abs(a.pos.y - crate.y) > 2.4) continue;
+        emit({ k: "crateOpen", id: crate.id, by: a.id });
+        pickups.openCrate(crate.id); // idempotent: the event handler applies it on every client too
+        const kinds: LootType[] = crate.gold ? ["plate", "ammo", "armor", "gasmask"] : ["plate", "ammo", "medkit"];
+        kinds.forEach((type, i) => {
+          const ang = crate.id * 1.7 + i * 1.9;
+          this.dropLoot(type, crate.x + Math.cos(ang) * 1.8, crate.z + Math.sin(ang) * 1.8, true);
+        });
+        crateOpened = true;
+        break;
+      }
+      if (crateOpened) continue;
       for (const [id, item] of pickups.items) {
         const p = item.obj.position;
         if (Math.hypot(p.x - a.pos.x, p.z - a.pos.z) > 1.2 || Math.abs(p.y - a.pos.y) > 1.6) continue;
-        if ((item.type === "armor" && a.armor >= MAX_ARMOR) || (item.type === "helmet" && a.helmet)) continue;
+        if ((item.type === "armor" && a.armor >= MAX_ARMOR) || (item.type === "helmet" && a.helmet) || (item.type === "gasmask" && a.gasMask >= 12)) continue;
         if (item.type === "armor") a.armor = Math.min(MAX_ARMOR, a.armor + PLATE_ARMOR);
         if (item.type === "helmet") a.helmet = true;
+        if (item.type === "gasmask") a.gasMask = 12; // auto-equip, fresh filter
         const loot = item.type;
         emit({ k: "lootDel", id });
         emit({ k: "grant", id: a.id, loot });
@@ -376,7 +467,7 @@ export class Match {
       mt,
       a: this.d.actors.map((a) => a.pack(mt)),
       z: [z.current.x, z.current.z, z.current.r, z.next.x, z.next.z, z.next.r, z.shrinking ? 1 : 0, z.finished ? 1 : 0, Math.max(0, z.timer)],
-      v: this.d.vehicles.map((v) => [v.pos.x, v.pos.z, v.yaw, v.driver, v.speed]),
+      v: this.d.vehicles.map((v) => [v.pos.x, v.pos.z, v.yaw, v.driver, v.speed, Math.round(v.pos.y * 100) / 100]),
       d: this.d.world.doors.map((d) => (d.open ? 1 : 0)),
     };
   }

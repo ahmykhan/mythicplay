@@ -38,11 +38,16 @@ function raySphere(o: THREE.Vector3, d: THREE.Vector3, c: THREE.Vector3, r: numb
 
 const tmp = new THREE.Vector3();
 
+export type LifeState = "alive" | "downed" | "eliminated";
+
 /** Any combatant on the island: you, another human, or a bot. */
 export class Actor {
   readonly id: number;
   readonly name: string;
-  readonly team: number;
+  team: number;
+  /** BR faction id — accessor alias of `team` so both names always agree */
+  get teamId() { return this.team; }
+  set teamId(v: number) { this.team = v; }
   readonly kind: SoldierKind;
   readonly bot: boolean;
   readonly soldier: Soldier;
@@ -71,10 +76,16 @@ export class Actor {
   hp = 100;
   armor = 0;
   helmet = false;
+  /** gas-mask filter seconds remaining (0 = no mask); host decrements it in the zone */
+  gasMask = 0;
   alive = true;
   /** team modes: knocked down but still in the fight */
   downed = false;
   downedOnce = false;
+  /** multi-team BR state (defaults keep legacy modes behaving as before) */
+  lifeState: LifeState = "alive";
+  hasSelfRevive = false;
+  bleedoutTimer = 0;
   wantDrop = 0;
   bleed = 0;
   revive = 0;
@@ -192,7 +203,7 @@ export class Actor {
       r(this.pos.x), r(this.pos.y), r(this.pos.z), r(this.yaw), r(this.pitch), this.stance, this.lean, this.air, r(this.speed),
       r(this.mx), r(this.mz), WEAPON_ORDER.indexOf(this.weapon), this.aiming ? 1 : 0, r(this.reload), this.veh,
       Math.ceil(this.hp), Math.ceil(this.armor), this.helmet ? 1 : 0, this.alive ? 1 : 0, this.kills, r(Math.min(9, time - this.lastShot)),
-      this.downed ? 1 : 0,
+      this.downed ? 1 : 0, Math.round(this.gasMask * 10) / 10,
     ];
   }
 
@@ -212,6 +223,8 @@ export class Actor {
     this.reload = d[13];
     this.veh = d[14];
     this.downed = d[21] === 1;
+    this.gasMask = d[22] ?? 0;
+    this.lifeState = this.downed ? "downed" : this.alive ? "alive" : "eliminated";
   }
 }
 

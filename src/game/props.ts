@@ -23,12 +23,14 @@ export class Grenades {
   private readonly world: World;
   private readonly effects: Effects;
   private readonly onBoom: (kind: Nade, pos: THREE.Vector3, owner: number) => void;
+  private readonly onGlass?: (pos: THREE.Vector3) => void;
 
-  constructor(scene: THREE.Scene, world: World, effects: Effects, onBoom: (kind: Nade, pos: THREE.Vector3, owner: number) => void) {
+  constructor(scene: THREE.Scene, world: World, effects: Effects, onBoom: (kind: Nade, pos: THREE.Vector3, owner: number) => void, onGlass?: (pos: THREE.Vector3) => void) {
     this.scene = scene;
     this.world = world;
     this.effects = effects;
     this.onBoom = onBoom;
+    this.onGlass = onGlass;
   }
 
   add(owner: number, kind: Nade, p: V3, v: V3) {
@@ -54,7 +56,14 @@ export class Grenades {
       const step = g.vel.length() * dt;
       if (step > 0.001) {
         dir.copy(g.vel).normalize();
-        if (this.world.raycast(g.pos, dir, step) < step - 0.001) {
+        const gh = this.world.raycastGlass(g.pos, dir, step);
+        if (gh) {
+          // shatter straight through at 85% velocity
+          g.pos.addScaledVector(dir, gh.t + 0.03);
+          g.vel.multiplyScalar(0.85);
+          const idx = this.world.glass.indexOf(gh.pane);
+          if (idx >= 0 && this.world.breakGlass(idx)) this.onGlass?.(g.pos.clone());
+        } else if (this.world.raycast(g.pos, dir, step) < step - 0.001) {
           // slide along the wall: keep whichever axis moves are still free
           const mx = g.vel.x * dt;
           const my = g.vel.y * dt;
@@ -121,6 +130,14 @@ export class Grenades {
   }
 }
 
+const cornerV = new THREE.Vector3();
+const WHEEL_CORNERS: [number, number][] = [
+  [-0.98, -1.05],
+  [0.98, -1.05],
+  [-0.98, 1.1],
+  [0.98, 1.1],
+];
+
 export class Vehicle {
   readonly mesh = createBuggy();
   readonly pos = new THREE.Vector3();
@@ -145,13 +162,22 @@ export class Vehicle {
     this.sync();
   }
 
-  /** Place the mesh, tilted to follow the terrain. */
+  /** Place the mesh, tilted to follow the terrain, lifted so no wheel
+   *  corner sinks into the ground on uneven slopes (half-buried car bug). */
   sync() {
     const fx = Math.sin(this.yaw);
     const fz = Math.cos(this.yaw);
     const h = (f: number, s: number) => this.world.getHeight(this.pos.x + fx * f - fz * s, this.pos.z + fz * f + fx * s);
     this.mesh.position.copy(this.pos);
     this.mesh.rotation.set(-Math.atan2(h(1.2, 0) - h(-1.2, 0), 2.4), this.yaw, Math.atan2(h(0, -1) - h(0, 1), 2));
+    let lift = 0;
+    for (const [lx, lz] of WHEEL_CORNERS) {
+      cornerV.set(lx, 0, lz).applyEuler(this.mesh.rotation);
+      const wy = this.pos.y + cornerV.y;
+      const gy = this.world.supportHeight(this.pos.x + cornerV.x, this.pos.z + cornerV.z, wy);
+      lift = Math.max(lift, gy - wy);
+    }
+    if (lift > 0) this.mesh.position.y += lift;
   }
 }
 

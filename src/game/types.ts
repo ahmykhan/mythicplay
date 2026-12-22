@@ -39,6 +39,7 @@ export type Ev =
   | { k: "grant"; id: number; loot: LootType }
   | { k: "lootAdd"; items: [number, LootType, number, number, (boolean | undefined)?][] }
   | { k: "lootDel"; id: number }
+  | { k: "crateOpen"; id: number; by: number }
   | { k: "airdrop"; x: number; z: number; a: number }
   | { k: "airdropTaken"; id: number }
   | { k: "nade"; id: number; kind: Nade; p: V3; v: V3 }
@@ -46,7 +47,8 @@ export type Ev =
   | { k: "end"; team: number; winner: string }
   | { k: "downed"; id: number }
   | { k: "revived"; id: number }
-  | { k: "armorBreak"; id: number; x: number; z: number; by: number };
+  | { k: "armorBreak"; id: number; x: number; z: number; by: number }
+  | { k: "glassBreak"; i: number; x: number; y: number; z: number };
 
 /** Requests a player sends to the host. */
 export type Req =
@@ -54,7 +56,8 @@ export type Req =
   | { k: "shot"; w: number; m: V3; ends: V3[] }
   | { k: "nade"; kind: Nade; p: V3; v: V3 }
   | { k: "heal" }
-  | { k: "door"; i: number }
+  | { k: "door"; i: number; loud?: boolean }
+  | { k: "glass"; i: number }
   | { k: "airdrop" };
 
 export interface Snapshot {

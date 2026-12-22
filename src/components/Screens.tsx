@@ -95,6 +95,7 @@ function SettingsPanel({ game, hud }: { game: Game; hud: HudState }) {
       <Toggle label="Auto tactical sprint" value={s.autoTac} on="ON" off="OFF" onChange={(v) => game.updateSettings({ autoTac: v })} />
       <Toggle label="Open microphone" value={s.openMic} on="ON" off="OFF" onChange={(v) => game.updateSettings({ openMic: v })} />
       <Toggle label="Graphics" value={s.quality === "high"} on="HIGH" off="LOW" onChange={(v) => game.updateSettings({ quality: v ? "high" : "low" })} />
+      <Toggle label="BR format (local)" value={s.brMode === "duos"} on="DUOS" off="SOLOS" onChange={(v) => game.updateSettings({ brMode: v ? "duos" : "solos" })} />
     </div>
   );
 }
@@ -112,6 +113,7 @@ const KEYBOARD: [string, string][] = [
   ["Q  /  E", "Peek left / right"],
   ["Space", "Jump from plane · open chute · mantle low walls"],
   ["I", "Inspect weapon"],
+  ["Alt / MMB", "Ping (double-tap enemy = danger)"],
   ["Shift + C", "Slide"],
   ["F", "Open / close doors · drive · open airdrop"],
   ["4", "Use armor plate"],

@@ -76,6 +76,8 @@ export interface Settings {
   /** voice chat default channel */
   voiceChannel: "all" | "team";
   quality: "high" | "low";
+  /** local BR format: every bot solo, or bot pairs/duos (+ friendly AI) */
+  brMode: "solos" | "duos";
 }
 
 export type PopKind = "armor" | "elim" | "head" | "long" | "multi" | "info";
@@ -131,6 +133,8 @@ export interface HudState {
   score: number;
   kills: number;
   alive: number;
+  /** distinct teamIds with at least one living combatant */
+  teamsAlive: number;
   health: number;
   armor: number;
   /** absolute armor 0..150 (armor field above is percent of max) */
@@ -178,6 +182,8 @@ export interface HudState {
   plates: number;
   plating: number;
   downed: number;
+  /** 0..1 hold-F self-revive progress while downed, or -1 */
+  selfRevive: number;
   reviving: boolean;
   invOpen: boolean;
   team: { name: string; hp: number; alive: boolean; kills: number }[];
@@ -188,6 +194,8 @@ export interface HudState {
   mapOpen: boolean;
   needsClick: boolean;
   dying: boolean;
+  /** name of the combatant being spectated after death, or null */
+  spectating: string | null;
   feed: FeedEntry[];
   toast: Toast | null;
   marker: { id: number; kind: "hit" | "head" | "armor" | "kill" } | null;

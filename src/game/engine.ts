@@ -8,7 +8,7 @@ import { gunSkinById, isGunSkinOwned, isOutfitOwned, outfitById } from "./cosmet
 import { Effects } from "./effects";
 import { flightYaw, jumpWindow, makeFlight, planeAt } from "./flight";
 import { friendKey, friendTag, PresenceService, roomInviteLink, type FriendEntry } from "./friends";
-import { drawCompass, drawMinimap, type MapData } from "./hudDraw";
+import { drawCompass, drawGasMask, drawMinimap, type MapData } from "./hudDraw";
 import { Input, type Action } from "./input";
 import { loadLoadout, saveLoadout, type Loadout } from "./loadout";
 import { LocalPlayer, type LocalFrame } from "./local";
@@ -35,6 +35,8 @@ export interface Overlay {
   damage: HTMLDivElement | null;
   tags: HTMLDivElement | null;
   dmgnums: HTMLDivElement | null;
+  pings: HTMLDivElement | null;
+  gasmask: HTMLCanvasElement | null;
 }
 
 interface Snap {
@@ -76,7 +78,7 @@ function roomCodeFromUrl() {
 export class Game {
   readonly store: Store<HudState>;
   readonly input = new Input();
-  readonly overlay: Overlay = { compass: null, minimap: null, bigmap: null, crosshair: null, damage: null, tags: null, dmgnums: null };
+  readonly overlay: Overlay = { compass: null, minimap: null, bigmap: null, crosshair: null, damage: null, tags: null, dmgnums: null, pings: null, gasmask: null };
   readonly accounts = new Accounts();
 
   private readonly audio = new AudioEngine();
@@ -121,7 +123,7 @@ export class Game {
   private feed: (FeedEntry & { at: number })[] = [];
   private pops: PopItem[] = [];
   private damageFrom: { x: number; z: number; t: number }[] = [];
-  private shotBlips: { x: number; z: number; t: number }[] = [];
+  private shotBlips: { x: number; z: number; y: number; t: number }[] = [];
   private resultsIn = -1;
   private resultsDone = false;
   private placement = 1;
@@ -160,19 +162,19 @@ export class Game {
   constructor(container: HTMLElement) {
     this.container = container;
     const touch = window.matchMedia?.("(pointer: coarse)").matches ?? false;
-    const settings = loadSettings({ sensitivity: 1, sound: true, autoFire: false, sprintLock: true, autoTac: true, openMic: false, voiceChannel: "all", quality: touch ? "low" : "high" });
+    const settings = loadSettings({ sensitivity: 1, sound: true, autoFire: false, sprintLock: true, autoTac: true, openMic: false, voiceChannel: "all", quality: touch ? "low" : "high", brMode: "solos" });
     const profile = this.accounts.restore();
     this.store = createStore<HudState>({
       phase: profile ? "menu" : "auth", touch, settings, profile, persistent: this.accounts.persistent,
       online: "off", busy: false, roomCode: "", lobby: [], myId: 0, lobbyMode: "ffa", botCount: 10, ping: 0,
       voiceOn: false, voiceError: null, voiceChannel: "all", voiceTalking: false, voicePeers: [],
       friends: [], friendsBusy: false, friendInvite: null, joinCode: roomCodeFromUrl(),
-      mode: "campaign", level: 1, themeName: "", score: 0, kills: 0, alive: 0, health: 100, armor: 0, armorAbs: 0, plateFlash: 0, uavActive: false, stimActive: false, stims: 0, uavCharges: 0, stamina: 1, armorBreakAt: 0, inGas: false, helmet: false,
+      mode: "campaign", level: 1, themeName: "", score: 0, kills: 0, alive: 0, teamsAlive: 0, health: 100, armor: 0, armorAbs: 0, plateFlash: 0, uavActive: false, stimActive: false, stims: 0, uavCharges: 0, stamina: 1, armorBreakAt: 0, inGas: false, helmet: false,
       medkits: 0, frags: 0, smokes: 0, lethal: "frag", tactical: "smoke", weapon: "rifle", arsenal: [], reload: -1, heal: -1, scoped: false, optic: "reddot", scopeK: 0, aimK: 0,
       aiming: false, stance: 0, lean: 0, air: GROUND, altitude: 0, canJump: false, vehicle: null, speed: 0,
       sliding: false, sprintLock: false, doorPrompt: null, loadout: this.loadout, stateName: "idle",
-      plates: 0, plating: -1, downed: -1, reviving: false, invOpen: false, team: [],
-      zoneLabel: "", zoneWarn: false, outside: false, location: "", mapOpen: false, needsClick: false, dying: false,
+      plates: 0, plating: -1, downed: -1, selfRevive: -1, reviving: false, invOpen: false, team: [],
+      zoneLabel: "", zoneWarn: false, outside: false, location: "", mapOpen: false, needsClick: false, dying: false, spectating: null,
       feed: [], toast: null, marker: null, pop: [], results: null, menuOpen: false,
     });
 
@@ -187,7 +189,11 @@ export class Game {
     this.effects = new Effects(this.scene, (x, z) => this.world.getHeight(x, z));
     this.zone = new Zone(this.scene);
     this.pickups = new Pickups(this.scene, this.world, this.effects);
-    this.grenades = new Grenades(this.scene, this.world, this.effects, (kind, pos, owner) => this.onBoom(kind, pos, owner));
+    this.grenades = new Grenades(this.scene, this.world, this.effects, (kind, pos, owner) => this.onBoom(kind, pos, owner), (pos) => {
+      const d = pos.distanceTo(this.camera.position);
+      this.audio.glass(clamp(1 - d / 70, 0.08, 1), this.panTo(pos.x, pos.z));
+      this.effects.burst(pos, 0xbfe3f2, 10, 2.4, 0.06);
+    });
     this.vehicles = VEHICLE_SPOTS.map(([x, z, yaw]) => new Vehicle(this.scene, this.world, x, z, yaw));
     this.planeMesh.visible = false;
     this.scene.add(this.hero.root, this.planeMesh, this.camera);
@@ -538,6 +544,7 @@ export class Game {
     this.local = null;
     this.setup = null;
     this.pickups.reset();
+    this.world.resetDynamics(); // fresh glass + shut doors for the next match
     this.grenades.clear();
     this.effects.clear();
     this.zone.hide();
@@ -603,11 +610,19 @@ export class Game {
     const roster: EnemyKind[] =
       mode === "campaign" ? cfg.roster : Array.from({ length: bots }, (_, i) => onlinePattern[i % onlinePattern.length]);
     const names = [...NAMES].sort(() => rng() - 0.5);
-    const actors: ActorSeed[] = players.map((p, i) => ({ id: i, name: p.name, team: mode === "team" ? 0 : i, kind: "player", bot: false, peer: p.id }));
+    // local BR format (campaign only; online modes keep their existing teams):
+    // solos = every bot its own teamId 1..N; duos = bot pairs share 1..N + an AI buddy on team 0
+    const brMode = mode === "campaign" ? (this.store.get().settings.brMode ?? "solos") : null;
+    const actors: ActorSeed[] = players.map((p, i) => ({ id: i, name: p.name, team: mode === "team" || mode === "campaign" ? 0 : i, kind: "player", bot: false, peer: p.id }));
     roster.forEach((kind, i) => {
       const id = players.length + i;
-      actors.push({ id, name: names[i % names.length], team: 100 + id, kind, bot: true, peer: -1 });
+      const team = mode === "campaign" ? (brMode === "duos" ? 1 + Math.floor(i / 2) : i + 1) : 100 + id;
+      actors.push({ id, name: names[i % names.length], team, kind, bot: true, peer: -1 });
     });
+    if (mode === "campaign" && brMode === "duos") {
+      const id = players.length + roster.length;
+      actors.push({ id, name: "Buddy", team: 0, kind: "grunt", bot: true, peer: -1 });
+    }
     return { mode, level, seed, actors, path: makeFlight(rng) };
   }
 
@@ -647,7 +662,8 @@ export class Game {
         input: this.input, world: this.world, effects: this.effects, audio: this.audio, camera: this.camera,
         vehicles: this.vehicles, actors: this.actors, req: (r) => this.request(r), marker: (kind) => this.mark(kind),
         dmg: (pos, amount, head) => this.dmgNums.push({ pos: pos.clone(), text: String(Math.round(amount)), head, t: this.mt }),
-        door: (i) => this.toggleDoor(i),
+        door: (i, loud) => this.toggleDoor(i, loud),
+        pickups: this.pickups,
         say: (title, sub, tone) => this.announce(title, sub, tone), stats: this.stats,
       },
       this.cfg,
@@ -660,6 +676,7 @@ export class Game {
       })(),
     );
 
+    if (setup.mode === "campaign") me.hasSelfRevive = true; // local BR: everyone gets one kit
     if (!this.client) {
       this.match = new Match({
         world: this.world, zone: this.zone, pickups: this.pickups, vehicles: this.vehicles, actors: this.actors,
@@ -676,7 +693,7 @@ export class Game {
     this.store.set({ phase: "playing", results: null, marker: null, pop: [], feed: [], menuOpen: false, mode: setup.mode });
     const title = setup.mode === "campaign" ? `LEVEL ${setup.level} · ${this.cfg.theme.name.toUpperCase()}` : setup.mode === "ffa" ? "SOLO SHOWDOWN" : "TEAM MATCH";
     const sub =
-      setup.mode === "campaign" ? "Every fighter for themselves — pick your drop"
+      setup.mode === "campaign" ? (this.store.get().settings.brMode === "duos" ? "Duos — you and Buddy vs bot pairs. Pick your drop" : "Solos — every bot for themselves. Pick your drop")
       : setup.mode === "ffa" ? "No teams, HARD bots — last one standing wins"
       : "Stick together against the HARD bots";
     this.announce(title, sub, "info");
@@ -911,14 +928,14 @@ export class Game {
     this.zone.setRemote(z[0], z[1], z[2], z[3], z[4], z[5], z[6] === 1, z[7] === 1, z[8]);
     s.d.forEach((open, i) => this.world.setDoor(i, open === 1));
     const me = this.local?.me;
-    s.v.forEach(([x, z2, yaw, driver, speed], i) => {
+    s.v.forEach(([x, z2, yaw, driver, speed, y], i) => {
       const v = this.vehicles[i];
       v.driver = driver;
       if (me && me.veh === i) {
         if (driver >= 0 && driver !== me.id) me.veh = -1;
         return;
       }
-      v.pos.set(x, this.world.getHeight(x, z2), z2);
+      v.pos.set(x, y !== undefined ? y : this.world.getHeight(x, z2), z2);
       v.yaw = yaw;
       v.speed = speed;
     });
@@ -938,7 +955,7 @@ export class Game {
       a.helmet = d[17] === 1;
       a.kills = d[19];
       if (d[18] !== 1) a.alive = false;
-      if (a === me) return;
+      if (a === me) { a.gasMask = d[22] ?? a.gasMask; a.lifeState = d[18] !== 1 ? "eliminated" : d[21] === 1 ? "downed" : "alive"; return; }
       const moved = a.air;
       a.unpackMotion(d);
       a.lastShot = this.mt - d[20];
@@ -987,7 +1004,7 @@ export class Game {
         if (!a || a === me) return;
         a.lastShot = this.mt;
         if (me && Math.hypot(a.pos.x - me.pos.x, a.pos.z - me.pos.z) < 110) {
-          this.shotBlips = [...this.shotBlips, { x: a.pos.x, z: a.pos.z, t: this.mt }].slice(-24);
+          this.shotBlips = [...this.shotBlips, { x: a.pos.x, z: a.pos.z, y: a.pos.y, t: this.mt }].slice(-24);
         }
         const m = new THREE.Vector3(...e.m);
         const weapon = WEAPON_ORDER[e.w];
@@ -1004,6 +1021,16 @@ export class Game {
         const pan = this.panTo(a.pos.x, a.pos.z);
         this.audio.shot(weapon, clamp(1 - d / 100, 0.07, 1) * 0.55, pan);
         if (close && Math.random() < 0.5) this.audio.whiz(pan);
+        break;
+      }
+      case "glassBreak": {
+        // shooter's client already broke + sounded it locally; others do it here
+        if (this.world.breakGlass(e.i)) {
+          const p = new THREE.Vector3(e.x, e.y, e.z);
+          const d = p.distanceTo(this.camera.position);
+          this.audio.glass(clamp(1 - d / 70, 0.08, 1), this.panTo(e.x, e.z));
+          this.effects.burst(p, 0xbfe3f2, 10, 2.4, 0.06);
+        }
         break;
       }
       case "hurt":
@@ -1050,6 +1077,15 @@ export class Game {
       case "lootDel":
         this.pickups.remove(e.id);
         break;
+      case "crateOpen": {
+        this.pickups.openCrate(e.id);
+        const crate = this.pickups.crates[e.id];
+        if (crate) this.effects.burst(new THREE.Vector3(crate.x, crate.y + 1.1, crate.z), crate.gold ? 0xffc233 : 0x35a7ff, 18, 4, 0.16);
+        if (me && e.by === me.id) {
+          this.announce("SUPPLY CRATE", crate?.gold ? "Gold cache — plates, ammo, armor and stim" : "Blue cache — plates, ammo and medkit", crate?.gold ? "gold" : "good");
+        }
+        break;
+      }
       case "airdrop":
         this.pickups.callAirdrop(e.x, e.z, e.a);
         this.announce("AIRDROP INBOUND", "Follow the red smoke for top-tier loot", "good");
@@ -1094,6 +1130,7 @@ export class Game {
     const killer = this.actors[e.killer];
     if (!victim) return;
     victim.alive = false;
+    victim.lifeState = "eliminated";
     const label = (a: Actor) => (a === me ? "You" : a.name);
     this.feed = [
       ...this.feed,
@@ -1121,13 +1158,33 @@ export class Game {
       this.audio.kill();
     }
 
+    // squad banners: last reviver gone, or you just died
+    const livingMates = me ? this.actors.filter((a) => a !== me && a.teamId === me.teamId && a.alive) : [];
+    if (me && victim !== me && victim.teamId === me.teamId && !livingMates.some((a) => !a.downed)) {
+      this.audio.stinger();
+      this.announce("SQUAD WIPED", me.alive ? `${victim.name} is gone — no-one left to pick you up` : "No team-mates remaining", "warn");
+      if (!me.alive) {
+        if (this.local) this.local.spectateId = killer?.id ?? -1;
+        if (this.resultsIn < 0) this.resultsIn = 2.6;
+      }
+    }
     if (me && victim === me) {
       this.placement = e.left + 1;
-      this.resultsIn = 2.6;
       this.input.aimToggle = false;
       this.mapOpen = false;
       this.audio.defeat();
-      this.announce("YOU WERE ELIMINATED", killer ? `by ${killer.name} · ${e.weapon}` : e.weapon, "warn");
+      this.audio.stinger();
+      const mate = livingMates.find((a) => !a.downed) ?? livingMates[0];
+      if (mate && this.local) {
+        // spectate the last living team-mate until the squad is wiped / match ends
+        this.local.spectateId = mate.id;
+        this.resultsIn = -1;
+        this.announce("ELIMINATED", `Spectating ${mate.name}`, "warn");
+      } else {
+        if (this.local) this.local.spectateId = killer?.id ?? -1;
+        this.resultsIn = 2.6;
+        this.announce("ELIMINATED", killer ? `by ${killer.name} · ${e.weapon}` : e.weapon, "warn");
+      }
     }
     this.hudTimer = 0;
   }
@@ -1244,9 +1301,12 @@ export class Game {
     this.store.set({ loadout: { ...l } });
   }
 
-  private toggleDoor(i: number) {
-    if (this.client) this.client.send({ t: "req", r: { k: "door", i } });
-    else this.world.toggleDoor(i);
+  private toggleDoor(i: number, loud = false) {
+    if (this.client) this.client.send({ t: "req", r: { k: "door", i, loud } });
+    else if (loud) {
+      this.world.setDoor(i, true);
+      this.match?.request(this.local!.me.id, { k: "door", i, loud: true });
+    } else this.world.toggleDoor(i);
   }
 
   selectWeapon(id: WeaponId) {
@@ -1407,7 +1467,18 @@ export class Game {
 
     for (const a of this.actors) a.animate(dt, this.wall, this.camera.position);
     local?.updateCamera(dt, frame);
-    for (const v of this.vehicles) v.sync();
+    // glue every driven vehicle to its (interpolated/local) driver actor so
+    // the car and the seated driver can never drift apart on any client
+    for (const [i, v] of this.vehicles.entries()) {
+      const drv = this.actors.find((a) => a.alive && a.veh === i);
+      if (drv) {
+        v.driver = drv.id;
+        v.pos.copy(drv.pos);
+        v.yaw = drv.yaw;
+        v.speed = drv.speed;
+      }
+      v.sync();
+    }
     // the nearest other driven buggy gets a distance/pan engine voice
     if (local && local.me.veh < 0) {
       let bestD = 130;
@@ -1484,12 +1555,12 @@ export class Game {
     const bearing = (x: number, z: number) => ((-Math.atan2(x - me.pos.x, z - me.pos.z) * 180) / Math.PI + 360) % 360;
     if (o.compass) {
       const heading = ((((-local.yaw * 180) / Math.PI) % 360) + 360) % 360;
-      this.shotBlips = this.shotBlips.filter((b) => this.mt - b.t < 1.6);
+      this.shotBlips = this.shotBlips.filter((b) => this.mt - b.t < 1.4);
       drawCompass(
         o.compass,
         heading,
         mates.map((a) => bearing(a.pos.x, a.pos.z)),
-        this.shotBlips.map((b) => ({ brg: bearing(b.x, b.z), a: Math.max(0, 1.6 - (this.mt - b.t)) })),
+        this.shotBlips.map((b) => ({ brg: bearing(b.x, b.z), a: Math.max(0, 1.4 - (this.mt - b.t)) })),
       );
     }
 
@@ -1507,7 +1578,11 @@ export class Game {
       vehicles: this.vehicles.filter((v) => v.driver < 0).map((v) => v.pos),
       path: airborne ? this.setup!.path : null,
       pois: this.world.pois,
-      shots: this.shotBlips.map((b) => ({ x: b.x, z: b.z, a: Math.max(0, 1.2 - (this.mt - b.t)) })),
+      footprints: this.world.buildingFootprints(),
+      crates: this.pickups.crates.filter((c) => !c.open).map((c) => ({ x: c.x, z: c.z, gold: c.gold, open: c.open })),
+      shots: this.shotBlips.map((b) => ({ x: b.x, z: b.z, dy: b.y - me.pos.y, a: Math.max(0, 1.4 - (this.mt - b.t)) })),
+      teamsAlive: new Set(this.actors.filter((a) => a.alive).map((a) => a.teamId)).size,
+      aliveCount: this.actors.filter((a) => a.alive).length,
       uavPhase: local.uavActive ? (this.mt % 2.5) / 2.5 : -1,
       foes: local.uavActive
         ? this.actors.filter((a) => a !== me && a.alive && a.team !== me.team).map((a) => ({ x: a.pos.x, z: a.pos.z, dy: a.pos.y - me.pos.y }))
@@ -1538,6 +1613,8 @@ export class Game {
     }
     this.drawTags(mates);
     this.drawDmgNums();
+    this.drawPing();
+    if (o.gasmask) drawGasMask(o.gasmask, clamp(me.gasMask / 12, 0, 1));
   }
 
   /** Floating damage numbers at the hit point. */
@@ -1596,6 +1673,29 @@ export class Game {
     }
   }
 
+  /** Projected contextual ping marker (single-tap point or 4s red enemy tracker). */
+  private drawPing() {
+    const root = this.overlay.pings;
+    const local = this.local;
+    if (!root || !local) return;
+    let el = root.children[0] as HTMLElement | undefined;
+    if (!el) {
+      el = document.createElement("span");
+      el.className = "world-ping";
+      root.appendChild(el);
+    }
+    const p = local.pingState;
+    if (!p) { el.style.display = "none"; return; }
+    const v = new THREE.Vector3().copy(p.pos);
+    const dist = v.distanceTo(this.camera.position);
+    v.project(this.camera);
+    if (v.z > 1 || v.z < -1) { el.style.display = "none"; return; }
+    el.style.display = "block";
+    el.style.color = p.danger ? "#ff4747" : "#ffc233";
+    el.textContent = `${p.danger ? "◆" : "◇"} ${p.label} ${Math.round(dist)}m`;
+    el.style.transform = `translate(${((v.x + 1) / 2) * this.container.clientWidth}px, ${((1 - v.y) / 2) * this.container.clientHeight}px) translate(-50%,-140%)`;
+  }
+
   private announce(title: string, sub: string, tone: Toast["tone"]) {
     this.store.set({ toast: { id: this.uid++, title, sub, tone } });
   }
@@ -1627,6 +1727,8 @@ export class Game {
       kills: this.stats.kills,
       pop: [...this.pops],
       alive: this.actors.reduce((n, a) => n + (a.alive ? 1 : 0), 0),
+      teamsAlive: new Set(this.actors.filter((a) => a.alive).map((a) => a.teamId)).size,
+      spectating: !me.alive && local.spectateId >= 0 ? (this.actors[local.spectateId]?.name ?? null) : null,
       health: Math.ceil(Math.max(0, me.hp)),
       armor: Math.round((Math.min(MAX_ARMOR, Math.max(0, me.armor)) / MAX_ARMOR) * 100),
       armorAbs: Math.ceil(me.armor),
@@ -1665,6 +1767,7 @@ export class Game {
       plates: local.plates,
       plating: local.plateProgress,
       downed: me.downed ? Math.ceil(me.bleed) : -1,
+      selfRevive: local.selfReviveProgress,
       reviving: me.downed && me.revive > 0,
       invOpen: this.invOpen,
       doorPrompt: (() => {
