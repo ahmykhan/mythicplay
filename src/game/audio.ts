@@ -540,10 +540,6 @@ export class AudioEngine {
       this.burst({ dur: f.bodyDur, gain: 0.55 * vol * rolloff, freq: f.body, type: "bandpass", q: 0.9, pan });
       this.tone({ freq: 58, dur: 0.09, gain: 0.28 * vol, pan });
     }
-    if (dist === 0 && !suppressed) {
-      this.play("bolt_click", 0.5, 0, { delay: 0.018 });
-      this.play("shell_drop", 0.32, 0.55, { delay: 0.26 });
-    }
   }
 
   /* -------------------------------------------------------- combat feedback */
