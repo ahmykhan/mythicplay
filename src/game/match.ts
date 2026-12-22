@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { Actor, CHUTE, GROUND, PLANE } from "./actor";
 import { Bot, BOT_HEALTH, BOT_WEAPON, type BotContext } from "./bot";
-import { WEAPONS, WEAPON_ORDER, type EnemyKind, type LevelConfig } from "./config";
+import { MAX_ARMOR, PLATE_ARMOR, WEAPONS, WEAPON_ORDER, type EnemyKind, type LevelConfig } from "./config";
 import { alongFlight, jumpWindow, planeAt } from "./flight";
 import type { LootType } from "./models";
 import type { Pickups } from "./pickups";
@@ -68,9 +68,10 @@ export class Match {
     for (const a of actors) {
       if (a.bot) {
         a.hp = cfg.hp * BOT_HEALTH[a.kind as EnemyKind];
+        a.armor = PLATE_ARMOR; // bots drop in with one plate on
       } else {
         a.hp = 100;
-        a.armor = setup.mode === "campaign" ? Math.min(100, 50 + cfg.bonus.armor) : 30;
+        a.armor = setup.mode === "campaign" ? Math.min(MAX_ARMOR, 50 + cfg.bonus.armor) : 0;
       }
     }
     zone.reset(cfg.zonePace);
@@ -97,9 +98,14 @@ export class Match {
     if (this.over || !target.alive || target.air === PLANE) return;
     if (by && by !== target && by.team === target.team) return;
     if (head && target.helmet) amount *= 0.65;
-    const absorbed = piercing ? 0 : Math.min(target.armor, amount * 0.45);
+    // armor absorbs damage first (in full); only the overflow reaches HP
+    const armorBefore = target.armor;
+    const absorbed = piercing ? 0 : Math.min(target.armor, amount);
     target.armor -= absorbed;
     target.hp -= amount - absorbed;
+    if (!piercing && armorBefore > 0 && target.armor <= 0 && absorbed > 0) {
+      this.d.emit({ k: "armorBreak", id: target.id, x: target.pos.x, z: target.pos.z });
+    }
     if (by || !piercing) target.lastHurt = this.time;
     if (by && by !== target) {
       if (!target.bot) this.d.emit({ k: "hurt", id: target.id, x: by.pos.x, z: by.pos.z, dmg: amount });
@@ -127,13 +133,14 @@ export class Match {
     target.speed = 0;
     target.veh = -1;
     if (by && by !== target) by.kills++;
+    if (by?.bot) this.bots.get(by.id)?.addPlate(); // kill reward: a spare plate
     this.d.emit({
       k: "kill", killer: by ? by.id : -1, victim: target.id, weapon, head,
       dist: by ? Math.round(by.pos.distanceTo(target.pos)) : 0, left: this.aliveCount(),
     });
     const r = Math.random();
     this.dropLoot("ammo", target.pos.x + rand(-0.8, 0.8), target.pos.z + rand(-0.8, 0.8));
-    this.dropLoot(r < 0.4 ? "medkit" : r < 0.65 ? "armor" : r < 0.8 ? "helmet" : "frag", target.pos.x + rand(-1.2, 1.2), target.pos.z + rand(-1.2, 1.2));
+    this.dropLoot(r < 0.35 ? "medkit" : r < 0.55 ? "armor" : r < 0.7 ? "plate" : r < 0.85 ? "helmet" : "frag", target.pos.x + rand(-1.2, 1.2), target.pos.z + rand(-1.2, 1.2));
   }
 
   explode(pos: THREE.Vector3, owner: number) {
@@ -254,14 +261,15 @@ export class Match {
       if (landing && (a.air === GROUND || a.air === CHUTE) && !zone.contains(a.pos.x, a.pos.z)) {
         this.damage(a, cfg.zoneDps * dt, null, false, "Blue Zone", true);
       }
-      if (a.bot || !a.alive) continue;
-      if (mt - a.lastHurt > 7 && a.hp < 60) a.hp = Math.min(60, a.hp + 4 * dt);
+      // HP regenerates after 5s out of combat (armor never does — plate up instead)
+      if (mt - a.lastHurt > 5 && a.hp < 100) a.hp = Math.min(100, a.hp + 12 * dt);
+      if (a.bot) continue;
       if (a.air !== GROUND || a.veh >= 0) continue;
       for (const [id, item] of pickups.items) {
         const p = item.obj.position;
         if (Math.hypot(p.x - a.pos.x, p.z - a.pos.z) > 1.2 || Math.abs(p.y - a.pos.y) > 1.6) continue;
-        if ((item.type === "armor" && a.armor >= 100) || (item.type === "helmet" && a.helmet)) continue;
-        if (item.type === "armor") a.armor = Math.min(100, a.armor + 50);
+        if ((item.type === "armor" && a.armor >= MAX_ARMOR) || (item.type === "helmet" && a.helmet)) continue;
+        if (item.type === "armor") a.armor = Math.min(MAX_ARMOR, a.armor + PLATE_ARMOR);
         if (item.type === "helmet") a.helmet = true;
         const loot = item.type;
         emit({ k: "lootDel", id });
@@ -272,7 +280,7 @@ export class Match {
       const drop = pickups.airdrop;
       if (drop?.state === "landed" && a.wantDrop > 0 && Math.hypot(drop.target.x - a.pos.x, drop.target.z - a.pos.z) < 2.6) {
         a.hp = 100;
-        a.armor = 100;
+        a.armor = MAX_ARMOR;
         a.helmet = true;
         emit({ k: "airdropTaken", id: a.id });
       }

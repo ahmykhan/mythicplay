@@ -45,7 +45,8 @@ export type Ev =
   | { k: "say"; title: string; sub: string; tone: "info" | "warn" | "good" | "gold" }
   | { k: "end"; team: number; winner: string }
   | { k: "downed"; id: number }
-  | { k: "revived"; id: number };
+  | { k: "revived"; id: number }
+  | { k: "armorBreak"; id: number; x: number; z: number };
 
 /** Requests a player sends to the host. */
 export type Req =

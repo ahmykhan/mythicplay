@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { Actor, CHUTE, FALL, GROUND, PLANE, bodyHeight, descend, eyeHeight } from "./actor";
 import type { AudioEngine } from "./audio";
-import { MOVE, WEAPONS, WEAPON_ORDER, type LevelConfig, type WeaponId } from "./config";
+import { MAX_ARMOR, MOVE, PLATE_ARMOR, WEAPONS, WEAPON_ORDER, type LevelConfig, type WeaponId } from "./config";
 import type { Effects } from "./effects";
 import { gunSkinGeometry, type OutfitDef } from "./cosmetics";
 import { MUZZLE_Z } from "./models";
@@ -14,7 +14,7 @@ import { TAU, clamp, damp, lerp, rand, wrapAngle } from "./utils";
 import type { World } from "./world";
 
 const HEAL_TIME = 2.8;
-const PLATE_TIME = 1.2;
+const PLATE_TIME = 1.5;
 const SLIDE_CD = 2.5;
 const MANTLE_TIME = 0.45;
 const INSPECT_TIME = 1.6;
@@ -275,7 +275,7 @@ export class LocalPlayer {
       return "+1 MEDKIT";
     }
     if (loot === "plate") {
-      this.plates = Math.min(6, this.plates + 1);
+      this.plates = Math.min(8, this.plates + 1);
       return "+1 ARMOR PLATE";
     }
     if (loot === "frag") {
@@ -298,7 +298,7 @@ export class LocalPlayer {
       this.mag[id] = WEAPONS[id].mag;
     }
     this.medkits = Math.min(6, this.medkits + 3);
-    this.plates = Math.min(6, this.plates + 3);
+    this.plates = Math.min(8, this.plates + 3);
     this.frags = 5;
     this.smokes = 3;
     this.reloadT = 0;
@@ -584,6 +584,7 @@ export class LocalPlayer {
       if (this.tacExhausted && this.stamina >= MOVE.tacResumeAt) this.tacExhausted = false;
     }
     if (this.sprinting) me.stance = 0;
+    if (this.sprinting && this.plateT >= 0) this.plateT = -1; // sprinting cancels plating
     if (this.sprinting || this.tacSprint) this.inspectT = 0;
     // weapon lowers while sprinting and raises afterwards
     this.raiseT = damp(this.raiseT, this.sprinting ? 0 : 1, 10, dt);
@@ -646,6 +647,7 @@ export class LocalPlayer {
     let speed = me.stance === 2 ? MOVE.proneSpeed : me.stance === 1 ? MOVE.crouchSpeed : this.aimT > 0.5 ? MOVE.adsSpeed : this.tacSprint ? MOVE.tacSprint : this.sprinting ? MOVE.sprint : MOVE.walk;
     if (this.perk === "lightweight") speed *= 1.08;
     if (this.heal >= 0) speed = Math.min(speed, 2);
+    if (this.plateT >= 0) speed *= 0.55; // plating slows you down
     if (this.stagger > 0.01) speed *= 1 - Math.min(0.9, this.stagger);
     const fx = Math.sin(this.yaw);
     const fz = Math.cos(this.yaw);
@@ -1057,7 +1059,7 @@ export class LocalPlayer {
     }
     if (this.d.input.consume("plate")) {
       if (this.plateT >= 0) this.plateT = -1;
-      else if (this.plates > 0 && me.armor < 100) {
+      else if (this.plates > 0 && me.armor < MAX_ARMOR) {
         this.plateT = 0;
         this.heal = -1;
         this.reloadT = 0;
@@ -1068,7 +1070,7 @@ export class LocalPlayer {
       if (this.plateT >= PLATE_TIME) {
         this.plateT = -1;
         this.plates--;
-        me.armor = Math.min(100, me.armor + 25);
+        me.armor = Math.min(MAX_ARMOR, me.armor + PLATE_ARMOR);
         this.d.audio.heal();
       }
     }

@@ -3,7 +3,7 @@ import { Accounts, type Profile } from "./accounts";
 import { Actor, FALL, GROUND, PLANE } from "./actor";
 import { AudioEngine } from "./audio";
 import { BOT_WEAPON } from "./bot";
-import { getLevel, getOnlineConfig, WEAPON_ORDER, type EnemyKind, type LevelConfig, type WeaponId } from "./config";
+import { MAX_ARMOR, getLevel, getOnlineConfig, WEAPON_ORDER, type EnemyKind, type LevelConfig, type WeaponId } from "./config";
 import { gunSkinById, isGunSkinOwned, isOutfitOwned, outfitById } from "./cosmetics";
 import { Effects } from "./effects";
 import { flightYaw, jumpWindow, makeFlight, planeAt } from "./flight";
@@ -158,7 +158,7 @@ export class Game {
       phase: profile ? "menu" : "auth", touch, settings, profile, persistent: this.accounts.persistent,
       online: "off", busy: false, roomCode: "", lobby: [], myId: 0, lobbyMode: "ffa", botCount: 10, ping: 0,
       friends: [], friendsBusy: false, friendInvite: null, joinCode: roomCodeFromUrl(),
-      mode: "campaign", level: 1, themeName: "", score: 0, kills: 0, alive: 0, health: 100, armor: 0, helmet: false,
+      mode: "campaign", level: 1, themeName: "", score: 0, kills: 0, alive: 0, health: 100, armor: 0, armorAbs: 0, helmet: false,
       medkits: 0, frags: 0, smokes: 0, lethal: "frag", tactical: "smoke", weapon: "rifle", arsenal: [], reload: -1, heal: -1, scoped: false,
       aiming: false, stance: 0, lean: 0, air: GROUND, altitude: 0, canJump: false, vehicle: null, speed: 0,
       sliding: false, sprintLock: false, doorPrompt: null, loadout: this.loadout, stateName: "idle",
@@ -1471,7 +1471,8 @@ export class Game {
       kills: this.stats.kills,
       alive: this.actors.reduce((n, a) => n + (a.alive ? 1 : 0), 0),
       health: Math.ceil(Math.max(0, me.hp)),
-      armor: Math.ceil(me.armor),
+      armor: Math.round((Math.min(MAX_ARMOR, Math.max(0, me.armor)) / MAX_ARMOR) * 100),
+      armorAbs: Math.ceil(me.armor),
       helmet: me.helmet,
       medkits: local.medkits,
       frags: local.frags,

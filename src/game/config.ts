@@ -60,6 +60,10 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
 
 export const WEAPON_ORDER: WeaponId[] = ["rifle", "smg", "shotgun", "sniper"];
 
+/** Armor is 3 plates of 50 = 150 max, on top of 100 HP. */
+export const MAX_ARMOR = 150;
+export const PLATE_ARMOR = 50;
+
 /** Warzone-style movement tuning. Speeds are m/s; times are seconds. */
 export const MOVE = {
   walk: 5.3,

@@ -103,6 +103,8 @@ export interface HudState {
   alive: number;
   health: number;
   armor: number;
+  /** absolute armor 0..150 (armor field above is percent of max) */
+  armorAbs: number;
   helmet: boolean;
   medkits: number;
   frags: number;
