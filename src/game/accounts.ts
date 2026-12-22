@@ -20,6 +20,13 @@ export interface Profile {
   friendCode: string;
   /** friends this player has added (by tag); travels with the save code */
   friends: FriendEntry[];
+  /** shop currency earned from matches */
+  coins: number;
+  /** worn outfit / gun skin ids (see cosmetics.ts) */
+  outfit: string;
+  gunSkin: string;
+  outfitsOwned: string[];
+  gunSkinsOwned: string[];
 }
 
 export { friendTag };
@@ -51,6 +58,8 @@ export function rankOf(xp: number) {
 const freshProfile = (name: string, guest: boolean): Profile => ({
   name, guest, xp: 0, unlocked: 1, best: 0, matches: 0, wins: 0, kills: 0, deaths: 0, headshots: 0,
   friendCode: makeFriendCode(), friends: [],
+  coins: 100, outfit: "recruit", gunSkin: "standard",
+  outfitsOwned: ["recruit", "nightops"], gunSkinsOwned: ["standard"],
 });
 
 /** Fill in fields older saved profiles don't have yet (friend code/list). */
@@ -64,7 +73,18 @@ export function normalizeProfile(p: Profile): Profile {
     friends.push(f);
   }
   const code = typeof p.friendCode === "string" && sanitizeFriend({ name: "x".repeat(3), code: p.friendCode }) ? p.friendCode.toUpperCase() : makeFriendCode();
-  return { ...freshProfile(p.name, p.guest), ...p, friendCode: code, friends };
+  const ownedList = (raw: unknown, defaults: string[]) => {
+    const list = Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string" && /^[a-z0-9]+$/.test(x)) : [];
+    return [...new Set([...defaults, ...list])];
+  };
+  const coins = typeof p.coins === "number" && Number.isFinite(p.coins) && p.coins >= 0 ? Math.floor(p.coins) : 100;
+  return {
+    ...freshProfile(p.name, p.guest), ...p, friendCode: code, friends, coins,
+    outfit: typeof p.outfit === "string" && p.outfit ? p.outfit : "recruit",
+    gunSkin: typeof p.gunSkin === "string" && p.gunSkin ? p.gunSkin : "standard",
+    outfitsOwned: ownedList(p.outfitsOwned, ["recruit", "nightops"]),
+    gunSkinsOwned: ownedList(p.gunSkinsOwned, ["standard"]),
+  };
 }
 
 const toHex = (buf: ArrayBuffer) => Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");

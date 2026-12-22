@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { rankOf, type Profile } from "../game/accounts";
+import { GUN_SKINS, OUTFITS, isGunSkinOwned, isOutfitOwned, unlockLabel } from "../game/cosmetics";
 import { friendTag, roomInviteLink } from "../game/friends";
 import { getLevel, WEAPONS, WEAPON_ORDER } from "../game/config";
 import { PERKS } from "../game/loadout";
@@ -154,7 +155,8 @@ function HowToPlay() {
         Jump from the plane, steer your skydive, land, loot and be the <b className="text-pubg">last one standing</b>. Bots fight
         each other as well as you. There is no enemy radar: listen for footsteps and gunfire. Lie prone to stay hidden, peek
         around cover, and use smoke to cross open ground. Sprint builds into a tac-sprint, crouching while sprinting slides,
-        and jumping at a low wall mantles you onto it. Thin walls can be shot through.
+        and jumping at a low wall mantles you onto it. Thin walls can be shot through. Matches pay out coins (more for kills, placement
+        and wins) — spend them on outfits and gun skins from the main menu.
       </p>
       <div className="grid gap-4 sm:grid-cols-2">
         {table("Keyboard & mouse", KEYBOARD)}
@@ -471,6 +473,115 @@ function LobbyFriends({ game, hud }: { game: Game; hud: HudState }) {
   );
 }
 
+/** Full-height shop screen (outfits or gun skins) with live preview on the menu soldier. */
+function CosmeticScreen({ game, hud, kind, onClose }: { game: Game; hud: HudState; kind: "outfit" | "gun"; onClose: () => void }) {
+  const profile = hud.profile;
+  const [selected, setSelected] = useState(kind === "outfit" ? (profile?.outfit ?? "recruit") : (profile?.gunSkin ?? "standard"));
+
+  // leaving the shop restores the worn item on the preview soldier
+  useEffect(
+    () => () => {
+      if (kind === "outfit") game.previewOutfit(null);
+      else game.previewGunSkin(null);
+    },
+    [game, kind],
+  );
+
+  if (!profile) return null;
+  const hex = (n: number) => `#${n.toString(16).padStart(6, "0")}`;
+  interface Item {
+    id: string;
+    name: string;
+    blurb: string;
+    swatch: number[];
+    owned: boolean;
+    worn: boolean;
+    sub: string;
+    action: string;
+    disabled: boolean;
+  }
+  const make = (def: (typeof OUTFITS)[number] | (typeof GUN_SKINS)[number], owned: boolean, worn: boolean, swatch: number[]): Item => {
+    const price = def.unlock.kind === "coins" ? def.unlock.price : null;
+    const affordable = price === null || profile.coins >= price;
+    return {
+      id: def.id,
+      name: def.name,
+      blurb: def.blurb,
+      swatch,
+      owned,
+      worn,
+      sub: worn ? "Wearing" : owned ? "Owned" : unlockLabel(def.unlock),
+      action: worn ? "WEARING" : owned ? "EQUIP" : price !== null ? (affordable ? `BUY · ${price}` : `NEED ${price}`) : unlockLabel(def.unlock).toUpperCase(),
+      disabled: worn || (!owned && !affordable) || (!owned && price === null),
+    };
+  };
+  const items: Item[] =
+    kind === "outfit"
+      ? OUTFITS.map((d) => make(d, isOutfitOwned(d, profile), profile.outfit === d.id, [d.palette.jacket, d.palette.pants, d.palette.vest, d.palette.helmet, d.palette.accent]))
+      : GUN_SKINS.map((d) => make(d, isGunSkinOwned(d, profile), profile.gunSkin === d.id, [d.map.dark, d.map.metal, d.map.wood, d.map.grip]));
+  const sel = items.find((i) => i.id === selected) ?? items[0];
+
+  const select = (id: string) => {
+    setSelected(id);
+    if (kind === "outfit") game.previewOutfit(id);
+    else game.previewGunSkin(id);
+  };
+  const confirm = () => {
+    if (sel.worn || sel.disabled) return;
+    if (kind === "outfit") {
+      if (sel.owned) game.equipOutfit(sel.id);
+      else game.buyOutfit(sel.id);
+    } else {
+      if (sel.owned) game.equipGunSkin(sel.id);
+      else game.buyGunSkin(sel.id);
+    }
+  };
+
+  return (
+    <div className="pointer-events-none absolute inset-0 z-20 flex">
+      <aside className="pointer-events-auto flex h-full w-[min(400px,94vw)] flex-col border-r-4 border-pubg bg-[#14171b]/95 shadow-2xl">
+        <div className="flex items-center justify-between px-4 pt-4">
+          <h2 className="font-display text-3xl tracking-wide">{kind === "outfit" ? "OUTFITS" : "GUN SKINS"}</h2>
+          <span className="flex items-center gap-1.5 rounded-sm bg-black/55 px-2 py-1 text-sm font-bold text-pubg">
+            <span className="flex h-4 w-4 items-center justify-center rounded-full border-2 border-pubg bg-yellow-500/40 text-[9px] text-pubg">C</span>
+            {profile.coins}
+          </span>
+        </div>
+        <div className="grid flex-1 grid-cols-2 content-start gap-2 overflow-y-auto p-3">
+          {items.map((it) => (
+            <button
+              key={it.id}
+              type="button"
+              onClick={() => select(it.id)}
+              className={cn(
+                "pointer-events-auto border bg-black/50 p-2 text-left transition active:scale-[0.98]",
+                it.id === sel.id ? "border-pubg" : "border-white/15 hover:border-white/40",
+              )}
+            >
+              <span className="flex h-3.5 overflow-hidden rounded-sm">
+                {it.swatch.map((c, i) => (
+                  <span key={i} className="flex-1" style={{ backgroundColor: hex(c) }} />
+                ))}
+              </span>
+              <span className="mt-1.5 block font-display text-lg leading-none">{it.name}</span>
+              <span className={cn("block text-[11px] font-bold", it.worn ? "text-pubg" : "text-white/55")}>{it.sub}</span>
+            </button>
+          ))}
+        </div>
+        <p className="px-4 text-xs font-semibold text-white/60">{sel.blurb}</p>
+        <div className="flex gap-2 p-3">
+          <Button primary onClick={confirm} className={cn("flex-[1.6] !text-xl", sel.disabled && "pointer-events-none opacity-40")}>
+            {sel.action}
+          </Button>
+          <Button onClick={onClose} className="!text-xl">
+            BACK
+          </Button>
+        </div>
+      </aside>
+    </div>
+  );
+}
+
 function ProfilePanel({ game, profile }: { game: Game; profile: Profile }) {
   const [code, setCode] = useState("");
   const [copied, setCopied] = useState(false);
@@ -483,6 +594,7 @@ function ProfilePanel({ game, profile }: { game: Game; profile: Profile }) {
     ["Best score", profile.best.toLocaleString()],
     ["Level unlocked", profile.unlocked],
     ["XP", profile.xp.toLocaleString()],
+    ["Coins", profile.coins.toLocaleString()],
   ];
   return (
     <div className="space-y-3">
@@ -600,7 +712,7 @@ function LoadoutPanel({ game, hud }: { game: Game; hud: HudState }) {
 }
 
 export function MainMenu({ game, hud }: { game: Game; hud: HudState }) {
-  const [panel, setPanel] = useState<"help" | "settings" | "profile" | "loadout" | "friends" | null>(null);
+  const [panel, setPanel] = useState<"help" | "settings" | "profile" | "loadout" | "friends" | "outfits" | "guns" | null>(null);
   const [code, setCode] = useState(hud.joinCode);
   const profile = hud.profile;
   const unlocked = profile?.unlocked ?? 1;
@@ -689,6 +801,12 @@ export function MainMenu({ game, hud }: { game: Game; hud: HudState }) {
             <Button onClick={() => setPanel("settings")} className="!px-2 !text-lg">
               SETTINGS
             </Button>
+            <Button onClick={() => setPanel("outfits")} className="!px-2 !text-lg !text-pubg">
+              OUTFITS
+            </Button>
+            <Button onClick={() => setPanel("guns")} className="!px-2 !text-lg !text-[#7ab8ff]">
+              GUN SKINS
+            </Button>
           </div>
         </div>
       </div>
@@ -718,6 +836,8 @@ export function MainMenu({ game, hud }: { game: Game; hud: HudState }) {
           <ProfilePanel game={game} profile={profile} />
         </Modal>
       )}
+      {panel === "outfits" && profile && <CosmeticScreen game={game} hud={hud} kind="outfit" onClose={() => setPanel(null)} />}
+      {panel === "guns" && profile && <CosmeticScreen game={game} hud={hud} kind="gun" onClose={() => setPanel(null)} />}
     </div>
   );
 }
@@ -930,8 +1050,9 @@ export function ResultsScreen({ game, hud, results }: { game: Game; hud: HudStat
               <span className="font-bold tracking-widest">SCORE</span>
               <span className="font-display text-3xl text-pubg short:text-2xl">{results.total.toLocaleString()}</span>
             </div>
-            <div className="flex justify-between text-xs text-white/60">
+            <div className="flex flex-wrap justify-between gap-x-3 text-xs text-white/60">
               <span>+{results.xp} XP saved</span>
+              <span className="text-pubg">+{results.coins} coins</span>
               {results.newBest && <b className="text-[#8fe06a]">★ NEW PERSONAL BEST</b>}
             </div>
           </div>

@@ -3,7 +3,8 @@ import { Actor, CHUTE, FALL, GROUND, PLANE, bodyHeight, descend, eyeHeight } fro
 import type { AudioEngine } from "./audio";
 import { WEAPONS, WEAPON_ORDER, type LevelConfig, type WeaponId } from "./config";
 import type { Effects } from "./effects";
-import { gunGeometry, MUZZLE_Z } from "./models";
+import { gunSkinGeometry, type OutfitDef } from "./cosmetics";
+import { MUZZLE_Z } from "./models";
 import type { Action, Input } from "./input";
 import type { LootType } from "./models";
 import { slotOrder, type Loadout } from "./loadout";
@@ -130,7 +131,18 @@ export class LocalPlayer {
   private readonly v1 = new THREE.Vector3();
   private readonly v2 = new THREE.Vector3();
 
-  constructor(me: Actor, deps: LocalDeps, cfg: LevelConfig, campaign: boolean, yaw: number, loadout: Loadout) {
+  private readonly gunSkinId: string;
+
+  constructor(
+    me: Actor,
+    deps: LocalDeps,
+    cfg: LevelConfig,
+    campaign: boolean,
+    yaw: number,
+    loadout: Loadout,
+    cosmetics?: { outfit: OutfitDef; gunSkinId: string },
+  ) {
+    this.gunSkinId = cosmetics?.gunSkinId ?? "standard";
     this.me = me;
     this.d = deps;
     this.loadout = loadout;
@@ -147,18 +159,23 @@ export class LocalPlayer {
     if (loadout.tactical === "frag") this.frags += 1;
     else this.smokes += 1;
 
-    this.viewGun = new THREE.Mesh(gunGeometry(me.weapon), new THREE.MeshLambertMaterial({ vertexColors: true }));
+    // cosmetics: outfit on the third-person soldier, gun skin on both gun models
+    if (cosmetics) {
+      me.soldier.setOutfit(cosmetics.outfit.palette, cosmetics.outfit.id);
+      me.soldier.applyGunSkin(cosmetics.gunSkinId);
+    }
+    this.viewGun = new THREE.Mesh(gunSkinGeometry(me.weapon, this.gunSkinId), new THREE.MeshLambertMaterial({ vertexColors: true }));
     this.viewGun.scale.setScalar(0.62);
     this.viewMuzzle.position.set(0, 0.015, MUZZLE_Z[me.weapon]);
     this.view.add(this.viewGun, this.viewMuzzle);
-    this.buildHands();
+    this.buildHands(cosmetics?.outfit.palette.jacket);
     this.view.visible = false;
     deps.camera.add(this.view);
   }
 
-  /** Arms and gloves gripping the view-model gun. */
-  private buildHands() {
-    const sleeve = 0x7d8f55;
+  /** Arms and gloves gripping the view-model gun (sleeves match the worn outfit). */
+  private buildHands(sleeveColor?: number) {
+    const sleeve = sleeveColor ?? 0x7d8f55;
     const glove = 0x232323;
     const limb = (a: [number, number, number], b: [number, number, number], t: number, color: number) => {
       const va = new THREE.Vector3(...a);
@@ -639,7 +656,7 @@ export class LocalPlayer {
       this.inspectT = 0;
       this.aimT = 0;
       input.aimToggle = false;
-      this.viewGun.geometry = gunGeometry(chosen);
+      this.viewGun.geometry = gunSkinGeometry(chosen, this.gunSkinId);
       this.viewMuzzle.position.set(0, 0.015, MUZZLE_Z[chosen]);
       audio.swap();
     }

@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import type { WeaponId } from "./config";
-import { MUZZLE_Z, PALETTES, ball, box, characterMaterial, cyl, gunGeometry, gunMaterial, headgear, merge, type SoldierKind } from "./models";
+import { gunSkinGeometry } from "./cosmetics";
+import { MUZZLE_Z, PALETTES, ball, box, characterMaterial, cyl, gunMaterial, headgear, merge, type Palette, type SoldierKind } from "./models";
 import { clamp, damp, lerp } from "./utils";
 
 export interface Pose {
@@ -35,9 +36,8 @@ const cached = (key: string, build: () => Geo) => {
   return g;
 };
 
-function torso(kind: SoldierKind) {
-  return cached(`torso-${kind}`, () => {
-    const p = PALETTES[kind];
+function torso(kind: SoldierKind, p: Palette, key: string) {
+  return cached(`torso-${key}`, () => {
     const a = kind === "heavy" ? 1.12 : 1;
     return merge([
       box(0.4, 0.2, 0.26, p.pants, [0, 0.02, 0]),
@@ -60,9 +60,8 @@ function torso(kind: SoldierKind) {
 }
 
 /** neck, face and headgear; origin at the base of the neck */
-function head(kind: SoldierKind) {
-  return cached(`head-${kind}`, () => {
-    const p = PALETTES[kind];
+function head(kind: SoldierKind, p: Palette, key: string) {
+  return cached(`head-${key}`, () => {
     const g = merge([
       cyl(0.07, 0.08, 0.1, p.skin, [0, 0.66, 0]),
       ball(0.142, p.skin, [0, 0.79, 0]),
@@ -75,30 +74,30 @@ function head(kind: SoldierKind) {
 }
 
 // limb segments hang down -Y from their joint
-const upperArm = (k: SoldierKind) =>
-  cached(`ua-${k}`, () => merge([ball(0.085, PALETTES[k].jacket, [0, 0, 0]), box(0.13, UPPER, 0.13, PALETTES[k].jacket, [0, -UPPER / 2, 0])]));
-const foreArm = (k: SoldierKind) =>
-  cached(`fa-${k}`, () =>
+const upperArm = (p: Palette, key: string) =>
+  cached(`ua-${key}`, () => merge([ball(0.085, p.jacket, [0, 0, 0]), box(0.13, UPPER, 0.13, p.jacket, [0, -UPPER / 2, 0])]));
+const foreArm = (p: Palette, key: string) =>
+  cached(`fa-${key}`, () =>
     merge([
-      ball(0.065, PALETTES[k].jacket, [0, 0, 0]),
-      box(0.105, FORE - 0.05, 0.105, PALETTES[k].jacket, [0, -(FORE - 0.05) / 2, 0]),
-      box(0.1, 0.11, 0.1, PALETTES[k].glove, [0, -FORE, 0]),
+      ball(0.065, p.jacket, [0, 0, 0]),
+      box(0.105, FORE - 0.05, 0.105, p.jacket, [0, -(FORE - 0.05) / 2, 0]),
+      box(0.1, 0.11, 0.1, p.glove, [0, -FORE, 0]),
     ]),
   );
-const thigh = (k: SoldierKind) =>
-  cached(`th-${k}`, () =>
+const thigh = (p: Palette, key: string) =>
+  cached(`th-${key}`, () =>
     merge([
-      box(0.19, THIGH + 0.04, 0.21, PALETTES[k].pants, [0, -THIGH / 2, 0]),
-      box(0.07, 0.17, 0.19, PALETTES[k].vest, [0, -0.2, 0.03]),
+      box(0.19, THIGH + 0.04, 0.21, p.pants, [0, -THIGH / 2, 0]),
+      box(0.07, 0.17, 0.19, p.vest, [0, -0.2, 0.03]),
     ]),
   );
-const shin = (k: SoldierKind) =>
-  cached(`sh-${k}`, () =>
+const shin = (p: Palette, key: string) =>
+  cached(`sh-${key}`, () =>
     merge([
-      ball(0.095, PALETTES[k].pants, [0, 0, 0]),
-      box(0.16, SHIN - 0.04, 0.18, PALETTES[k].pants, [0, -(SHIN - 0.04) / 2, 0]),
-      box(0.17, 0.14, 0.05, PALETTES[k].vest, [0, -0.04, 0.1]),
-      box(0.18, 0.15, 0.3, PALETTES[k].boots, [0, -SHIN + 0.02, 0.05]),
+      ball(0.095, p.pants, [0, 0, 0]),
+      box(0.16, SHIN - 0.04, 0.18, p.pants, [0, -(SHIN - 0.04) / 2, 0]),
+      box(0.17, 0.14, 0.05, p.vest, [0, -0.04, 0.1]),
+      box(0.18, 0.15, 0.3, p.boots, [0, -SHIN + 0.02, 0.05]),
     ]),
   );
 
@@ -128,9 +127,13 @@ export class Soldier {
   private readonly neck = new THREE.Group();
   private readonly gunHolder = new THREE.Group();
   private readonly gun: THREE.Mesh;
+  private readonly torsoMesh: THREE.Mesh;
+  private readonly headMesh: THREE.Mesh;
   private readonly meshes: THREE.Mesh[] = [];
   private readonly limbs: THREE.Mesh[] = [];
+  private readonly kind: SoldierKind;
   private weapon: WeaponId = "rifle";
+  private gunSkinId = "standard";
   private phase = Math.random() * 6;
   private amp = 0;
   private kick = 0;
@@ -153,15 +156,17 @@ export class Soldier {
       this.meshes.push(mesh);
       return mesh;
     };
-    add(this.spine, torso(kind));
-    add(this.neck, head(kind));
+    this.kind = kind;
+    const pal = PALETTES[kind];
+    this.torsoMesh = add(this.spine, torso(kind, pal, kind));
+    this.headMesh = add(this.neck, head(kind, pal, kind));
     this.neck.position.y = 0.66;
-    this.gun = add(this.gunHolder, gunGeometry(weapon), gunMaterial);
+    this.gun = add(this.gunHolder, gunSkinGeometry(weapon, this.gunSkinId), gunMaterial);
     this.gunHolder.add(this.muzzle);
     this.spine.add(this.neck, this.gunHolder);
     // order: left arm, right arm, left leg, right leg (upper then lower)
-    for (let i = 0; i < 2; i++) this.limbs.push(add(this.spine, upperArm(kind)), add(this.spine, foreArm(kind)));
-    for (let i = 0; i < 2; i++) this.limbs.push(add(this.root, thigh(kind)), add(this.root, shin(kind)));
+    for (let i = 0; i < 2; i++) this.limbs.push(add(this.spine, upperArm(pal, kind)), add(this.spine, foreArm(pal, kind)));
+    for (let i = 0; i < 2; i++) this.limbs.push(add(this.root, thigh(pal, kind)), add(this.root, shin(pal, kind)));
     this.root.add(this.spine);
     this.root.rotation.order = "YXZ";
     if (kind === "heavy") this.root.scale.setScalar(1.1);
@@ -171,8 +176,31 @@ export class Soldier {
 
   setWeapon(id: WeaponId) {
     this.weapon = id;
-    this.gun.geometry = gunGeometry(id);
+    this.gun.geometry = gunSkinGeometry(id, this.gunSkinId);
     this.muzzle.position.set(0, 0.015, MUZZLE_Z[id]);
+  }
+
+  /** Swap this soldier's outfit palette (cached per outfit, so switching back is free). */
+  setOutfit(palette: Palette, key: string) {
+    // the Recruit outfit is the default kind palette — reuse its cache entry
+    const k = palette === PALETTES[this.kind] ? this.kind : key;
+    this.torsoMesh.geometry = torso(this.kind, palette, k);
+    this.headMesh.geometry = head(this.kind, palette, k);
+    // limbs order: upperArmL, foreArmL, upperArmR, foreArmR, thighL, shinL, thighR, shinR
+    this.limbs[0].geometry = upperArm(palette, k);
+    this.limbs[1].geometry = foreArm(palette, k);
+    this.limbs[2].geometry = upperArm(palette, k);
+    this.limbs[3].geometry = foreArm(palette, k);
+    this.limbs[4].geometry = thigh(palette, k);
+    this.limbs[5].geometry = shin(palette, k);
+    this.limbs[6].geometry = thigh(palette, k);
+    this.limbs[7].geometry = shin(palette, k);
+  }
+
+  /** Apply a gun skin; future weapon switches keep it. */
+  applyGunSkin(skinId: string) {
+    this.gunSkinId = skinId;
+    this.gun.geometry = gunSkinGeometry(this.weapon, skinId);
   }
 
   setShadows(on: boolean) {

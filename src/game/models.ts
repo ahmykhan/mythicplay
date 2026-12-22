@@ -47,7 +47,7 @@ const dome = (r: number, color: number, pos: V3, theta = Math.PI * 0.55) =>
 
 export type SoldierKind = "player" | EnemyKind;
 
-interface Palette {
+export interface Palette {
   jacket: number; pants: number; vest: number; pack: number; helmet: number;
   skin: number; boots: number; glove: number; accent: number;
 }
