@@ -32,7 +32,7 @@ export interface LocalDeps {
   vehicles: Vehicle[];
   actors: Actor[];
   req: (r: Req) => void;
-  marker: (kind: "hit" | "head") => void;
+  marker: (kind: "hit" | "head" | "armor") => void;
   dmg: (pos: THREE.Vector3, amount: number, head: boolean) => void;
   door: (i: number) => void;
   say: (title: string, sub: string, tone: "info" | "warn") => void;
@@ -1016,7 +1016,7 @@ export class LocalPlayer {
     this.d.req({ k: "shot", w, m: [muzzle.x, muzzle.y, muzzle.z], ends });
     if (struck.size) this.d.stats.hits++;
     for (const [target, hit] of struck) {
-      this.d.marker(hit.head ? "head" : "hit");
+      this.d.marker(hit.head ? "head" : target.armor > 0 ? "armor" : "hit");
       this.d.dmg(hit.pos, hit.damage, hit.head);
       if (hit.head) audio.headshot();
       else audio.hit();

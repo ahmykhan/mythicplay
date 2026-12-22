@@ -20,7 +20,7 @@ function prepare(canvas: HTMLCanvasElement) {
 }
 
 /** PUBG-style heading strip. Only team-mates are ever marked. */
-export function drawCompass(canvas: HTMLCanvasElement, heading: number, mates: number[]) {
+export function drawCompass(canvas: HTMLCanvasElement, heading: number, mates: number[], shots: { brg: number; a: number }[] = []) {
   const { g, w, h } = prepare(canvas);
   if (!w) return;
   // narrow screens show a smaller arc so labels never collide
@@ -48,6 +48,17 @@ export function drawCompass(canvas: HTMLCanvasElement, heading: number, mates: n
     g.arc(w / 2 + Math.max(-span / 2 + 4, Math.min(span / 2 - 4, d)) * px, h - 5, 4, 0, Math.PI * 2);
     g.fill();
   }
+  // red blips where nearby shots just fired
+  for (const shot of shots) {
+    const d = ((shot.brg - heading + 540) % 360) - 180;
+    if (Math.abs(d) > span / 2) continue;
+    g.globalAlpha = Math.min(1, shot.a);
+    g.fillStyle = "#ff4438";
+    g.beginPath();
+    g.arc(w / 2 + d * px, h - 5, 3, 0, Math.PI * 2);
+    g.fill();
+  }
+  g.globalAlpha = 1;
   g.fillStyle = "#f2a900";
   g.beginPath();
   g.moveTo(w / 2 - 6, 0);
@@ -68,6 +79,8 @@ export interface MapData {
   vehicles: { x: number; z: number }[];
   /** flight path, shown while in the plane or skydiving */
   path: Flight | null;
+  /** recent nearby gunfire, for red blips */
+  shots: { x: number; z: number; a: number }[];
   pois: Poi[];
 }
 
@@ -92,10 +105,10 @@ export function drawMinimap(canvas: HTMLCanvasElement, d: MapData, full: boolean
   g.beginPath();
   g.rect(0, 0, w, h);
   g.arc(sx(d.zone.x), sy(d.zone.z), d.zone.r * s, 0, Math.PI * 2, true);
-  g.fillStyle = "rgba(30,90,255,0.32)";
+  g.fillStyle = "rgba(140,175,35,0.30)";
   g.fill("evenodd");
   g.lineWidth = 2;
-  g.strokeStyle = "#4b93ff";
+  g.strokeStyle = "#cfe84f"; // toxic gas ring; the next (safe) circle stays white
   g.beginPath();
   g.arc(sx(d.zone.x), sy(d.zone.z), d.zone.r * s, 0, Math.PI * 2);
   g.stroke();
@@ -138,6 +151,16 @@ export function drawMinimap(canvas: HTMLCanvasElement, d: MapData, full: boolean
     g.strokeRect(x - 7.5, y - 7.5, 15, 14);
   }
 
+  for (const shot of d.shots) {
+    const x = sx(shot.x), y = sy(shot.z);
+    if (x < 0 || x > w || y < 0 || y > h) continue;
+    g.globalAlpha = Math.min(1, shot.a);
+    g.fillStyle = "#ff4438";
+    g.beginPath();
+    g.arc(x, y, 3, 0, Math.PI * 2);
+    g.fill();
+  }
+  g.globalAlpha = 1;
   g.strokeStyle = "#fff";
   g.fillStyle = "#4db2ff";
   for (const m of d.mates) {
