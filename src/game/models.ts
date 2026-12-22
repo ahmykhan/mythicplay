@@ -47,13 +47,13 @@ const dome = (r: number, color: number, pos: V3, theta = Math.PI * 0.55) =>
 
 export type SoldierKind = "player" | EnemyKind;
 
-interface Palette {
+export interface Palette {
   jacket: number; pants: number; vest: number; pack: number; helmet: number;
   skin: number; boots: number; glove: number; accent: number;
 }
 
 export const PALETTES: Record<SoldierKind, Palette> = {
-  player: { jacket: 0x7d8f55, pants: 0x5d6a48, vest: 0x464d3a, pack: 0xa08252, helmet: 0x747c68, skin: 0xc8956f, boots: 0x2a211a, glove: 0x222222, accent: 0xf2a900 },
+  player: { jacket: 0x7d8f55, pants: 0x5d6a48, vest: 0x464d3a, pack: 0xa08252, helmet: 0x747c68, skin: 0xc8956f, boots: 0x3a2d22, glove: 0x2b2b2b, accent: 0xf2a900 },
   grunt: { jacket: 0xbd8f5c, pants: 0x55699a, vest: 0x3a3128, pack: 0x54473a, helmet: 0x6a5640, skin: 0xb98560, boots: 0x241c16, glove: 0x30261e, accent: 0xb33a2b },
   rusher: { jacket: 0xb8382a, pants: 0x2a2a2e, vest: 0x1d1d1d, pack: 0x333333, helmet: 0x1c1c1c, skin: 0xc99a7a, boots: 0x101010, glove: 0x151515, accent: 0xff5030 },
   sniper: { jacket: 0x8d9a52, pants: 0x6e7846, vest: 0x4b5532, pack: 0x657340, helmet: 0x626f3e, skin: 0xa8795a, boots: 0x2b2a1e, glove: 0x3a4028, accent: 0x8fae4e },
@@ -104,6 +104,75 @@ export function headgear(kind: SoldierKind, p: Palette): Geo[] {
   }
 }
 
+export type HeadStyle = "spetsnaz" | "helmet" | "cap" | "beanie" | "boonie" | "heavy" | "bandana";
+
+/** Outfit headwear, worn instead of the soldier kind's own gear. */
+export function headgearStyle(style: HeadStyle, p: Palette, ghillie = false): Geo[] {
+  switch (style) {
+    case "spetsnaz":
+      // balaclava hood: face covered, dark eye slit and accent stripe
+      return [
+        dome(0.168, p.helmet, [0, 0.8, 0], Math.PI * 0.78),
+        box(0.16, 0.03, 0.02, 0x14100c, [0, 0.815, 0.165]),
+        box(0.22, 0.045, 0.03, p.accent, [0, 0.868, 0.148]),
+        box(0.05, 0.17, 0.17, p.helmet, [0.155, 0.72, 0]),
+        box(0.05, 0.17, 0.17, p.helmet, [-0.155, 0.72, 0]),
+      ];
+    case "helmet":
+      return [
+        dome(0.185, p.helmet, [0, 0.815, 0], Math.PI * 0.55),
+        box(0.26, 0.07, 0.03, 0x141a20, [0, 0.8, 0.175]),
+        box(0.3, 0.035, 0.11, p.helmet, [0, 0.832, 0.165], [0.18, 0, 0]),
+        box(0.05, 0.13, 0.18, p.helmet, [0.17, 0.75, 0]),
+        box(0.05, 0.13, 0.18, p.helmet, [-0.17, 0.75, 0]),
+        box(0.1, 0.04, 0.02, p.accent, [0.12, 0.79, 0.16]),
+      ];
+    case "cap":
+      return [
+        dome(0.17, p.jacket, [0, 0.84, 0], Math.PI * 0.52),
+        cyl(0.172, 0.178, 0.055, p.accent, [0, 0.852, 0], undefined, 12),
+        box(0.2, 0.025, 0.15, p.jacket, [0, 0.858, 0.2], [-0.16, 0, 0]),
+        ball(0.032, p.accent, [0, 0.985, 0]),
+      ];
+    case "beanie":
+      return [
+        cyl(0.168, 0.178, 0.15, p.jacket, [0, 0.9, 0], undefined, 12),
+        cyl(0.183, 0.19, 0.055, p.accent, [0, 0.832, 0], undefined, 12),
+        ball(0.048, p.accent, [0, 0.99, 0]),
+      ];
+    case "boonie": {
+      const parts: Geo[] = [
+        cyl(0.152, 0.172, 0.13, p.helmet, [0, 0.882, 0], undefined, 12),
+        cyl(0.175, 0.185, 0.05, p.accent, [0, 0.845, 0], undefined, 12),
+        cyl(0.275, 0.292, 0.025, p.helmet, [0, 0.828, 0], undefined, 14),
+      ];
+      if (ghillie) {
+        for (let i = 0; i < 10; i++) {
+          const a = (i / 10) * Math.PI * 2;
+          parts.push(box(0.07, 0.16, 0.03, i % 2 ? p.accent : p.jacket, [Math.sin(a) * 0.26, 0.755, Math.cos(a) * 0.26], [0.5, a, 0.28 * Math.sin(i * 2.3)]));
+        }
+      }
+      return parts;
+    }
+    case "heavy":
+      return [
+        dome(0.205, p.helmet, [0, 0.82, 0], Math.PI * 0.62),
+        box(0.3, 0.22, 0.07, p.helmet, [0, 0.76, 0.16]),
+        box(0.22, 0.04, 0.02, p.accent, [0, 0.82, 0.2]),
+        box(0.2, 0.12, 0.3, p.helmet, [0.36, 0.6, 0]),
+        box(0.2, 0.12, 0.3, p.helmet, [-0.36, 0.6, 0]),
+      ];
+    case "bandana":
+      return [
+        dome(0.162, p.boots, [0, 0.83, 0], Math.PI * 0.55),
+        box(0.27, 0.075, 0.05, p.accent, [0, 0.862, 0.125]),
+        box(0.05, 0.17, 0.03, p.accent, [0.06, 0.715, -0.155], [0.35, 0, -0.3]),
+        box(0.05, 0.17, 0.03, p.accent, [-0.06, 0.715, -0.155], [0.35, 0, 0.3]),
+        ball(0.035, p.accent, [0, 0.905, -0.1]),
+      ];
+  }
+}
+
 const GUN_DARK = 0x222426;
 const GUN_METAL = 0x3a3d40;
 const GUN_WOOD = 0x74461f;
@@ -124,8 +193,10 @@ export function gunGeometry(id: WeaponId): Geo {
       box(0.05, 0.13, 0.06, GUN_DARK, [0, -0.105, -0.11], [0.3, 0, 0]),
       box(0.06, 0.085, 0.2, 0x6e6248, [0, -0.01, -0.3]),
       box(0.066, 0.15, 0.045, GUN_DARK, [0, -0.035, -0.41]),
-      box(0.04, 0.055, 0.1, GUN_METAL, [0, 0.085, 0]),
-      box(0.012, 0.05, 0.02, GUN_METAL, [0, 0.07, 0.42]),
+      box(0.05, 0.028, 0.09, GUN_METAL, [0, 0.068, 0]),
+      box(0.012, 0.042, 0.028, GUN_METAL, [0.027, 0.098, -0.01]),
+      box(0.012, 0.042, 0.028, GUN_METAL, [-0.027, 0.098, -0.01]),
+      box(0.01, 0.062, 0.016, GUN_METAL, [0, 0.084, 0.42]),
     ]);
   } else if (id === "smg") {
     g = merge([
@@ -136,7 +207,10 @@ export function gunGeometry(id: WeaponId): Geo {
       box(0.05, 0.13, 0.06, GUN_DARK, [0, -0.11, -0.1], [0.3, 0, 0]),
       box(0.045, 0.05, 0.2, GUN_METAL, [0, 0.01, -0.26]),
       box(0.05, 0.13, 0.04, GUN_DARK, [0, -0.02, -0.37]),
-      box(0.035, 0.05, 0.08, GUN_METAL, [0, 0.09, 0]),
+      box(0.045, 0.025, 0.07, GUN_METAL, [0, 0.072, 0]),
+      box(0.011, 0.04, 0.024, GUN_METAL, [0.024, 0.102, -0.008]),
+      box(0.011, 0.04, 0.024, GUN_METAL, [-0.024, 0.102, -0.008]),
+      box(0.01, 0.055, 0.015, GUN_METAL, [0, 0.09, 0.3]),
     ]);
   } else if (id === "shotgun") {
     g = merge([
@@ -146,7 +220,10 @@ export function gunGeometry(id: WeaponId): Geo {
       cyl(0.11, 0.11, 0.09, GUN_METAL, [0, -0.14, 0.07], [0, 0, Math.PI / 2], 12),
       box(0.05, 0.13, 0.065, GUN_DARK, [0, -0.11, -0.12], [0.3, 0, 0]),
       box(0.065, 0.11, 0.24, GUN_DARK, [0, -0.02, -0.3]),
-      box(0.035, 0.05, 0.08, GUN_METAL, [0, 0.085, 0.02]),
+      box(0.045, 0.025, 0.07, GUN_METAL, [0, 0.067, 0.02]),
+      box(0.011, 0.04, 0.024, GUN_METAL, [0.024, 0.097, 0.012]),
+      box(0.011, 0.04, 0.024, GUN_METAL, [-0.024, 0.097, 0.012]),
+      box(0.012, 0.052, 0.014, GUN_METAL, [0, 0.089, 0.54]),
     ]);
   } else {
     g = merge([
@@ -170,32 +247,77 @@ export function gunGeometry(id: WeaponId): Geo {
 export const characterMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82, metalness: 0.05 });
 export const gunMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.35 });
 
-export function createParachute(color = 0xf2a900, alt = 0x3c4a32) {
-  const group = new THREE.Group();
-  const canopyGeo = new THREE.SphereGeometry(2.6, 24, 6, 0, Math.PI * 2, 0, Math.PI * 0.38).toNonIndexed();
-  const pos = canopyGeo.attributes.position;
-  const a = new THREE.Color(color);
-  const b = new THREE.Color(alt);
-  const colors = new Float32Array(pos.count * 3);
+const chuteMaterial = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+const chuteLineMaterial = new THREE.LineBasicMaterial({ color: 0x222222 });
+const chuteCache = new Map<string, { canopy: Geo; lines: Geo }>();
+
+/** Paints whole faces one of two colours, chosen by a per-face cell index. */
+function colorCells(geo: Geo, colors: [number, number], cellOf: (x: number, z: number) => number) {
+  const pos = geo.attributes.position;
+  const palette = colors.map((c) => new THREE.Color(c));
+  const out = new Float32Array(pos.count * 3);
   for (let i = 0; i < pos.count; i += 3) {
     const x = (pos.getX(i) + pos.getX(i + 1) + pos.getX(i + 2)) / 3;
     const z = (pos.getZ(i) + pos.getZ(i + 1) + pos.getZ(i + 2)) / 3;
-    const seg = Math.floor(((Math.atan2(z, x) + Math.PI) / (Math.PI * 2)) * 8);
-    const c = seg % 2 ? a : b;
-    for (let k = 0; k < 3; k++) c.toArray(colors as unknown as number[], (i + k) * 3);
+    const c = palette[Math.abs(cellOf(x, z)) % 2];
+    for (let k = 0; k < 3; k++) out.set([c.r, c.g, c.b], (i + k) * 3);
   }
-  canopyGeo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
-  canopyGeo.scale(1, 0.65, 1);
-  const canopy = new THREE.Mesh(canopyGeo, new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }));
-  canopy.position.y = 3.6;
+  geo.setAttribute("color", new THREE.BufferAttribute(out, 3));
+}
+
+/**
+ * Parachute for a jumper: a steerable ram-air wing with lines running down to
+ * the pilot's hands (pass wing=false for the round cargo canopy).
+ */
+export function createParachute(color = 0xf2a900, alt = 0x3c4a32, wing = true) {
+  const key = `${wing ? "wing" : "round"}-${color}-${alt}`;
+  let parts = chuteCache.get(key);
+  if (!parts) {
+    if (wing) {
+      const CELLS = 9;
+      const R = 3.6;
+      const SPAN = 1.02;
+      const TOP = 5.3;
+      const canopy = new THREE.BoxGeometry(2, 1, 2.3, CELLS * 2, 1, 5).toNonIndexed();
+      colorCells(canopy, [color, alt], (x) => Math.floor(((x + 1) / 2) * CELLS));
+      const pos = canopy.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        const u = pos.getX(i);
+        const upper = pos.getY(i) > 0;
+        const z = pos.getZ(i);
+        const bulge = Math.abs(Math.sin(((u + 1) / 2) * CELLS * Math.PI));
+        const thick = 0.05 + 0.3 * Math.max(0, 1 - ((z - 0.25) / 1.45) ** 2);
+        const r = R + (upper ? thick + bulge * 0.09 : 0);
+        pos.setXYZ(i, Math.sin(u * SPAN) * r, Math.cos(u * SPAN) * r - R + TOP, z + 0.1);
+      }
+      canopy.computeVertexNormals();
+      canopy.deleteAttribute("uv");
+      const pts: THREE.Vector3[] = [];
+      for (let k = 0; k <= CELLS; k++) {
+        const a = (-1 + (2 * k) / CELLS) * SPAN;
+        for (const z of [-0.85, 1.0]) {
+          pts.push(new THREE.Vector3(Math.sin(a) * R, Math.cos(a) * R - R + TOP, z), new THREE.Vector3(a < 0 ? -0.24 : 0.24, 1.98, 0.1));
+        }
+      }
+      parts = { canopy, lines: new THREE.BufferGeometry().setFromPoints(pts) };
+    } else {
+      const canopy = new THREE.SphereGeometry(2.6, 24, 6, 0, Math.PI * 2, 0, Math.PI * 0.38).toNonIndexed();
+      colorCells(canopy, [color, alt], (x, z) => Math.floor(((Math.atan2(z, x) + Math.PI) / (Math.PI * 2)) * 8));
+      canopy.scale(1, 0.65, 1);
+      canopy.translate(0, 3.6, 0);
+      const pts: THREE.Vector3[] = [];
+      for (let i = 0; i < 8; i++) {
+        const ang = (i / 8) * Math.PI * 2;
+        pts.push(new THREE.Vector3(Math.cos(ang) * 2.4, 4.22, Math.sin(ang) * 2.4), new THREE.Vector3(Math.cos(ang) * 0.14, 1.6, Math.sin(ang) * 0.1));
+      }
+      parts = { canopy, lines: new THREE.BufferGeometry().setFromPoints(pts) };
+    }
+    chuteCache.set(key, parts);
+  }
+  const group = new THREE.Group();
+  const canopy = new THREE.Mesh(parts.canopy, chuteMaterial);
   canopy.castShadow = true;
-  const pts: THREE.Vector3[] = [];
-  for (let i = 0; i < 8; i++) {
-    const ang = (i / 8) * Math.PI * 2;
-    pts.push(new THREE.Vector3(Math.cos(ang) * 2.4, 4.22, Math.sin(ang) * 2.4), new THREE.Vector3(Math.cos(ang) * 0.14, 1.6, Math.sin(ang) * 0.1));
-  }
-  const lines = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: 0x222222 }));
-  group.add(canopy, lines);
+  group.add(canopy, new THREE.LineSegments(parts.lines, chuteLineMaterial));
   return group;
 }
 
@@ -210,12 +332,23 @@ export function createPlane() {
     box(24, 0.35, 3.2, body, [0, 1.6, 0.5]),
     box(9, 0.25, 1.8, body, [0, 0.8, -11.5]),
     box(0.3, 4, 2.6, body, [0, 2.6, -11.5], [-0.35, 0, 0]),
-    ...[-8, -4.5, 4.5, 8].flatMap((x) => [
-      cyl(0.6, 0.6, 2.4, 0x3f443c, [x, 1.1, 1.6], x90, 10),
-      box(2.6, 0.12, 0.1, 0x222222, [x, 1.1, 2.9]),
-    ]),
+    ...[-8, -4.5, 4.5, 8].map((x) => cyl(0.6, 0.6, 2.4, 0x3f443c, [x, 1.1, 1.6], x90, 10)),
   ]);
-  return new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ vertexColors: true }));
+  const mat = new THREE.MeshLambertMaterial({ vertexColors: true });
+  const propGeo = merge([
+    box(2.4, 0.16, 0.06, 0x222222, [0, 0, 0]),
+    box(0.16, 2.4, 0.06, 0x222222, [0, 0, 0]),
+    cyl(0.1, 0.1, 0.24, 0xf2a900, [0, 0, 0.03], x90, 8),
+  ]);
+  const group = new THREE.Group();
+  group.add(new THREE.Mesh(geo, mat));
+  const props = [-8, -4.5, 4.5, 8].map((x) => {
+    const p = new THREE.Mesh(propGeo, mat);
+    p.position.set(x, 1.1, 2.95);
+    group.add(p);
+    return p;
+  });
+  return { group, spin: (dt: number) => props.forEach((p, i) => (p.rotation.z += dt * (i % 2 ? 36 : -36))) };
 }
 
 export function createAirdropCrate() {

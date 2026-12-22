@@ -202,36 +202,17 @@ kbd.key {
 }
 
 .scope {
-  background: radial-gradient(circle closest-side at 50% 50%, transparent 0 78%, rgba(0, 0, 0, 0.7) 80%, #000 83%);
+  background: radial-gradient(circle at 50% 50%, transparent 0, transparent 38vmin, rgba(0, 0, 0, 0.97) 39.5vmin, #000 42vmin);
 }
-.scope::before {
-  content: "";
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 78vmin;
-  height: 78vmin;
-  translate: -50% -50%;
-  border: 3px solid #000;
-  border-radius: 50%;
-  box-shadow: inset 0 0 40px rgba(0, 0, 0, 0.75);
-}
-.scope-h,
-.scope-v {
-  position: absolute;
-  background: rgba(0, 0, 0, 0.9);
-}
-.scope-h {
-  left: calc(50% - 39vmin);
-  top: 50%;
-  width: 78vmin;
-  height: 1.5px;
-}
-.scope-v {
-  left: 50%;
-  top: calc(50% - 39vmin);
-  width: 1.5px;
-  height: 78vmin;
+.scope-lens {
+  width: 77vmin;
+  height: 77vmin;
+  border-radius: 9999px;
+  background: radial-gradient(circle at 50% 50%, rgba(170, 205, 235, 0.05) 0, rgba(10, 18, 28, 0.14) 76%, rgba(0, 0, 0, 0.32) 100%);
+  box-shadow:
+    inset 0 0 6vmin rgba(0, 0, 0, 0.5),
+    inset 0 0 0 2px rgba(0, 0, 0, 0.9),
+    0 0 0 3px rgba(0, 0, 0, 0.85);
 }
 
 .toast {
@@ -342,20 +323,19 @@ kbd.key {
 /* reflex red-dot sight shown while aiming (non-scoped weapons) */
 .reddot {
   position: relative;
-  width: 120px;
-  height: 120px;
-  border: 3px solid rgba(10, 10, 10, 0.6);
+  width: 34px;
+  height: 34px;
   border-radius: 50%;
-  background: radial-gradient(circle, rgba(0, 0, 0, 0.12) 0 58%, rgba(0, 0, 0, 0.35) 72%, transparent 75%);
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.15), inset 0 0 18px rgba(0, 0, 0, 0.4);
+  border: 1.5px solid rgba(0, 0, 0, 0.35);
+  box-shadow: inset 0 0 6px rgba(0, 0, 0, 0.12);
 }
 .reddot span {
   position: absolute;
   left: 50%;
   top: 50%;
-  width: 7px;
-  height: 7px;
-  margin: -3.5px 0 0 -3.5px;
+  width: 5px;
+  height: 5px;
+  margin: -2.5px 0 0 -2.5px;
   border-radius: 50%;
   background: #ff2222;
   box-shadow: 0 0 6px 2px rgba(255, 30, 30, 0.8);

@@ -3,7 +3,8 @@ import { Actor, CHUTE, FALL, GROUND, PLANE, bodyHeight, descend, eyeHeight } fro
 import type { AudioEngine } from "./audio";
 import { WEAPONS, WEAPON_ORDER, type LevelConfig, type WeaponId } from "./config";
 import type { Effects } from "./effects";
-import { gunGeometry, MUZZLE_Z } from "./models";
+import { gunSkinGeometry, type OutfitDef } from "./cosmetics";
+import { MUZZLE_Z } from "./models";
 import type { Action, Input } from "./input";
 import type { LootType } from "./models";
 import { slotOrder, type Loadout } from "./loadout";
@@ -54,6 +55,14 @@ const perWeapon = (fn: (id: WeaponId) => number) =>
 const smooth = (t: number) => t * t * (3 - 2 * t);
 
 /** Everything that belongs to the person at this device: controls, inventory, camera. */
+/** Grip points in gun space (+Z forward), used to place the first-person hands on each weapon. */
+const HAND_RIG: Record<WeaponId, { right: [number, number, number]; left: [number, number, number] }> = {
+  rifle: { right: [0, -0.1, -0.11], left: [0, -0.05, 0.2] },
+  smg: { right: [0, -0.11, -0.09], left: [0, -0.05, 0.21] },
+  shotgun: { right: [0, -0.11, -0.12], left: [0, -0.07, 0.22] },
+  sniper: { right: [0, -0.06, -0.17], left: [0, -0.06, 0.22] },
+};
+
 export class LocalPlayer {
   readonly me: Actor;
   private readonly d: LocalDeps;
@@ -105,11 +114,20 @@ export class LocalPlayer {
   private slideK = 0;
   private adsBlockT = 0;
   private mantleT = 0;
+  private mantleArc = 0.4;
   private readonly mantleFrom = new THREE.Vector3();
   private readonly mantleTo = new THREE.Vector3();
   private breathT = 0;
   private breathCd = 0;
   private landDip = 0;
+  /** movement slowdown right after a hard landing, decaying over ~0.6s */
+  private stagger = 0;
+  /** previous frame's height while airborne, for measuring touchdown sink speed */
+  private fallY = Number.NaN;
+  /** seconds since the parachute was cut, during which it won't auto-reopen */
+  private chuteLock = 0;
+  /** 1 = third-person landing camera, 0 = first person; eases between the two on touchdown */
+  private landBlend = 0;
   private wallK = 0;
   private t = 0;
 
@@ -117,6 +135,9 @@ export class LocalPlayer {
   private readonly view = new THREE.Group();
   private readonly viewGun: THREE.Mesh;
   private readonly viewMuzzle = new THREE.Object3D();
+  private readonly handGroup = new THREE.Group();
+  private sleeveColor = 0x7d8f55;
+  private gloveColor = 0x232323;
   private walkCycle = 0;
   private swayX = 0;
   private swayY = 0;
@@ -130,7 +151,18 @@ export class LocalPlayer {
   private readonly v1 = new THREE.Vector3();
   private readonly v2 = new THREE.Vector3();
 
-  constructor(me: Actor, deps: LocalDeps, cfg: LevelConfig, campaign: boolean, yaw: number, loadout: Loadout) {
+  private readonly gunSkinId: string;
+
+  constructor(
+    me: Actor,
+    deps: LocalDeps,
+    cfg: LevelConfig,
+    campaign: boolean,
+    yaw: number,
+    loadout: Loadout,
+    cosmetics?: { outfit: OutfitDef; gunSkinId: string },
+  ) {
+    this.gunSkinId = cosmetics?.gunSkinId ?? "standard";
     this.me = me;
     this.d = deps;
     this.loadout = loadout;
@@ -147,39 +179,63 @@ export class LocalPlayer {
     if (loadout.tactical === "frag") this.frags += 1;
     else this.smokes += 1;
 
-    this.viewGun = new THREE.Mesh(gunGeometry(me.weapon), new THREE.MeshLambertMaterial({ vertexColors: true }));
-    this.viewGun.scale.setScalar(0.62);
-    this.viewMuzzle.position.set(0, 0.015, MUZZLE_Z[me.weapon]);
-    this.view.add(this.viewGun, this.viewMuzzle);
-    this.buildHands();
+    // cosmetics: outfit on the third-person soldier, gun skin on both gun models
+    if (cosmetics) {
+      me.soldier.setOutfit(cosmetics.outfit.palette, cosmetics.outfit.id, cosmetics.outfit.head, cosmetics.outfit.ghillie);
+      me.soldier.applyGunSkin(cosmetics.gunSkinId);
+    }
+    this.viewGun = new THREE.Mesh(gunSkinGeometry(me.weapon, this.gunSkinId), new THREE.MeshLambertMaterial({ vertexColors: true }));
+    this.viewGun.scale.setScalar(0.68);
+    this.viewGun.rotation.y = Math.PI; // gun space is +Z forward; the camera looks down -Z
+    this.sleeveColor = cosmetics?.outfit.palette.jacket ?? 0x7d8f55;
+    this.gloveColor = cosmetics?.outfit.palette.glove ?? 0x232323;
+    this.view.add(this.viewGun, this.viewMuzzle, this.handGroup);
+    this.applyViewWeapon(me.weapon);
     this.view.visible = false;
     deps.camera.add(this.view);
   }
 
-  /** Arms and gloves gripping the view-model gun. */
-  private buildHands() {
-    const sleeve = 0x7d8f55;
-    const glove = 0x232323;
-    const limb = (a: [number, number, number], b: [number, number, number], t: number, color: number) => {
-      const va = new THREE.Vector3(...a);
-      const vb = new THREE.Vector3(...b);
-      const dir = vb.clone().sub(va);
-      const g = new THREE.BoxGeometry(t, dir.length(), t);
+  /** Point the view-model at a weapon: gun geometry, muzzle anchor and gripping hands. */
+  private applyViewWeapon(id: WeaponId) {
+    this.viewGun.geometry = gunSkinGeometry(id, this.gunSkinId);
+    this.viewMuzzle.position.set(0, 0.01, -MUZZLE_Z[id] * 0.68);
+    this.buildHandsFor(id);
+  }
+
+  /** Gloved hands and forearms gripping the view-model gun (sleeves/gloves match the worn outfit). */
+  private buildHandsFor(weapon: WeaponId) {
+    // clear the previous weapon's hands
+    for (const child of [...this.handGroup.children]) {
+      this.handGroup.remove(child);
+      (child as THREE.Mesh).geometry.dispose();
+    }
+    const rig = HAND_RIG[weapon];
+    // gun space -> view space (the gun is turned PI about Y and scaled by 0.68)
+    const toView = (g: [number, number, number]) => new THREE.Vector3(-g[0] * 0.68, g[1] * 0.68, -g[2] * 0.68);
+    const rightPos = toView(rig.right).add(new THREE.Vector3(0.03, -0.022, 0.014));
+    const leftPos = toView(rig.left).add(new THREE.Vector3(-0.055, -0.032, 0));
+    const limb = (from: THREE.Vector3, to: THREE.Vector3) => {
+      const dir = to.clone().sub(from);
+      const g = new THREE.BoxGeometry(0.1, dir.length(), 0.1);
       g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize()));
-      const mid = va.add(vb).multiplyScalar(0.5);
+      const mid = from.clone().add(to).multiplyScalar(0.5);
       g.translate(mid.x, mid.y, mid.z);
-      this.view.add(new THREE.Mesh(g, new THREE.MeshLambertMaterial({ color })));
+      this.handGroup.add(new THREE.Mesh(g, new THREE.MeshLambertMaterial({ color: this.sleeveColor })));
     };
-    const hand = (p: [number, number, number]) => {
-      const g = new THREE.BoxGeometry(0.085, 0.09, 0.13);
-      g.translate(...p);
-      this.view.add(new THREE.Mesh(g, new THREE.MeshLambertMaterial({ color: glove })));
+    const hand = (pos: THREE.Vector3, sx: number, sy: number, sz: number, rx: number, rz: number) => {
+      const g = new THREE.BoxGeometry(sx, sy, sz);
+      g.applyQuaternion(new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, 0, rz)));
+      g.translate(pos.x, pos.y, pos.z);
+      this.handGroup.add(new THREE.Mesh(g, new THREE.MeshLambertMaterial({ color: this.gloveColor })));
     };
-    // right forearm to the grip, left forearm to the foregrip
-    limb([0.4, -0.52, -0.08], [0.2, -0.24, -0.6], 0.085, sleeve);
-    limb([-0.36, -0.5, -0.14], [0.2, -0.2, -0.42], 0.085, sleeve);
-    hand([0.2, -0.23, -0.62]);
-    hand([0.2, -0.19, -0.4]);
+    // forearms run from the bottom corners of the screen to the grips
+    const rightAnchor = new THREE.Vector3(0.3, -0.34, 0.0);
+    const leftAnchor = new THREE.Vector3(-0.28, -0.32, -0.05);
+    limb(rightAnchor, rightPos.clone().lerp(rightAnchor, 0.3));
+    limb(leftAnchor, leftPos.clone().lerp(leftAnchor, 0.3));
+    // right hand wraps the pistol grip; left hand cradles the handguard from below
+    hand(rightPos, 0.09, 0.13, 0.11, -0.5, 0.12);
+    hand(leftPos, 0.1, 0.075, 0.15, 0.3, -0.08);
   }
 
   get sliding() {
@@ -338,16 +394,32 @@ export class LocalPlayer {
     const fz = Math.cos(this.yaw);
     me.yaw = this.yaw;
     me.speed = 0;
-    if (this.d.input.consume("jump") && me.air === FALL && !f.blocked) {
-      me.air = CHUTE;
-      this.d.audio.swap();
+    this.chuteLock = Math.max(0, this.chuteLock - dt);
+    if (this.d.input.consume("jump") && !f.blocked) {
+      if (me.air === FALL) {
+        // manual deploy (also re-deploying after cutting away)
+        me.air = CHUTE;
+        this.chuteLock = 0;
+        this.d.audio.swap();
+      } else if (me.air === CHUTE) {
+        // cut the parachute away and freefall; jump again to redeploy (Warzone-style)
+        me.air = FALL;
+        this.chuteLock = 0.9;
+        this.d.audio.swap();
+      }
     }
     const dive = me.air === FALL && move.y > 0 ? clamp(-this.pitch / 1.1, 0, 1) : 0;
     const wasFalling = me.air === FALL;
-    const landed = descend(me, this.d.world, dt, fx * move.y - fz * move.x, fz * move.y + fx * move.x, dive);
+    // sink speed entering this frame (the landing frame itself is truncated by the ground)
+    const sinkNow = Number.isNaN(this.fallY) || dt <= 0 ? 0 : Math.max(0, (this.fallY - me.pos.y) / dt);
+    this.fallY = me.pos.y;
+    const landed = descend(me, this.d.world, dt, fx * move.y - fz * move.x, fz * move.y + fx * move.x, dive, this.chuteLock > 0);
     if (wasFalling && me.air === CHUTE) this.d.audio.land();
     if (landed) {
       me.landedAt = f.mt;
+      this.fallY = Number.NaN;
+      // touching down from a dive staggers you briefly; a chute landing barely does
+      this.stagger = clamp((sinkNow - 4) / 10, 0, 0.85);
       this.grounded = true;
       this.vy = 0;
       this.pitch = -0.05;
@@ -439,18 +511,30 @@ export class LocalPlayer {
     const fz = Math.cos(this.yaw);
     const origin = this.v1.set(me.pos.x, me.pos.y + 0.6, me.pos.z);
     const dir = this.v2.set(fx, 0, fz);
-    const hit = this.d.world.raycastHit(origin, dir, 1.5);
+    const hit = this.d.world.raycastHit(origin, dir, 1.8);
     if (!hit || hit.thickness === Infinity) return false;
     const rise = hit.top - me.pos.y;
-    if (rise < 0.35 || rise > 1.5) return false;
+    if (rise < 0.35 || rise > 1.7) return false;
     // land just inside the face of whatever you grabbed
     const reach = hit.t + 0.35;
     const lx = me.pos.x + fx * reach;
     const lz = me.pos.z + fz * reach;
     if (this.d.world.getHeight(lx, lz) > hit.top + 0.3) return false;
-    if (!this.d.world.hasHeadroom(lx, lz, hit.top)) return false;
     this.mantleFrom.copy(me.pos);
-    this.mantleTo.set(lx, hit.top, lz);
+    if (this.d.world.hasHeadroom(lx, lz, hit.top)) {
+      // land on top of the ledge
+      this.mantleArc = 0.4;
+      this.mantleTo.set(lx, hit.top, lz);
+    } else {
+      // no headroom up here (e.g. a window sill under a lintel): climb through
+      // the opening instead and land on the floor inside the room
+      const inX = me.pos.x + fx * (hit.t + 1.25);
+      const inZ = me.pos.z + fz * (hit.t + 1.25);
+      const sup = this.d.world.supportHeight(inX, inZ, hit.top);
+      if (sup > hit.top + 0.05 || !this.d.world.hasHeadroom(inX, inZ, sup)) return false;
+      this.mantleArc = 0.9; // feet rise to sill height so the body passes through the opening
+      this.mantleTo.set(inX, sup, inZ);
+    }
     this.mantleT = MANTLE_TIME;
     this.inspectT = 0;
     this.vy = 0;
@@ -469,7 +553,9 @@ export class LocalPlayer {
     let jump = input.consume("jump") && !f.blocked;
 
     // sprinting builds into a tac-sprint; once cancelled it stays off until the weapon is raised
-    if (!move.sprint || move.y < 0.4 || this.sprintOut <= 0) this.sprintCancel = false;
+    // the cancel must also survive while aim/fire stays held — otherwise sprint re-engages
+    // the instant sprint-out expires (before ADS can rise) and the two loop forever
+    if (!move.sprint || move.y < 0.4 || (this.sprintOut <= 0 && !input.aiming() && !input.firing())) this.sprintCancel = false;
     this.sprinting = !this.sprintCancel && move.sprint && move.y > 0.4 && this.aimT < 0.5 && this.heal < 0 && !this.firing && me.stance === 0 && this.slideT <= 0;
     this.sprintTime = this.sprinting ? this.sprintTime + dt : 0;
     this.tacSprint = this.sprintTime > 1.0;
@@ -486,6 +572,7 @@ export class LocalPlayer {
       this.mantleT -= dt;
       const k = smooth(clamp(1 - Math.max(0, this.mantleT) / MANTLE_TIME, 0, 1));
       me.pos.lerpVectors(this.mantleFrom, this.mantleTo, k);
+      me.pos.y += Math.sin(k * Math.PI) * this.mantleArc; // arc over the sill instead of clipping through it
       me.speed = 0;
       if (this.mantleT <= 0) {
         this.grounded = true;
@@ -523,9 +610,11 @@ export class LocalPlayer {
       }
     }
 
+    this.stagger = Math.max(0, this.stagger - dt * 1.5);
     let speed = me.stance === 2 ? 1.2 : me.stance === 1 ? 2.6 : this.aimT > 0.5 ? 3.0 : this.tacSprint ? 9.3 : this.sprinting ? 8.0 : 5.3;
     if (this.perk === "lightweight") speed *= 1.08;
     if (this.heal >= 0) speed = Math.min(speed, 2);
+    if (this.stagger > 0.01) speed *= 1 - Math.min(0.9, this.stagger);
     const fx = Math.sin(this.yaw);
     const fz = Math.cos(this.yaw);
     const px = me.pos.x;
@@ -538,13 +627,24 @@ export class LocalPlayer {
     me.mz = moving > 0.05 ? move.y / moving : 1;
     me.yaw = this.yaw;
     me.pitch = this.pitch;
-    me.lean = me.stance < 2 && !this.sprinting && !f.blocked ? input.lean() : 0;
+    const leanRaw = me.stance < 2 && !this.sprinting && !f.blocked ? input.lean() : 0;
+    if (leanRaw !== 0) {
+      // leaning toward a nearby wall fades out instead of pushing your head through it
+      const side = leanRaw > 0 ? 1 : -1;
+      this.v1.set(-Math.cos(this.yaw) * side, 0, Math.sin(this.yaw) * side);
+      const origin = this.v2.set(me.pos.x, me.pos.y + eyeHeight(me.stanceT), me.pos.z);
+      const hit = world.raycast(origin, this.v1, 0.9, 0);
+      me.lean = leanRaw * clamp((hit - 0.25) / 0.42, 0, 1);
+    } else me.lean = 0;
 
-    if (jump && this.grounded) {
+    if (jump && this.grounded && this.stagger < 0.3) {
       if (!this.tryMantle()) {
         this.vy = 6.8;
         this.grounded = false;
       }
+    } else if (jump && !this.grounded && this.vy > -3 && this.mantleT <= 0) {
+      // grab a ledge mid-jump instead of sailing past it
+      this.tryMantle();
     }
     this.vy -= 20 * dt;
     me.pos.y += this.vy * dt;
@@ -554,6 +654,7 @@ export class LocalPlayer {
       if (!this.grounded) {
         this.adsBlockT = 0.4;
         this.landDip = 1;
+        this.stagger = Math.max(this.stagger, clamp((-this.vy - 7) / 18, 0, 0.5));
       }
       me.pos.y = ground;
       this.vy = 0;
@@ -639,8 +740,7 @@ export class LocalPlayer {
       this.inspectT = 0;
       this.aimT = 0;
       input.aimToggle = false;
-      this.viewGun.geometry = gunGeometry(chosen);
-      this.viewMuzzle.position.set(0, 0.015, MUZZLE_Z[chosen]);
+      this.applyViewWeapon(chosen);
       audio.swap();
     }
 
@@ -969,6 +1069,8 @@ export class LocalPlayer {
     this.aimT = damp(this.aimT, wantsAim ? 1 : 0, 2.6 / def.adsTime, dt);
     const scoped = onFoot && this.scoped;
     const eyeAim = me.alive && me.air === GROUND && me.veh < 0;
+    // third person only while dropping in; ease back to first person after touchdown
+    this.landBlend = damp(this.landBlend, eyeAim ? 0 : 1, 7, dt);
     this.aimBasis();
     const lean = me.alive ? me.leanT : 0;
     this.slideK = damp(this.slideK, this.slideT > 0 ? 1 : 0, 12, dt);
@@ -988,8 +1090,14 @@ export class LocalPlayer {
         const hit = world.raycast(pivot, toCam, len, 0.5);
         if (hit < len) cam.copy(pivot).addScaledVector(toCam, Math.max(0.05, hit - 0.05));
       }
-      this.view.visible = !scoped;
-      me.soldier.root.visible = false;
+      // just landed: pull back toward the third-person landing framing, then settle into first person
+      if (!scoped && this.landBlend > 0.02) {
+        cam.addScaledVector(this.forward, -7 * this.landBlend);
+        cam.y += 1.15 * this.landBlend;
+        cam.y = Math.max(cam.y, world.getHeight(cam.x, cam.z) + 0.2);
+      }
+      this.view.visible = !scoped && this.landBlend <= 0.25;
+      me.soldier.root.visible = !scoped && this.landBlend > 0.25;
     } else {
       const offset = this.v2.copy(this.forward);
       if (!me.alive) {
@@ -1101,9 +1209,9 @@ export class LocalPlayer {
     const v = this.view;
 
     // hip-fire stance blended into ADS sight alignment
-    let px = lerp(0.19, 0, ads);
-    let py = lerp(-0.17, -0.145, ads);
-    let pz = lerp(-0.58, -0.45, ads);
+    let px = lerp(0.17, 0, ads);
+    let py = lerp(-0.1, -0.08, ads);
+    let pz = lerp(-0.52, -0.42, ads);
     let rx = 0;
     let ry = 0;
     let rz = 0;

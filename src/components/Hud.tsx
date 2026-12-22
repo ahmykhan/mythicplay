@@ -133,19 +133,22 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
 
       {hud.scoped && (
         <div className="scope absolute inset-0">
-          <svg className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2" width="78vmin" height="78vmin" viewBox="0 0 100 100">
-            <g stroke="rgba(0,0,0,0.9)" strokeWidth="0.35">
-              <line x1="0" y1="50" x2="100" y2="50" />
-              <line x1="50" y1="0" x2="50" y2="100" />
+          <div className="scope-lens absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2" />
+          <svg className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2" width="77vmin" height="77vmin" viewBox="0 0 100 100">
+            <g stroke="rgba(0,0,0,0.85)" strokeWidth="0.3">
+              <line x1="0" y1="50" x2="42" y2="50" />
+              <line x1="58" y1="50" x2="100" y2="50" />
+              <line x1="50" y1="0" x2="50" y2="42" />
+              <line x1="50" y1="58" x2="50" y2="100" />
             </g>
-            <g fill="rgba(0,0,0,0.9)">
-              {[30, 40, 60, 70].map((x) => (
-                <circle key={`h${x}`} cx={x} cy="50" r="0.9" />
+            <g fill="rgba(0,0,0,0.85)">
+              {[35, 40, 60, 65].map((x) => (
+                <circle key={`h${x}`} cx={x} cy="50" r="0.55" />
               ))}
-              {[30, 40, 60, 70].map((y) => (
-                <circle key={`v${y}`} cx="50" cy={y} r="0.9" />
+              {[35, 40, 60, 65].map((y) => (
+                <circle key={`v${y}`} cx="50" cy={y} r="0.55" />
               ))}
-              <circle cx="50" cy="50" r="1.1" fill="#e8402f" />
+              <circle cx="50" cy="50" r="0.8" fill="#e8402f" />
             </g>
           </svg>
         </div>
@@ -350,7 +353,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
       {!touch && (
         <div className="text-shadow absolute bottom-4 left-4 hidden text-xs font-semibold leading-5 text-white/65 lg:block">
           <div><kbd className="key">WASD</kbd> move <kbd className="key">Shift</kbd> sprint (tap to lock) <kbd className="key">C</kbd> crouch <kbd className="key">Z</kbd> prone</div>
-          <div><kbd className="key">LMB</kbd> fire <kbd className="key">RMB</kbd> scope <kbd className="key">Q</kbd><kbd className="key">E</kbd> peek <kbd className="key">R</kbd> reload</div>
+          <div><kbd className="key">LMB</kbd> fire <kbd className="key">RMB</kbd> scope <kbd className="key">X</kbd><kbd className="key">E</kbd> peek <kbd className="key">R</kbd> reload</div>
           <div><kbd className="key">G</kbd> throw <kbd className="key">F</kbd> drive <kbd className="key">M</kbd> map <kbd className="key">P</kbd> pause</div>
         </div>
       )}
@@ -363,11 +366,11 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
               ? hud.canJump ? (touch ? "CHOOSE YOUR DROP" : "PRESS SPACE TO JUMP") : "APPROACHING THE ISLAND…"
               : hud.air === 2
                 ? touch ? "PUSH STICK TO GLIDE · LOOK DOWN TO DIVE" : "WASD TO GLIDE · LOOK DOWN TO DIVE · SPACE OPENS CHUTE"
-                : "STEER TO YOUR LANDING SPOT"}
+                : touch ? "STEER TO LAND · CUT CHUTE TO DIVE FAST" : "STEER TO LAND · SPACE CUTS CHUTE — SPACE AGAIN REOPENS"}
           </span>
-          {touch && ((hud.air === 1 && hud.canJump) || hud.air === 2) && (
+          {touch && ((hud.air === 1 && hud.canJump) || hud.air === 2 || hud.air === 3) && (
             <button type="button" onClick={() => game.input.press("jump")} className="pointer-events-auto rounded-sm bg-pubg px-6 py-1.5 font-display text-2xl text-black">
-              {hud.air === 1 ? "JUMP" : "OPEN CHUTE"}
+              {hud.air === 1 ? "JUMP" : hud.air === 2 ? "OPEN CHUTE" : "CUT CHUTE"}
             </button>
           )}
         </div>

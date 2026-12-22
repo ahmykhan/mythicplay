@@ -35,6 +35,8 @@ export interface Results {
   lines: [string, number][];
   total: number;
   xp: number;
+  /** shop coins earned this match */
+  coins: number;
   newBest: boolean;
   /** set once the whole match has finished */
   winner: string | null;

@@ -4,6 +4,7 @@ import { Actor, FALL, GROUND, PLANE } from "./actor";
 import { AudioEngine } from "./audio";
 import { BOT_WEAPON } from "./bot";
 import { getLevel, getOnlineConfig, WEAPON_ORDER, type EnemyKind, type LevelConfig, type WeaponId } from "./config";
+import { gunSkinById, isGunSkinOwned, isOutfitOwned, outfitById } from "./cosmetics";
 import { Effects } from "./effects";
 import { flightYaw, jumpWindow, makeFlight, planeAt } from "./flight";
 import { friendKey, friendTag, PresenceService, roomInviteLink, type FriendEntry } from "./friends";
@@ -87,7 +88,9 @@ export class Game {
   private readonly grenades: Grenades;
   private readonly vehicles: Vehicle[];
   private readonly hero = new Soldier("player", "rifle");
-  private readonly planeMesh = createPlane();
+  private readonly plane = createPlane();
+  private readonly planeMesh = this.plane.group;
+  private readonly planeSpin = this.plane.spin;
   private readonly planePos = new THREE.Vector3();
   private readonly container: HTMLElement;
   private readonly resizer: ResizeObserver;
@@ -291,6 +294,76 @@ export class Game {
     this.store.set({ profile: null, phase: "auth", toast: null, friends: [], friendsBusy: false, friendInvite: null });
   }
 
+  /* ----------------------------------------------------------- cosmetics */
+
+  /** Outfit/gun skin the player is actually wearing (falls back if somehow unowned). */
+  private wornCosmetics() {
+    const p = this.accounts.current;
+    const outfit = p && isOutfitOwned(outfitById(p.outfit), p) ? outfitById(p.outfit) : outfitById("recruit");
+    const gunSkin = p && isGunSkinOwned(gunSkinById(p.gunSkin), p) ? gunSkinById(p.gunSkin) : gunSkinById("standard");
+    return { outfit, gunSkin };
+  }
+
+  /** Apply worn (or previewed) cosmetics to the menu showcase soldier. */
+  private applyHeroCosmetics(preview?: { outfitId?: string | null; gunSkinId?: string | null }) {
+    const worn = this.wornCosmetics();
+    const outfit = preview?.outfitId ? outfitById(preview.outfitId) : worn.outfit;
+    this.hero.setOutfit(outfit.palette, outfit.id, outfit.head, outfit.ghillie);
+    this.hero.applyGunSkin(preview?.gunSkinId ? gunSkinById(preview.gunSkinId).id : worn.gunSkin.id);
+  }
+
+  /** Preview an item on the menu soldier without wearing/buying it (null restores worn). */
+  previewOutfit(id: string | null) {
+    this.applyHeroCosmetics({ outfitId: id });
+  }
+
+  previewGunSkin(id: string | null) {
+    this.applyHeroCosmetics({ gunSkinId: id });
+  }
+
+  private saveCosmetics(p: Profile) {
+    this.accounts.save(p);
+    this.store.set({ profile: { ...p } });
+    this.applyHeroCosmetics();
+  }
+
+  equipOutfit(id: string): boolean {
+    const p = this.accounts.current;
+    const def = outfitById(id);
+    if (!p || !isOutfitOwned(def, p)) return false;
+    this.saveCosmetics({ ...p, outfit: def.id });
+    return true;
+  }
+
+  equipGunSkin(id: string): boolean {
+    const p = this.accounts.current;
+    const def = gunSkinById(id);
+    if (!p || !isGunSkinOwned(def, p)) return false;
+    this.saveCosmetics({ ...p, gunSkin: def.id });
+    return true;
+  }
+
+  /** Buy (if needed) and wear an outfit. Returns false when not affordable/owned. */
+  buyOutfit(id: string): boolean {
+    const p = this.accounts.current;
+    const def = outfitById(id);
+    if (!p) return false;
+    if (isOutfitOwned(def, p)) return this.equipOutfit(id);
+    if (def.unlock.kind !== "coins" || p.coins < def.unlock.price) return false;
+    this.saveCosmetics({ ...p, coins: p.coins - def.unlock.price, outfitsOwned: [...p.outfitsOwned, def.id], outfit: def.id });
+    return true;
+  }
+
+  buyGunSkin(id: string): boolean {
+    const p = this.accounts.current;
+    const def = gunSkinById(id);
+    if (!p) return false;
+    if (isGunSkinOwned(def, p)) return this.equipGunSkin(id);
+    if (def.unlock.kind !== "coins" || p.coins < def.unlock.price) return false;
+    this.saveCosmetics({ ...p, coins: p.coins - def.unlock.price, gunSkinsOwned: [...p.gunSkinsOwned, def.id], gunSkin: def.id });
+    return true;
+  }
+
   /* -------------------------------------------------------------- friends */
 
   private syncFriends() {
@@ -432,6 +505,7 @@ export class Game {
   /* ----------------------------------------------------------- menu flow */
 
   private showcase() {
+    this.applyHeroCosmetics();
     this.hero.root.visible = true;
     this.hero.root.position.set(SHOWCASE.x, this.world.getHeight(SHOWCASE.x, SHOWCASE.z), SHOWCASE.z);
     this.applyTheme(getLevel(1));
@@ -564,6 +638,10 @@ export class Game {
       setup.mode === "campaign",
       yaw,
       this.loadout,
+      (() => {
+        const worn = this.wornCosmetics();
+        return { outfit: worn.outfit, gunSkinId: worn.gunSkin.id };
+      })(),
     );
 
     if (!this.client) {
@@ -982,6 +1060,7 @@ export class Game {
     this.score += lines.slice(1).reduce((n, [, v]) => n + v, 0);
     const earned = this.score - (setup.mode === "campaign" ? this.runScore : 0);
     const xp = Math.round(earned / 5) + 25;
+    const coinGain = Math.min(300, 25 + s.kills * 20 + (this.won ? 150 : Math.max(0, field - this.placement) * 4));
 
     let newBest = false;
     const profile = this.accounts.current;
@@ -990,6 +1069,7 @@ export class Game {
       this.accounts.save({
         ...profile,
         xp: profile.xp + xp,
+        coins: profile.coins + coinGain,
         best: Math.max(profile.best, this.score),
         matches: profile.matches + 1,
         wins: profile.wins + (this.won ? 1 : 0),
@@ -1003,7 +1083,7 @@ export class Game {
 
     const results: Results = {
       won: this.won, mode: setup.mode, level: this.level, rank: this.placement, field, kills: s.kills, headshots: s.headshots,
-      accuracy, time: s.time, lines, total: this.score, xp, newBest, winner: this.winner, isHost: !this.client,
+      accuracy, time: s.time, lines, total: this.score, xp, coins: coinGain, newBest, winner: this.winner, isHost: !this.client,
     };
     this.input.active = false;
     this.input.reset();
@@ -1185,6 +1265,7 @@ export class Game {
     this.planeMesh.visible = this.mt < jumpWindow(setup.path)[1] + 5;
     this.planeMesh.position.copy(this.planePos);
     this.planeMesh.rotation.y = flightYaw(setup.path);
+    this.planeSpin(dt);
 
     if (this.client) {
       // a host that vanished without saying goodbye
