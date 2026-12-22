@@ -3,6 +3,7 @@ import Hud from "./components/Hud";
 import { AuthScreen, InvitePrompt, LobbyScreen, MainMenu, PauseMenu, ResultsScreen, Toast } from "./components/Screens";
 import TouchControls from "./components/TouchControls";
 import { Game } from "./game/engine";
+import IntroVideo from "./components/IntroVideo";
 
 function GameUI({ game }: { game: Game }) {
   const hud = useSyncExternalStore(game.store.subscribe, game.store.get);
@@ -28,6 +29,22 @@ export default function App() {
   const mount = useRef<HTMLDivElement>(null);
   const [game, setGame] = useState<Game | null>(null);
   const [failed, setFailed] = useState(false);
+  // intro cinematic plays once per browser session, before the menu
+  const [showIntro, setShowIntro] = useState(() => {
+    try {
+      return sessionStorage.getItem("mythicplay.introSeen") !== "1";
+    } catch {
+      return true;
+    }
+  });
+  const finishIntro = () => {
+    try {
+      sessionStorage.setItem("mythicplay.introSeen", "1");
+    } catch {
+      /* private mode: just close it for this mount */
+    }
+    setShowIntro(false);
+  };
 
   useEffect(() => {
     let instance: Game | null = null;
@@ -51,12 +68,13 @@ export default function App() {
   return (
     <main className="fixed inset-0 select-none overflow-hidden bg-[#0d1117] font-hud text-white">
       <div ref={mount} className="absolute inset-0" />
+      {showIntro && <IntroVideo onDone={finishIntro} />}
       {game ? (
         <GameUI game={game} />
       ) : (
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-6 text-center">
           <div className="font-display text-6xl font-bold">
-            LAST <span className="text-pubg">ZONE</span>
+            MYTHIC <span className="text-pubg">PLAY</span>
           </div>
           <div className={failed ? "text-sm text-[#ff8a70]" : "animate-pulse text-sm font-bold tracking-[0.3em] text-white/60"}>
             {failed ? "This game needs WebGL. Please enable it or try another browser." : "BUILDING THE ISLAND…"}
