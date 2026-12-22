@@ -2111,8 +2111,8 @@ export class Game {
     this.drawPing();
     if (o.gasHaze) drawGasHaze(o.gasHaze, this.gasK, this.mt);
     if (o.gasmask) drawGasMask(o.gasmask, clamp(me.gasMask / 12, 0, 1));
-    if (o.veh && me.veh >= 0) {
-      const v = this.vehicles[me.veh];
+    if (o.veh) {
+      const v = me.veh >= 0 ? this.vehicles[me.veh] : undefined;
       if (v) {
         drawVehicleHud(o.veh, {
           kind: v.kind,
@@ -2125,6 +2125,16 @@ export class Game {
           disabled: v.disabled,
           burning: v.disabled && !v.exploded,
         }, this.mt);
+      } else {
+        // not seated (just exited, or the vehicle was destroyed under us):
+        // wipe the last vehicle plate so the name/hull/seat pips don't
+        // freeze on screen — drawVehicleHud clears-then-draws, but only
+        // runs while seated, so the canvas needs an explicit clear here
+        const g = o.veh.getContext("2d");
+        if (g) {
+          g.setTransform(1, 0, 0, 1, 0, 0);
+          g.clearRect(0, 0, o.veh.width, o.veh.height);
+        }
       }
     }
   }
