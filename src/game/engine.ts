@@ -949,7 +949,13 @@ export class Game {
           p.y += 1.3;
           this.effects.burst(p, 0x66baff, 18, 4.5, 0.09); // blue shield sparks
         }
-        if (me && e.id === me.id) this.store.set({ armorBreakAt: this.mt });
+        if (me && e.id === me.id) {
+          this.store.set({ armorBreakAt: this.mt });
+          this.audio.armorBreak();
+        } else if (victim && me) {
+          const d = victim.pos.distanceTo(me.pos);
+          if (d < 35) this.audio.armorBreak(Math.max(0.15, 1 - d / 35) * 0.8, this.panTo(victim.pos.x, victim.pos.z));
+        }
         break;
       }
       case "kill":

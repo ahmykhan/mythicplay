@@ -619,7 +619,7 @@ export class LocalPlayer {
         this.slideYaw = this.yaw;
         this.inspectT = 0;
         me.stance = 1;
-        audio.step(0.8);
+        audio.slide();
       } else me.stance = me.stance === 1 ? 0 : 1;
     }
     if (this.slideT > 0) {
@@ -704,9 +704,9 @@ export class LocalPlayer {
 
     if (this.grounded && me.speed > 1 && me.stance < 2 && this.slideT <= 0) {
       this.step += me.speed * dt;
-      if (this.step > (this.sprinting ? 2.4 : 1.9)) {
+      if (this.step > (this.tacSprint ? 2.7 : this.sprinting ? 2.4 : 1.9)) {
         this.step = 0;
-        audio.step(me.stance === 1 ? 0.4 : 1);
+        audio.step(me.stance === 1 ? 0.4 : 1, 0, this.tacSprint ? 1.25 : this.sprinting ? 1.08 : 0.92);
       }
     }
 
@@ -1019,6 +1019,7 @@ export class LocalPlayer {
       this.d.marker(hit.head ? "head" : target.armor > 0 ? "armor" : "hit");
       this.d.dmg(hit.pos, hit.damage, hit.head);
       if (hit.head) audio.headshot();
+      else if (target.armor > 0) audio.armorHit();
       else audio.hit();
       this.d.req({ k: "hit", t: target.id, dmg: hit.damage, head: hit.head, w });
     }
@@ -1066,6 +1067,7 @@ export class LocalPlayer {
       if (this.plateT >= 0) this.plateT = -1;
       else if (this.plates > 0 && me.armor < MAX_ARMOR) {
         this.plateT = 0;
+        this.d.audio.plateStart();
         this.heal = -1;
         this.reloadT = 0;
       }
@@ -1076,7 +1078,7 @@ export class LocalPlayer {
         this.plateT = -1;
         this.plates--;
         me.armor = Math.min(MAX_ARMOR, me.armor + PLATE_ARMOR);
-        this.d.audio.heal();
+        this.d.audio.plateDone();
       }
     }
   }
