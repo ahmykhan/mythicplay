@@ -340,6 +340,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
           </div>
           <div className="w-16 text-right text-[10px] font-bold leading-tight tracking-wider text-white/70">
             <div className="text-pubg">{hud.stateName}</div>
+            {hud.sprintLock && <div className="text-pubg">SPRINT LOCK</div>}
             {hud.lean !== 0 && <div>PEEK {hud.lean < 0 ? "‹" : "›"}</div>}
             {hud.helmet && <div className="text-[#8fe06a]">HELMET</div>}
           </div>
@@ -348,7 +349,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
 
       {!touch && (
         <div className="text-shadow absolute bottom-4 left-4 hidden text-xs font-semibold leading-5 text-white/65 lg:block">
-          <div><kbd className="key">WASD</kbd> move <kbd className="key">Shift</kbd> sprint <kbd className="key">C</kbd> crouch <kbd className="key">Z</kbd> prone</div>
+          <div><kbd className="key">WASD</kbd> move <kbd className="key">Shift</kbd> sprint (tap to lock) <kbd className="key">C</kbd> crouch <kbd className="key">Z</kbd> prone</div>
           <div><kbd className="key">LMB</kbd> fire <kbd className="key">RMB</kbd> scope <kbd className="key">Q</kbd><kbd className="key">E</kbd> peek <kbd className="key">R</kbd> reload</div>
           <div><kbd className="key">G</kbd> throw <kbd className="key">F</kbd> drive <kbd className="key">M</kbd> map <kbd className="key">P</kbd> pause</div>
         </div>

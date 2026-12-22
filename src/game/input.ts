@@ -45,6 +45,10 @@ export class Input {
   private everLocked = false;
   readonly touch = { mx: 0, my: 0, fire: false, sprint: false, lean: 0 };
   aimToggle = false;
+  /** Sprint latched on by tapping Shift (shift-lock sprint); tap Shift again to release. */
+  sprintLocked = false;
+  /** Whether tapping Shift toggles the sprint lock (setting; holding Shift always sprints). */
+  sprintLockEnabled = true;
   locked = false;
   lockBlocked = false;
   lookSource: "mouse" | "touch" | "keys" = "mouse";
@@ -121,8 +125,24 @@ export class Input {
     if (!this.everLocked) this.lockBlocked = true;
   };
 
+  setSprintLockEnabled(enabled: boolean) {
+    this.sprintLockEnabled = enabled;
+    if (!enabled) this.sprintLocked = false;
+  }
+
   private onKeyDown = (e: KeyboardEvent) => {
     if (!this.active || e.ctrlKey || e.metaKey || e.altKey) return;
+    // tap Shift to lock/unlock sprint; pressing the second Shift key while the first is
+    // held (or key repeat) must not flip it twice
+    if (
+      (e.code === "ShiftLeft" || e.code === "ShiftRight") &&
+      !e.repeat &&
+      this.sprintLockEnabled &&
+      !this.keys.has("ShiftLeft") &&
+      !this.keys.has("ShiftRight")
+    ) {
+      this.sprintLocked = !this.sprintLocked;
+    }
     const action = KEY_ACTIONS[e.code];
     if (action) {
       e.preventDefault();
@@ -219,7 +239,7 @@ export class Input {
       x /= len;
       y /= len;
     }
-    return { x, y, sprint: this.has("ShiftLeft", "ShiftRight") || this.touch.sprint };
+    return { x, y, sprint: this.has("ShiftLeft", "ShiftRight") || (this.sprintLockEnabled && this.sprintLocked) || this.touch.sprint };
   }
 
   /** -1 peek left (X), +1 peek right (E) */
@@ -227,6 +247,7 @@ export class Input {
     return (this.has("KeyE") ? 1 : 0) - (this.has("KeyX") ? 1 : 0) || this.touch.lean;
   }
 
+  /** Shift physically held right now (ignores the sprint lock) — for hold-breath while scoped. */
   sprintHeld() {
     return this.has("ShiftLeft", "ShiftRight");
   }
@@ -244,6 +265,7 @@ export class Input {
     this.queue.clear();
     this.lookX = this.lookY = 0;
     this.mouseFire = this.mouseAim = false;
+    this.sprintLocked = false;
     this.touch.mx = this.touch.my = 0;
     this.touch.fire = this.touch.sprint = false;
     this.touch.lean = 0;

@@ -89,6 +89,7 @@ function SettingsPanel({ game, hud }: { game: Game; hud: HudState }) {
       </label>
       <Toggle label="Sound" value={s.sound} on="ON" off="OFF" onChange={(v) => game.updateSettings({ sound: v })} />
       <Toggle label="Touch auto-fire" value={s.autoFire} on="ON" off="OFF" onChange={(v) => game.updateSettings({ autoFire: v })} />
+      <Toggle label="Shift-lock sprint" value={s.sprintLock} on="ON" off="OFF" onChange={(v) => game.updateSettings({ sprintLock: v })} />
       <Toggle label="Graphics" value={s.quality === "high"} on="HIGH" off="LOW" onChange={(v) => game.updateSettings({ quality: v ? "high" : "low" })} />
     </div>
   );
@@ -110,7 +111,7 @@ const KEYBOARD: [string, string][] = [
   ["Shift + C", "Slide"],
   ["F", "Open / close doors · drive · open airdrop"],
   ["4", "Use armor plate"],
-  ["Shift  /  C  /  Z", "Sprint / crouch / prone"],
+  ["Shift  /  C  /  Z", "Sprint (tap Shift to lock) / crouch / prone"],
   ["R  /  H", "Reload / medkit"],
   ["G  /  Q", "Throw lethal / tactical grenade"],
   ["B  /  middle mouse", "Melee"],
@@ -161,7 +162,8 @@ function HowToPlay() {
       <h3 className="mb-1 mt-4 font-display text-xl text-[#7ab8ff]">Online</h3>
       <p className="text-sm text-white/70">
         Create a room and share the 4-letter code with up to {MAX_PLAYERS - 1} friends. The host picks <b>Solo</b> (no teams,
-        everyone fights everyone) or <b>Team vs bots</b>, and how many bots join. The host's device runs the match, so it needs
+        everyone fights everyone) or <b>Team vs bots</b>, and how many bots join. Bots always play on <b>HARD</b> difficulty
+        online — tougher, faster and more accurate than in early campaign levels. The host's device runs the match, so it needs
         to keep the game open.
       </p>
     </>
@@ -566,6 +568,12 @@ export function LobbyScreen({ game, hud }: { game: Game; hud: HudState }) {
                 {n}
               </button>
             ))}
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="w-12 text-xs font-bold text-white/60">BOT AI</span>
+            <span className="flex-1 rounded-sm border border-[#ff7a5c]/60 bg-[#ff7a5c]/15 py-1 text-center text-sm font-bold tracking-widest text-[#ff9a7a]">
+              HARD
+            </span>
           </div>
           <div className="flex gap-2">
             {host ? (
