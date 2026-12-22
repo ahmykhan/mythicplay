@@ -616,7 +616,7 @@ export class LocalPlayer {
     // sprinting builds into a tac-sprint; once cancelled it stays off until the weapon is raised
     // the cancel must also survive while aim/fire stays held — otherwise sprint re-engages
     // the instant sprint-out expires (before ADS can rise) and the two loop forever
-    if (!move.sprint || move.y < 0.4 || (this.sprintOut <= 0 && !input.aiming() && !input.firing())) this.sprintCancel = false;
+    if (!move.sprint || move.y < 0.4 || (this.reloadT <= 0 && this.sprintOut <= 0 && !input.aiming() && !input.firing())) this.sprintCancel = false;
     this.sprinting = !this.sprintCancel && move.sprint && move.y > 0.4 && this.aimT < 0.5 && this.heal < 0 && !this.firing && me.stance === 0 && this.slideT <= 0;
     this.sprintTime = this.sprinting ? this.sprintTime + dt : 0;
     // double-tap Shift engages tactical sprint immediately; otherwise it builds up while sprinting
@@ -852,6 +852,15 @@ export class LocalPlayer {
     const id = this.me.weapon;
     if (this.reloadT > 0 || this.mag[id] >= WEAPONS[id].mag || this.reserve[id] <= 0) return;
     this.reloadT = WEAPONS[id].reload * (this.perk === "fastHands" ? 0.75 : 1);
+    // Reloading breaks sprint: drop straight to a normal walk until the reload
+    // finishes (and release a shift-locked sprint so W stays a walk afterwards).
+    if (this.sprinting || this.tacSprint) {
+      this.sprintCancel = true;
+      this.sprintTime = 0;
+      this.sprinting = false;
+      this.tacSprint = false;
+      this.d.input.sprintLocked = false;
+    }
     this.heal = -1;
     this.stopPlating();
     this.inspectT = 0;
