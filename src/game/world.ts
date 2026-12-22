@@ -701,9 +701,11 @@ export class World {
     group.add(mesh);
     this.group.add(group);
     const half = o.thick / 2 + 0.05;
+    // bullet:false — bullet raycasts skip this movement collider and stop on
+    // the slab itself via raycastDoor; sight queries check the slab too
     const collider: Extract<Collider, { t: "box" }> = o.along === "x"
-      ? { t: "box", minX: o.ocx + o.a0 + 0.03, maxX: o.ocx + o.a1 - 0.03, minY: o.y0 - 0.2, maxY: o.y0 + leafH + 0.25, minZ: o.ocz - half, maxZ: o.ocz + half }
-      : { t: "box", minX: o.ocx - half, maxX: o.ocx + half, minY: o.y0 - 0.2, maxY: o.y0 + leafH + 0.25, minZ: o.ocz + o.a0 + 0.03, maxZ: o.ocz + o.a1 - 0.03 };
+      ? { t: "box", minX: o.ocx + o.a0 + 0.03, maxX: o.ocx + o.a1 - 0.03, minY: o.y0 - 0.2, maxY: o.y0 + leafH + 0.25, minZ: o.ocz - half, maxZ: o.ocz + half, bullet: false }
+      : { t: "box", minX: o.ocx - half, maxX: o.ocx + half, minY: o.y0 - 0.2, maxY: o.y0 + leafH + 0.25, minZ: o.ocz + o.a0 + 0.03, maxZ: o.ocz + o.a1 - 0.03, bullet: false };
     this.colliders.push(collider);
     const maxHp = o.steel ? DOOR_STEEL_HP : DOOR_WOOD_HP;
     this.doors.push({
@@ -3463,6 +3465,17 @@ export class World {
   }
 
   private readonly losDir = new THREE.Vector3();
+
+  /** True when a shut/ajar leaf crosses the segment — door colliders are
+   *  bullet-exempt, so bullet-path sight queries must consult the slab. */
+  private doorBlocksSight(a: THREE.Vector3, dir: THREE.Vector3, len: number) {
+    if (len < 0.1) return false;
+    const hit = this.raycastDoor(a, dir, len);
+    if (hit.i < 0 || hit.t >= len - 0.06) return false;
+    const st = this.doors[hit.i].state;
+    return st === "closed" || st === "ajar";
+  }
+
   lineOfSight(a: THREE.Vector3, b: THREE.Vector3) {
     this.losDir.copy(b).sub(a);
     const len = this.losDir.length();
@@ -3471,6 +3484,7 @@ export class World {
     // fence rails don't block sight either
     const clear = this.raycast(a, this.losDir, len, 0, true) >= len - 0.05;
     if (!clear) return false;
+    if (this.doorBlocksSight(a, this.losDir, len)) return false;
     for (const s of this.smokes) {
       const t = clamp((s.x - a.x) * this.losDir.x + (s.y - a.y) * this.losDir.y + (s.z - a.z) * this.losDir.z, 0, len);
       const dx = a.x + this.losDir.x * t - s.x;
