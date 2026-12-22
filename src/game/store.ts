@@ -44,6 +44,8 @@ export interface Settings {
   sensitivity: number;
   sound: boolean;
   autoFire: boolean;
+  /** tap Shift to toggle sprint lock instead of always holding Shift */
+  sprintLock: boolean;
   quality: "high" | "low";
 }
 
@@ -92,6 +94,8 @@ export interface HudState {
   canJump: boolean;
   vehicle: "enter" | "driving" | null;
   speed: number;
+  /** sprint is locked on by tapping Shift */
+  sprintLock: boolean;
   sliding: boolean;
   doorPrompt: string | null;
   stateName: string;

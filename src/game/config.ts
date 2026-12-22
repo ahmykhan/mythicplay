@@ -152,6 +152,32 @@ function buildRoster(level: number): EnemyKind[] {
   return roster.slice(0, Math.max(total, roster.length));
 }
 
+/** Campaign level whose bot stats online rooms borrow for their HARD bots. */
+export const ONLINE_HARD_LEVEL = 8;
+
+/**
+ * Online matches run HARD bots: late-campaign bot stats (health, accuracy,
+ * damage, reaction, speed, vision, and how many may attack at once) while
+ * keeping the level-2 theme and zone pacing, so the challenge comes from the
+ * bots themselves rather than fog or a faster circle. Those fields are only
+ * ever read for bots, so humans keep their usual health, armor and loot.
+ */
+export function getOnlineConfig(): LevelConfig {
+  const base = getLevel(2);
+  const hard = getLevel(ONLINE_HARD_LEVEL);
+  return {
+    ...base,
+    hp: hard.hp,
+    accuracy: hard.accuracy,
+    damage: hard.damage,
+    reaction: hard.reaction,
+    speed: hard.speed,
+    viewRange: hard.viewRange,
+    maxAttackers: hard.maxAttackers,
+    briefing: "Online match — bots are on HARD difficulty",
+  };
+}
+
 export function getLevel(level: number): LevelConfig {
   const i = level - 1;
   const roster = buildRoster(level);

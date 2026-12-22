@@ -3,7 +3,7 @@ import { Accounts, type Profile } from "./accounts";
 import { Actor, FALL, GROUND, PLANE } from "./actor";
 import { AudioEngine } from "./audio";
 import { BOT_WEAPON } from "./bot";
-import { getLevel, WEAPON_ORDER, type EnemyKind, type LevelConfig, type WeaponId } from "./config";
+import { getLevel, getOnlineConfig, WEAPON_ORDER, type EnemyKind, type LevelConfig, type WeaponId } from "./config";
 import { Effects } from "./effects";
 import { flightYaw, jumpWindow, makeFlight, planeAt } from "./flight";
 import { drawCompass, drawMinimap, type MapData } from "./hudDraw";
@@ -131,7 +131,7 @@ export class Game {
   constructor(container: HTMLElement) {
     this.container = container;
     const touch = window.matchMedia?.("(pointer: coarse)").matches ?? false;
-    const settings = loadSettings({ sensitivity: 1, sound: true, autoFire: false, quality: touch ? "low" : "high" });
+    const settings = loadSettings({ sensitivity: 1, sound: true, autoFire: false, sprintLock: true, quality: touch ? "low" : "high" });
     const profile = this.accounts.restore();
     this.store = createStore<HudState>({
       phase: profile ? "menu" : "auth", touch, settings, profile, persistent: this.accounts.persistent,
@@ -139,7 +139,7 @@ export class Game {
       mode: "campaign", level: 1, themeName: "", score: 0, kills: 0, alive: 0, health: 100, armor: 0, helmet: false,
       medkits: 0, frags: 0, smokes: 0, lethal: "frag", tactical: "smoke", weapon: "rifle", arsenal: [], reload: -1, heal: -1, scoped: false,
       aiming: false, stance: 0, lean: 0, air: GROUND, altitude: 0, canJump: false, vehicle: null, speed: 0,
-      sliding: false, doorPrompt: null, loadout: this.loadout, stateName: "idle",
+      sliding: false, sprintLock: false, doorPrompt: null, loadout: this.loadout, stateName: "idle",
       plates: 0, plating: -1, downed: -1, reviving: false, invOpen: false, team: [],
       zoneLabel: "", zoneWarn: false, outside: false, location: "", mapOpen: false, needsClick: false, dying: false,
       feed: [], toast: null, marker: null, pop: null, results: null, menuOpen: false,
@@ -162,6 +162,7 @@ export class Game {
     this.scene.add(this.hero.root, this.planeMesh, this.camera);
 
     this.input.attach(this.renderer.domElement);
+    this.input.setSprintLockEnabled(settings.sprintLock);
     this.input.onLockLost = () => this.pause();
     this.audio.setEnabled(settings.sound);
     this.resizer = new ResizeObserver(() => this.resize());
@@ -232,6 +233,7 @@ export class Game {
       /* storage unavailable */
     }
     this.store.set({ settings });
+    this.input.setSprintLockEnabled(settings.sprintLock);
     this.audio.setEnabled(settings.sound);
     if (partial.quality) this.applyQuality();
   }
@@ -336,9 +338,11 @@ export class Game {
   private buildSetup(mode: MatchMode, level: number, players: LobbyPlayer[], bots: number): MatchSetup {
     const seed = (Math.random() * 2 ** 31) | 0;
     const rng = mulberry32(seed);
-    const cfg = getLevel(mode === "campaign" ? level : 2);
+    const cfg = mode === "campaign" ? getLevel(level) : getOnlineConfig();
+    // online bots are HARD (see getOnlineConfig) — tougher stats and a roster with heavies mixed in
+    const onlinePattern: EnemyKind[] = ["grunt", "grunt", "rusher", "grunt", "grunt", "sniper", "grunt", "rusher", "grunt", "heavy"];
     const roster: EnemyKind[] =
-      mode === "campaign" ? cfg.roster : Array.from({ length: bots }, (_, i) => (i % 6 === 5 ? "sniper" : i % 4 === 3 ? "rusher" : "grunt"));
+      mode === "campaign" ? cfg.roster : Array.from({ length: bots }, (_, i) => onlinePattern[i % onlinePattern.length]);
     const names = [...NAMES].sort(() => rng() - 0.5);
     const actors: ActorSeed[] = players.map((p, i) => ({ id: i, name: p.name, team: mode === "team" ? 0 : i, kind: "player", bot: false, peer: p.id }));
     roster.forEach((kind, i) => {
@@ -353,7 +357,7 @@ export class Game {
     this.clearMatch();
     this.setup = setup;
     this.level = setup.level;
-    this.cfg = getLevel(setup.mode === "campaign" ? setup.level : 2);
+    this.cfg = setup.mode === "campaign" ? getLevel(setup.level) : getOnlineConfig();
     this.applyTheme(this.cfg);
     this.mt = 0;
     this.stats = freshStats();
@@ -408,8 +412,8 @@ export class Game {
     const title = setup.mode === "campaign" ? `LEVEL ${setup.level} · ${this.cfg.theme.name.toUpperCase()}` : setup.mode === "ffa" ? "SOLO SHOWDOWN" : "TEAM MATCH";
     const sub =
       setup.mode === "campaign" ? "Every fighter for themselves — pick your drop"
-      : setup.mode === "ffa" ? "No teams. Last one standing wins"
-      : "Stick together against the bots";
+      : setup.mode === "ffa" ? "No teams, HARD bots — last one standing wins"
+      : "Stick together against the HARD bots";
     this.announce(title, sub, "info");
     this.audio.plane();
     this.pushHud();
@@ -1221,6 +1225,7 @@ export class Game {
       canJump: local.canJump,
       vehicle: me.veh >= 0 ? "driving" : local.nearVehicle >= 0 ? "enter" : null,
       speed: Math.round(me.speed * 3.6),
+      sprintLock: this.input.sprintLocked,
       sliding: local.sliding,
       stateName: local.state.toUpperCase(),
       plates: local.plates,

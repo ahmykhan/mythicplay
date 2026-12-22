@@ -248,6 +248,7 @@ export class LocalPlayer {
       return;
     }
     if (me.air === PLANE) {
+      input.sprintLocked = false;
       me.pos.copy(f.plane);
       me.yaw = f.planeYaw;
       this.canJump = f.mt > Math.max(1, f.window[0]) && f.mt <= f.window[1];
@@ -312,6 +313,7 @@ export class LocalPlayer {
 
   private updateSkydive(dt: number, f: LocalFrame) {
     const me = this.me;
+    this.d.input.sprintLocked = false;
     const move = f.blocked ? { x: 0, y: 0 } : this.d.input.move();
     const fx = Math.sin(this.yaw);
     const fz = Math.cos(this.yaw);
@@ -370,6 +372,7 @@ export class LocalPlayer {
 
   private exitVehicle() {
     const me = this.me;
+    this.d.input.sprintLocked = false;
     me.veh = -1;
     me.speed = 0;
     this.driveSpeed = 0;
@@ -382,6 +385,7 @@ export class LocalPlayer {
   private updateDowned(dt: number, f: LocalFrame) {
     const me = this.me;
     const { input, world } = this.d;
+    input.sprintLocked = false;
     me.stance = 2;
     const move = f.blocked ? { x: 0, y: 0 } : input.move();
     const moving = Math.hypot(move.x, move.y);
@@ -563,6 +567,7 @@ export class LocalPlayer {
         this.aimT = 0;
         this.driveSpeed = 0;
         input.aimToggle = false;
+        input.sprintLocked = false;
         audio.reload();
       } else {
         const di = this.doorTarget();
@@ -656,6 +661,8 @@ export class LocalPlayer {
       this.sprintOut = def.sprintOut;
       this.sprintTime = 0;
       this.sprintCancel = true;
+      // aiming/firing also releases a shift-locked sprint (holding Shift still resumes it)
+      input.sprintLocked = false;
     }
     this.firing = !f.blocked && wantsFire && this.sprintOut <= 0 && this.raiseT > 0.7 && this.mantleT <= 0;
     if (this.firing) {
@@ -687,6 +694,7 @@ export class LocalPlayer {
     this.inspectT = 0;
     this.sprintCancel = true;
     this.sprintTime = 0;
+    this.d.input.sprintLocked = false;
     this.d.audio.swap();
     const fx = Math.sin(this.yaw);
     const fz = Math.cos(this.yaw);
@@ -1009,7 +1017,11 @@ export class LocalPlayer {
       // scoped breathing sway; hold Shift to hold your breath
       if (scoped) {
         this.breathCd = Math.max(0, this.breathCd - dt);
-        if (input.sprintHeld() && this.breathCd <= 0 && this.breathT <= 0) this.breathT = 4;
+        if (input.sprintHeld() && this.breathCd <= 0 && this.breathT <= 0) {
+          this.breathT = 4;
+          // that Shift press was for holding breath, not for locking sprint
+          input.sprintLocked = false;
+        }
         if (this.breathT > 0) {
           this.breathT -= dt;
           if (this.breathT <= 0) this.breathCd = 2.5;
