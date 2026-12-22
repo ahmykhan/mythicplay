@@ -131,7 +131,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
       onPointerDown={(e) => e.preventDefault()}
       onClick={() => game.selectWeapon(a.id)}
       className={cn(
-        "pointer-events-auto relative flex flex-1 flex-col items-center rounded-sm border px-1 pb-0.5 pt-1 transition-colors",
+        "pointer-events-auto relative flex min-w-[52px] flex-1 flex-col items-center rounded-sm border px-1 pb-0.5 pt-1 transition-colors",
         a.id === weapon ? "border-pubg bg-black/70 text-white" : "border-white/15 bg-black/40 text-white/55",
       )}
     >
@@ -359,7 +359,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
 
       {!touch && (
         <div className="absolute bottom-4 right-4 flex flex-col items-end gap-2">
-          <div className="flex w-28 flex-col gap-1 short:hidden">
+          <div className="flex max-h-[54vh] w-28 flex-col gap-1 overflow-y-auto pr-0.5 short:hidden">
             {weaponCards}
             {nadeCard}
           </div>
@@ -383,7 +383,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
 
       {/* vitals + weapons */}
       <div className={cn("absolute bottom-2 left-1/2 flex -translate-x-1/2 flex-col items-center gap-1.5 sm:bottom-4", touch ? "w-[min(270px,36vw)] portrait:w-[70vw]" : "w-[min(420px,44vw)]")}>
-        {touch && <div className="flex w-full justify-center gap-1">{weaponCards}</div>}
+        {touch && <div className="flex w-full justify-start gap-1 overflow-x-auto pb-1">{weaponCards}</div>}
 
         <div className="text-shadow flex items-baseline gap-2 leading-none">
           <span className={cn("ammo-num text-4xl sm:text-5xl short:text-3xl", ammo.mag <= def.mag * 0.25 && "text-[#ff6a55]")}>{ammo.mag}</span>

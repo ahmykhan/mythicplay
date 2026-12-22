@@ -33,7 +33,11 @@ const FORE = 0.3;
 const THIGH = 0.434;
 const SHIN = 0.434;
 const DOWN = new THREE.Vector3(0, -1, 0);
-const GRIP_Z: Record<WeaponId, number> = { rifle: 0.3, smg: 0.22, shotgun: 0.27, sniper: 0.32 };
+const GRIP_Z: Record<WeaponId, number> = {
+  rifle: 0.3, smg: 0.22, shotgun: 0.27, sniper: 0.32,
+  ak762: 0.3, st77: 0.28, mcx13: 0.3, vx45: 0.22, pp41: 0.24, mp46: 0.2,
+  mk14: 0.32, hdr50: 0.34, m870: 0.28, pk249: 0.3, p9x: 0.08,
+};
 
 type Geo = THREE.BufferGeometry;
 const cache = new Map<string, Geo>();

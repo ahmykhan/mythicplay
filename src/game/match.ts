@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { Actor, CHUTE, FALL, GROUND, PLANE, bodyHeight } from "./actor";
-import { Bot, BOT_HEALTH, BOT_WEAPON, type BotContext } from "./bot";
+import { Bot, BOT_HEALTH, type BotContext } from "./bot";
 import {
   BUY_PRICES, BUY_STATIONS, MAX_ARMOR, PLATE_ARMOR, RESURGENCE_CRATE_BONUS, RESURGENCE_KILL_BONUS,
   RESURGENCE_LAST_PHASE, RESURGENCE_TIME, WEAPONS, WEAPON_ORDER, type BuyItemId, type EnemyKind, type LevelConfig,
@@ -267,7 +267,8 @@ export class Match {
     } else if (r.k === "shot") {
       a.lastShot = this.time;
       this.d.emit({ k: "shot", id: from, w: r.w, m: r.m, ends: r.ends });
-      const range = WEAPON_ORDER[r.w] === "sniper" ? 90 : 75;
+      const swid = WEAPON_ORDER[r.w];
+      const range = swid && WEAPONS[swid].category === "sniper" ? 90 : 75;
       for (const b of this.bots.values()) if (b.actor.pos.distanceTo(a.pos) < range) b.hear(a.pos, 6);
     } else if (r.k === "nade") {
       this.d.emit({ k: "nade", id: from, kind: r.kind, p: r.p, v: r.v });
@@ -450,7 +451,7 @@ export class Match {
   private botShoot = (bot: Bot, target: Actor, hit: boolean, damage: number) => {
     const a = bot.actor;
     a.lastShot = this.time;
-    const weapon = BOT_WEAPON[bot.kind];
+    const weapon = bot.actor.weapon;
     a.soldier.root.updateMatrixWorld(true);
     const m = a.soldier.muzzle.getWorldPosition(new THREE.Vector3());
     const chest = target.point(1, new THREE.Vector3());
@@ -465,7 +466,7 @@ export class Match {
         const gp = m.clone().addScaledVector(bdir, gh.t);
         const u = clamp((gh.pane.axis === "x" ? gp.x - gh.pane.x : gp.z - gh.pane.z) / gh.pane.w + 0.5, 0, 1);
         const v = clamp(0.5 + (gp.y - gh.pane.y) / gh.pane.h, 0, 1);
-        const heavy = weapon === "sniper" || WEAPONS[weapon].pellets > 1;
+        const heavy = WEAPONS[weapon].fireMode === "bolt" || WEAPONS[weapon].pellets > 1;
         const stage = this.d.world.hitGlassPane(gi, { u, v, heavy });
         if (stage) {
           this.d.emit({ k: "glassBreak", i: gi, x: gh.pane.x, y: gh.pane.y, z: gh.pane.z, stage: stage === "cracked" ? "cracked" : "broken", u, v, dir: [bdir.x, bdir.y, bdir.z] });
@@ -492,7 +493,7 @@ export class Match {
     }
     // far fights skip tracer geometry entirely (>110m): cheaper frames, same fight
     const ends: [number, number, number][] = [];
-    for (let i = 0; i < (weapon === "shotgun" && range <= 110 ? 4 : range <= 110 ? 1 : 0); i++) {
+    for (let i = 0; i < (WEAPONS[weapon].pellets > 1 && range <= 110 ? 4 : range <= 110 ? 1 : 0); i++) {
       const end = chest.clone();
       if (vehStop && i === 0) {
         ends.push([vehStop.x, vehStop.y, vehStop.z]);
@@ -503,7 +504,7 @@ export class Match {
         continue;
       }
       if (!hit || i > 0) {
-        const miss = weapon === "shotgun" ? 0.8 : 1.3;
+        const miss = WEAPONS[weapon].pellets > 1 ? 0.8 : 1.3;
         end.x += rand(-miss, miss);
         end.y += rand(-0.5, 1.1);
         end.z += rand(-miss, miss);

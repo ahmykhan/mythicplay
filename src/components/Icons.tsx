@@ -5,6 +5,17 @@ const WEAPON_PATHS: Record<WeaponId, string> = {
   smg: "M8 8h8V6h4v2h22v2h12v3H42v2h-6l-1 8h-6l1-8h-6l-3 6h-6l3-6h-4l-3-2-9 3V8l6-1z",
   shotgun: "M1 11l11-4h27v1h23v4H40v2h-7a6 6 0 1 1-11 1l-1-1h-3l-3 7h-6l3-7H1z",
   sniper: "M1 14l13-5h8V8h-2V3h3v2h12V3h3v5h-2v1h8v1h20v2H46v2H31l-2 3h-4v-3h-8L3 20z",
+  ak762: "M1 8h10l4-3h7l1 4h6v2h29v2H44l-4 7h-7l2-7h-9v5h-6v-5H9l-1 6H2l1-6-2-3z",
+  st77: "M1 9h14V6h16v2h12v2h16v3h3v3H52v3h-8l-2-3h-5l-1 5h-6l1-5h-9l-2 4h-6l2-4H4L1 12z",
+  mcx13: "M2 10h8l3-3h9V5h10v2h9v2h15v2H42v3h-7l-1 5h-6l1-5H16l-1 4h-6l1-4H3l-2-2z",
+  vx45: "M10 7h9V5h12v3h14v2h8v3H43v2h-6l2 7h-7l-2-7h-5l-1 6h-6l2-7H8L6 9z",
+  pp41: "M1 10h12l5-3h6v2h10v2h24v3H45v2h-7a7 7 0 1 1-14 0v-1h-6l-2 5h-6l2-5H3L1 12z",
+  mp46: "M6 8h10V6h12l2 2h12v2h10v3H40v2h-7l1 6H27l-1-6H12l-2 3H4l2-4H6V8z",
+  mk14: "M1 11l12-4h9V6h12V3h6v4h10v2h12v2H49v3H31l-2 4h-6l2-4H14l-1 5H7l1-5H1z",
+  hdr50: "M1 13l10-4h7V7H16V2h8v4h15V2h4v5h-1v2h20v3H48v2H34l-3 5h-6l2-5H14l-2 4H5l2-4H1z",
+  m870: "M1 12l10-3h16v1h30v4H38v5a6 6 0 1 1-12 0v-5h-9l-3 6h-6l3-6H1z",
+  pk249: "M1 8h13l3-3h8v2h33v3H44v3h-9l-2 6h-7l2-6H17l-1 5h-5l1-5H2L1 8zm6 13h18v2H7z",
+  p9x: "M6 6h11l6 1v3h24v2H38l1 4h-6l-2-4H20l-1 8h-7l2-8H7L6 6z",
 };
 
 export function WeaponIcon({ id, className }: { id: WeaponId; className?: string }) {

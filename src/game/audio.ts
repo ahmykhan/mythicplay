@@ -33,6 +33,33 @@ export const WEAPON_SAMPLES: Record<WeaponId, string> = {
   smg: "gun_ump",
   shotgun: "gun_shotgun",
   sniper: "gun_sniper",
+  ak762: "gun_ar",
+  st77: "gun_ar",
+  mcx13: "gun_ar",
+  vx45: "gun_smg",
+  pp41: "gun_ump",
+  mp46: "gun_smg",
+  mk14: "gun_sniper",
+  hdr50: "gun_sniper",
+  m870: "gun_shotgun",
+  pk249: "gun_ar",
+  p9x: "gun_pistol",
+};
+
+/** Per-weapon playback pitch offsets layered over the shared sample families. */
+export const WEAPON_PITCH: Record<WeaponId, number> = {
+  rifle: 1.0, smg: 1.0, shotgun: 1.0, sniper: 1.0,
+  ak762: 0.88, st77: 1.05, mcx13: 1.12,
+  vx45: 1.1, pp41: 0.95, mp46: 0.98,
+  mk14: 1.15, hdr50: 0.84, m870: 0.9, pk249: 0.82, p9x: 1.0,
+};
+
+/** Per-weapon lowpass offsets (fraction of the 16 kHz close ceiling; <1 = darker). */
+export const WEAPON_LP: Record<WeaponId, number> = {
+  rifle: 1.0, smg: 1.0, shotgun: 1.0, sniper: 0.95,
+  ak762: 0.9, st77: 0.95, mcx13: 1.0,
+  vx45: 1.0, pp41: 0.9, mp46: 1.0,
+  mk14: 1.05, hdr50: 0.75, m870: 0.85, pk249: 0.8, p9x: 1.0,
 };
 export const SUPPRESSED_SAMPLE = "gun_suppressed";
 
@@ -110,6 +137,17 @@ const FALLBACK_GUNS: Record<WeaponId, { crack: number; body: number; crackDur: n
   smg: { crack: 2000, body: 1200, crackDur: 0.016, bodyDur: 0.09 },
   shotgun: { crack: 1500, body: 620, crackDur: 0.03, bodyDur: 0.18 },
   sniper: { crack: 1800, body: 500, crackDur: 0.035, bodyDur: 0.22 },
+  ak762: { crack: 2100, body: 700, crackDur: 0.022, bodyDur: 0.13 },
+  st77: { crack: 2600, body: 900, crackDur: 0.018, bodyDur: 0.11 },
+  mcx13: { crack: 2800, body: 1100, crackDur: 0.016, bodyDur: 0.09 },
+  vx45: { crack: 3400, body: 1600, crackDur: 0.012, bodyDur: 0.07 },
+  pp41: { crack: 2400, body: 1300, crackDur: 0.015, bodyDur: 0.08 },
+  mp46: { crack: 3200, body: 1500, crackDur: 0.014, bodyDur: 0.08 },
+  mk14: { crack: 2400, body: 600, crackDur: 0.025, bodyDur: 0.16 },
+  hdr50: { crack: 1600, body: 420, crackDur: 0.04, bodyDur: 0.26 },
+  m870: { crack: 1900, body: 560, crackDur: 0.032, bodyDur: 0.19 },
+  pk249: { crack: 2000, body: 760, crackDur: 0.02, bodyDur: 0.12 },
+  p9x: { crack: 3000, body: 1400, crackDur: 0.014, bodyDur: 0.07 },
 };
 
 const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
@@ -336,7 +374,7 @@ export class AudioEngine {
     slot: string,
     vol = 1,
     pan = 0,
-    o: { dist?: number; rate?: number; delay?: number; wet?: number; indoor?: boolean; combat?: boolean; veh?: boolean } = {},
+    o: { dist?: number; rate?: number; delay?: number; wet?: number; indoor?: boolean; combat?: boolean; veh?: boolean; lpMul?: number } = {},
   ): boolean {
     const ctx = this.ctx;
     const buf = this.samples.get(slot);
@@ -385,8 +423,9 @@ export class AudioEngine {
     g.gain.value = vol;
     src.connect(g);
     let head: AudioNode = g;
-    if (dist > 1) {
-      const f = 16000 * Math.pow(850 / 16000, Math.min(dist, 100) / 100);
+    const lpMul = o.lpMul ?? 1;
+    if (dist > 1 || lpMul < 0.99) {
+      const f = (dist > 1 ? 16000 * Math.pow(850 / 16000, Math.min(dist, 100) / 100) : 16000) * lpMul;
       if (f < 15000) {
         const lp = ctx.createBiquadFilter();
         lp.type = "lowpass";
@@ -483,7 +522,7 @@ export class AudioEngine {
   shot(kind: WeaponId, vol = 1, pan = 0, dist = 0, indoor = false, suppressed = false) {
     if (!this.ctx || vol < 0.02) return;
     const slot = suppressed ? SUPPRESSED_SAMPLE : WEAPON_SAMPLES[kind];
-    const rate = 0.96 + Math.random() * 0.08;
+    const rate = (0.96 + Math.random() * 0.08) * (suppressed ? 1 : WEAPON_PITCH[kind]);
     const gainJit = 0.94 + Math.random() * 0.12;
     const played = this.play(slot, vol * 0.95 * gainJit, pan, {
       dist,
@@ -491,6 +530,7 @@ export class AudioEngine {
       indoor,
       wet: indoor ? 0.22 : 0.1,
       combat: true,
+      lpMul: suppressed ? 0.6 : WEAPON_LP[kind],
     });
     if (!played) {
       if (!this.enabled || this.ctx.state !== "running") return;

@@ -2,8 +2,8 @@ import * as THREE from "three";
 import { Accounts, type Profile } from "./accounts";
 import { Actor, FALL, GROUND, PLANE } from "./actor";
 import { AudioEngine } from "./audio";
-import { BOT_WEAPON } from "./bot";
-import { BUY_PRICES, BUY_STATIONS, MAX_ARMOR, TROPHY_RADIUS, getLevel, getOnlineConfig, WEAPON_ORDER, type BuyItemId, type EnemyKind, type LevelConfig, type WeaponId } from "./config";
+import { pickBotWeapon } from "./bot";
+import { BUY_PRICES, BUY_STATIONS, MAX_ARMOR, TROPHY_RADIUS, WEAPONS, getLevel, getOnlineConfig, WEAPON_ORDER, type BuyItemId, type EnemyKind, type LevelConfig, type WeaponId } from "./config";
 import { gunSkinById, isGunSkinOwned, isOutfitOwned, outfitById } from "./cosmetics";
 import { Effects } from "./effects";
 import { flightYaw, jumpWindow, makeFlight, planeAt } from "./flight";
@@ -667,7 +667,7 @@ export class Game {
     this.heardHostAt = performance.now();
 
     this.actors = setup.actors.map((seed) => {
-      const actor = new Actor(seed, seed.bot ? BOT_WEAPON[seed.kind as EnemyKind] : "rifle");
+      const actor = new Actor(seed, seed.bot ? pickBotWeapon(seed.kind as EnemyKind) : "rifle");
       planeAt(setup.path, 0, actor.pos);
       this.scene.add(actor.soldier.root, actor.chute);
       actor.soldier.root.visible = false;
@@ -1128,11 +1128,11 @@ export class Game {
         let close = false;
         for (const end of e.ends) {
           const p = new THREE.Vector3(...end);
-          this.effects.tracer(m, p, weapon === "sniper" ? 0xff7a4a : 0xffbe5c);
+          this.effects.tracer(m, p, WEAPONS[weapon]?.fireMode === "bolt" ? 0xff7a4a : 0xffbe5c);
           if (me && p.distanceTo(me.pos) < 4) close = true;
           if (p.y - this.world.getHeight(p.x, p.z) < 0.3) this.effects.puff(p, 0xc2b59a, 0.2, 0.4, 0.3, 0.45, 2);
         }
-        this.effects.muzzle(m, weapon === "shotgun" || weapon === "sniper" ? 0.9 : 0.6, false);
+        this.effects.muzzle(m, WEAPONS[weapon] && (WEAPONS[weapon].pellets > 1 || WEAPONS[weapon].fireMode === "bolt") ? 0.9 : 0.6, false);
         a.soldier.recoil();
         const pan = this.panTo(a.pos.x, a.pos.z);
         this.audio.shot(weapon, clamp(1 - d / 100, 0.07, 1) * 0.55, pan, d, this.world.isInside(a.pos.x, a.pos.z));

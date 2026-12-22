@@ -689,6 +689,7 @@ function LoadoutPanel({ game, hud }: { game: Game; hud: HudState }) {
         >
           <WeaponIcon id={id} className="mx-auto h-5 w-12" />
           <span className="text-[10px] font-bold">{WEAPONS[id].name}</span>
+          <span className="block text-[8px] font-bold leading-tight text-white/45">{WEAPONS[id].roleTag}</span>
         </button>
       ))}
     </div>

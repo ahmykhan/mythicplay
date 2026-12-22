@@ -129,11 +129,11 @@ const BASE_ROLES: { key: keyof GunSkinDef["map"]; bases: number[] }[] = [
 
 const skinCache = new Map<string, Geo>();
 
-export function gunSkinGeometry(weapon: WeaponId, skinId: string | undefined, optic: OpticId = "iron", bare = false): Geo {
+export function gunSkinGeometry(weapon: WeaponId, skinId: string | undefined, optic: OpticId = "iron", bare = false, noParts = false): Geo {
   const skin = gunSkinById(skinId);
-  const base = gunGeometry(weapon, optic, bare);
+  const base = gunGeometry(weapon, optic, bare, noParts);
   if (skin.id === "standard") return base;
-  const key = `${weapon}:${skin.id}:${optic}:${bare ? 1 : 0}`;
+  const key = `${weapon}:${skin.id}:${optic}:${bare ? 1 : 0}:${noParts ? 1 : 0}`;
   let g = skinCache.get(key);
   if (g) return g;
   g = base.clone();

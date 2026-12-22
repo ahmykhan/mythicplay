@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { MAX_ARMOR, PLATE_ARMOR, type EnemyKind, type LevelConfig, type WeaponId } from "./config";
+import { MAX_ARMOR, PLATE_ARMOR, WEAPONS, damageAt, type EnemyKind, type LevelConfig, type WeaponId } from "./config";
 import { Actor, CHUTE, FALL, GROUND, PLANE, bodyHeight, descend, eyeHeight } from "./actor";
 import { clamp, pick, rand, randInt, wrapAngle } from "./utils";
 import { WATER_Y, type World } from "./world";
@@ -16,6 +16,20 @@ export interface BotContext {
 }
 
 export const BOT_WEAPON: Record<EnemyKind, WeaponId> = { grunt: "rifle", rusher: "shotgun", sniper: "sniper", heavy: "rifle" };
+
+/** Role-appropriate bot arsenals: pointmen rush with SMGs/pump, riflemen run ARs,
+ *  marksmen carry sniper/DMR glass, heavies handle the belt-fed LMG. */
+const BOT_WEAPON_POOLS: Record<EnemyKind, WeaponId[]> = {
+  grunt: ["rifle", "ak762", "st77", "mcx13", "rifle", "ak762"],
+  rusher: ["vx45", "pp41", "m870", "smg", "vx45", "pp41"],
+  sniper: ["sniper", "mk14", "hdr50", "mk14"],
+  heavy: ["pk249", "pk249", "ak762", "rifle"],
+};
+
+export function pickBotWeapon(kind: EnemyKind): WeaponId {
+  const pool = BOT_WEAPON_POOLS[kind];
+  return pool[Math.floor(Math.random() * pool.length)];
+}
 const RANGE: Record<EnemyKind, [number, number]> = { grunt: [12, 26], rusher: [3.5, 7], sniper: [28, 60], heavy: [9, 18] };
 const SPEED: Record<EnemyKind, number> = { grunt: 1, rusher: 1.4, sniper: 0.85, heavy: 0.72 };
 export const BOT_HEALTH: Record<EnemyKind, number> = { grunt: 1, rusher: 0.85, sniper: 0.85, heavy: 2.1 };
@@ -418,13 +432,15 @@ export class Bot {
       : rand(0.9, 1.7);
 
     let chance = cfg.accuracy;
-    let damage = cfg.damage;
+    // Damage follows the bot's actual weapon through the 3-tier falloff,
+    // scaled down so bot guns stay readable next to tuned player TTKs.
+    const wdef = WEAPONS[this.actor.weapon];
+    let damage = damageAt(wdef, dist) * (wdef.pellets > 1 ? wdef.pellets * 0.5 : 1) * 0.3;
     if (kind === "sniper") {
       chance = (chance * 1.5 + 0.2) * clamp(1.15 - dist / 180, 0.5, 1);
-      damage *= 3.2;
     } else if (kind === "rusher") {
       chance = (chance * 1.5 + 0.25) * clamp(1.3 - dist / 16, 0.05, 1);
-      damage *= 3 * clamp(1.35 - dist / 14, 0.25, 1);
+      damage *= 1.4 * clamp(1.35 - dist / 14, 0.25, 1);
     } else chance *= clamp(1.35 - dist / 48, 0.2, 1.2);
     if (t.speed > 5.5) chance *= 0.55;
     else if (t.speed > 1) chance *= 0.75;

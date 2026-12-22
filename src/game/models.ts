@@ -205,7 +205,11 @@ export function headgearStyle(style: HeadStyle, p: Palette, ghillie = false): Ge
 const GUN_DARK = 0x222426;
 const GUN_METAL = 0x3a3d40;
 const GUN_WOOD = 0x74461f;
-export const MUZZLE_Z: Record<WeaponId, number> = { rifle: 0.67, smg: 0.47, shotgun: 0.6, sniper: 0.94 };
+export const MUZZLE_Z: Record<WeaponId, number> = {
+  rifle: 0.67, smg: 0.47, shotgun: 0.6, sniper: 0.94,
+  ak762: 0.66, st77: 0.66, mcx13: 0.65, vx45: 0.44, pp41: 0.56, mp46: 0.38,
+  mk14: 0.79, hdr50: 0.96, m870: 0.62, pk249: 0.75, p9x: 0.24,
+};
 
 /** Per-weapon rail height and iron-sight anchor (front-post tip) in gun space. */
 export const GUN_SIGHTS: Record<WeaponId, { railY: number; iron: V3; opticZ: number }> = {
@@ -213,6 +217,17 @@ export const GUN_SIGHTS: Record<WeaponId, { railY: number; iron: V3; opticZ: num
   smg: { railY: 0.084, iron: [0, 0.12, 0.3], opticZ: 0 },
   shotgun: { railY: 0.079, iron: [0, 0.116, 0.54], opticZ: 0.02 },
   sniper: { railY: 0.07, iron: [0, 0.115, 0.5], opticZ: 0.02 },
+  ak762: { railY: 0.08, iron: [0, 0.118, 0.44], opticZ: 0.02 },
+  st77: { railY: 0.085, iron: [0, 0.12, 0.4], opticZ: -0.02 },
+  mcx13: { railY: 0.082, iron: [0, 0.116, 0.38], opticZ: 0 },
+  vx45: { railY: 0.084, iron: [0, 0.12, 0.3], opticZ: 0.02 },
+  pp41: { railY: 0.08, iron: [0, 0.118, 0.36], opticZ: 0.01 },
+  mp46: { railY: 0.082, iron: [0, 0.115, 0.26], opticZ: 0.01 },
+  mk14: { railY: 0.075, iron: [0, 0.11, 0.52], opticZ: 0.02 },
+  hdr50: { railY: 0.072, iron: [0, 0.112, 0.62], opticZ: 0.02 },
+  m870: { railY: 0.078, iron: [0, 0.114, 0.52], opticZ: 0.02 },
+  pk249: { railY: 0.09, iron: [0, 0.128, 0.45], opticZ: 0.03 },
+  p9x: { railY: 0.058, iron: [0, 0.09, 0.2], opticZ: 0.03 },
 };
 
 /** Optic tube dimensions per tier (shared by the first-person hollow build and the soldier housing). */
@@ -230,6 +245,16 @@ function foldedBuis(railY: number, zRear: number, zFront: number): Geo[] {
   return [
     box(0.03, 0.014, 0.05, GUN_METAL, [0, railY + 0.006, zRear]),
     box(0.03, 0.014, 0.05, GUN_METAL, [0, railY + 0.006, zFront]),
+  ];
+}
+
+/** Upright iron sights: protective rear ears on the rail + front post whose tip IS the sight anchor. */
+function ironSet(sight: { railY: number; iron: V3; opticZ: number }): Geo[] {
+  const postH = Math.max(0.02, sight.iron[1] - sight.railY);
+  return [
+    box(0.012, 0.042, 0.026, GUN_METAL, [0.026, sight.railY + 0.012, sight.opticZ - 0.03]),
+    box(0.012, 0.042, 0.026, GUN_METAL, [-0.026, sight.railY + 0.012, sight.opticZ - 0.03]),
+    box(0.01, postH, 0.014, GUN_METAL, [0, sight.railY + postH / 2, sight.iron[2]]),
   ];
 }
 
@@ -256,8 +281,8 @@ const gunCache = new Map<string, Geo>();
  * lie flat so nothing pokes into the lens); bare=true omits the optic
  * housing because the first-person hollow optic group replaces it.
  */
-export function gunGeometry(id: WeaponId, optic: OpticId = "iron", bare = false): Geo {
-  const key = `${id}|${optic}|${bare ? 1 : 0}`;
+export function gunGeometry(id: WeaponId, optic: OpticId = "iron", bare = false, noParts = false): Geo {
+  const key = `${id}|${optic}|${bare ? 1 : 0}|${noParts ? 1 : 0}`;
   let g = gunCache.get(key);
   if (g) return g;
   const x90: V3 = [Math.PI / 2, 0, 0];
@@ -265,7 +290,7 @@ export function gunGeometry(id: WeaponId, optic: OpticId = "iron", bare = false)
   const irons = optic === "iron";
   const top: Geo[] = irons ? [] : foldedBuis(sight.railY, sight.opticZ - 0.035, sight.opticZ + 0.035);
   if (!bare && !irons) {
-    if (id === "sniper" && optic === "8x") {
+    if ((id === "sniper" || id === "hdr50") && optic === "8x") {
       top.push(
         cyl(0.037, 0.037, 0.28, GUN_DARK, [0, 0.125, 0.02], x90, 10),
         cyl(0.05, 0.045, 0.07, GUN_DARK, [0, 0.125, 0.18], x90, 10),
@@ -334,6 +359,216 @@ export function gunGeometry(id: WeaponId, optic: OpticId = "iron", bare = false)
           ]
         : []),
     ]);
+  } else if (id === "ak762") {
+    g = merge([
+      box(0.07, 0.1, 0.4, GUN_DARK, [0, 0, 0]),
+      box(0.075, 0.075, 0.22, GUN_WOOD, [0, -0.005, 0.28]),
+      box(0.05, 0.04, 0.24, GUN_WOOD, [0, 0.042, 0.3]),
+      cyl(0.017, 0.017, 0.22, GUN_METAL, [0, 0.015, 0.51], x90),
+      box(0.03, 0.045, 0.07, GUN_METAL, [0, 0.015, 0.63], [-0.35, 0, 0]),
+      box(0.05, 0.055, 0.1, GUN_METAL, [0, -0.065, 0.09]),
+      ...(noParts ? [] : [
+        box(0.052, 0.11, 0.075, GUN_METAL, [0, -0.13, 0.105], [-0.2, 0, 0]),
+        box(0.052, 0.1, 0.075, GUN_METAL, [0, -0.21, 0.135], [-0.42, 0, 0]),
+      ]),
+      box(0.05, 0.125, 0.065, GUN_WOOD, [0, -0.105, -0.12], [0.32, 0, 0]),
+      box(0.062, 0.09, 0.22, GUN_WOOD, [0, -0.02, -0.31], [-0.1, 0, 0]),
+      box(0.05, 0.028, 0.09, GUN_METAL, [0, 0.066, 0]),
+      ...top,
+      ...(irons ? ironSet(sight) : []),
+    ]);
+  } else if (id === "st77") {
+    const olive = 0x4a5138;
+    g = merge([
+      box(0.075, 0.11, 0.5, olive, [0, 0, 0.02]),
+      box(0.07, 0.08, 0.26, GUN_DARK, [0, 0, 0.3]),
+      box(0.05, 0.015, 0.3, GUN_DARK, [0, -0.072, 0.26]),
+      cyl(0.018, 0.018, 0.24, GUN_METAL, [0, 0.02, 0.5], x90),
+      cyl(0.028, 0.028, 0.08, GUN_DARK, [0, 0.02, 0.62], x90),
+      box(0.045, 0.11, 0.055, GUN_DARK, [0, -0.1, 0.38], [0.5, 0, 0]),
+      box(0.05, 0.06, 0.09, olive, [0, -0.07, -0.19]),
+      ...(noParts ? [] : [box(0.055, 0.17, 0.08, GUN_METAL, [0, -0.175, -0.2], [0.12, 0, 0])]),
+      box(0.05, 0.13, 0.06, GUN_DARK, [0, -0.11, -0.07], [0.3, 0, 0]),
+      box(0.055, 0.02, 0.12, GUN_METAL, [0, -0.075, -0.02]),
+      box(0.072, 0.125, 0.045, GUN_DARK, [0, -0.01, -0.32]),
+      box(0.05, 0.026, 0.34, GUN_METAL, [0, 0.068, 0.05]),
+      ...top,
+      ...(irons ? ironSet(sight) : []),
+    ]);
+  } else if (id === "mcx13") {
+    g = merge([
+      box(0.065, 0.095, 0.38, GUN_DARK, [0, 0, 0]),
+      box(0.06, 0.07, 0.3, GUN_METAL, [0, 0.005, 0.3]),
+      box(0.066, 0.02, 0.05, GUN_DARK, [0, 0.005, 0.24]),
+      box(0.066, 0.02, 0.05, GUN_DARK, [0, 0.005, 0.34]),
+      box(0.066, 0.02, 0.05, GUN_DARK, [0, 0.005, 0.44]),
+      cyl(0.016, 0.016, 0.18, GUN_METAL, [0, 0.015, 0.51], x90),
+      cyl(0.026, 0.026, 0.07, GUN_DARK, [0, 0.015, 0.62], x90),
+      box(0.05, 0.05, 0.09, GUN_METAL, [0, -0.06, 0.07]),
+      ...(noParts ? [] : [box(0.05, 0.155, 0.07, GUN_METAL, [0, -0.135, 0.085], [-0.18, 0, 0])]),
+      box(0.045, 0.125, 0.06, GUN_DARK, [0, -0.105, -0.11], [0.3, 0, 0]),
+      box(0.04, 0.018, 0.1, GUN_METAL, [0, -0.07, -0.02]),
+      box(0.03, 0.025, 0.16, GUN_METAL, [0, -0.01, -0.27]),
+      box(0.028, 0.025, 0.12, GUN_METAL, [0, -0.045, -0.36], [-0.2, 0, 0]),
+      box(0.045, 0.11, 0.035, GUN_DARK, [0, -0.055, -0.42]),
+      box(0.04, 0.024, 0.08, GUN_METAL, [0, 0.06, 0]),
+      ...top,
+      ...(irons ? ironSet(sight) : []),
+    ]);
+  } else if (id === "vx45") {
+    g = merge([
+      box(0.075, 0.12, 0.3, GUN_DARK, [0, 0, -0.02]),
+      box(0.06, 0.22, 0.09, GUN_METAL, [0, -0.13, 0.14]),
+      box(0.07, 0.09, 0.16, GUN_DARK, [0, 0.01, 0.18]),
+      cyl(0.02, 0.02, 0.16, GUN_METAL, [0, 0.015, 0.3], x90),
+      cyl(0.028, 0.028, 0.06, GUN_DARK, [0, 0.015, 0.41], x90),
+      ...(noParts ? [] : [box(0.046, 0.2, 0.062, GUN_METAL, [0, -0.21, 0.175], [-0.28, 0, 0])]),
+      box(0.05, 0.13, 0.06, GUN_DARK, [0, -0.11, -0.12], [0.3, 0, 0]),
+      box(0.05, 0.02, 0.1, GUN_METAL, [0, -0.065, -0.03]),
+      box(0.05, 0.07, 0.2, GUN_METAL, [0, 0.01, -0.26]),
+      box(0.055, 0.12, 0.04, GUN_DARK, [0, -0.01, -0.37]),
+      box(0.045, 0.025, 0.07, GUN_METAL, [0, 0.072, -0.02]),
+      ...top,
+      ...(irons ? ironSet(sight) : []),
+    ]);
+  } else if (id === "pp41") {
+    g = merge([
+      box(0.07, 0.1, 0.36, GUN_DARK, [0, 0, 0]),
+      cyl(0.045, 0.045, 0.3, GUN_METAL, [0, 0.015, 0.33], x90, 12),
+      cyl(0.049, 0.049, 0.014, GUN_DARK, [0, 0.015, 0.25], x90, 12),
+      cyl(0.049, 0.049, 0.014, GUN_DARK, [0, 0.015, 0.34], x90, 12),
+      cyl(0.049, 0.049, 0.014, GUN_DARK, [0, 0.015, 0.43], x90, 12),
+      cyl(0.018, 0.018, 0.08, GUN_METAL, [0, 0.015, 0.52], x90),
+      box(0.06, 0.07, 0.12, GUN_METAL, [0, -0.055, 0.05]),
+      ...(noParts ? [] : [
+        cyl(0.11, 0.11, 0.085, GUN_METAL, [0, -0.17, 0.05], [0, 0, Math.PI / 2], 16),
+        cyl(0.04, 0.04, 0.1, GUN_DARK, [0, -0.17, 0.05], [0, 0, Math.PI / 2], 10),
+      ]),
+      box(0.05, 0.125, 0.065, GUN_WOOD, [0, -0.105, -0.12], [0.3, 0, 0]),
+      box(0.065, 0.1, 0.22, GUN_WOOD, [0, -0.03, -0.3], [-0.12, 0, 0]),
+      box(0.05, 0.028, 0.08, GUN_METAL, [0, 0.064, 0]),
+      ...top,
+      ...(irons ? ironSet(sight) : []),
+    ]);
+  } else if (id === "mp46") {
+    g = merge([
+      box(0.07, 0.11, 0.3, GUN_DARK, [0, 0, 0]),
+      box(0.065, 0.07, 0.16, GUN_METAL, [0, 0, 0.17]),
+      cyl(0.016, 0.016, 0.14, GUN_METAL, [0, 0.012, 0.24], x90),
+      cyl(0.026, 0.026, 0.06, GUN_DARK, [0, 0.012, 0.35], x90),
+      box(0.042, 0.11, 0.05, GUN_DARK, [0, -0.09, 0.2], [0.55, 0, 0]),
+      ...(noParts ? [] : [box(0.05, 0.21, 0.068, GUN_DARK, [0, -0.165, -0.09], [0.25, 0, 0])]),
+      box(0.045, 0.05, 0.16, GUN_METAL, [0, 0.005, -0.22]),
+      box(0.05, 0.1, 0.035, GUN_DARK, [0, -0.005, -0.31]),
+      box(0.04, 0.024, 0.07, GUN_METAL, [0, 0.068, 0]),
+      ...top,
+      ...(irons ? ironSet(sight) : []),
+    ]);
+  } else if (id === "hdr50") {
+    g = merge([
+      box(0.085, 0.13, 0.5, GUN_DARK, [0, 0, 0.02]),
+      cyl(0.034, 0.034, 0.5, GUN_METAL, [0, 0.03, 0.55], x90, 12),
+      cyl(0.039, 0.039, 0.02, GUN_DARK, [0, 0.03, 0.45], x90, 12),
+      cyl(0.039, 0.039, 0.02, GUN_DARK, [0, 0.03, 0.6], x90, 12),
+      cyl(0.039, 0.039, 0.02, GUN_DARK, [0, 0.03, 0.75], x90, 12),
+      box(0.07, 0.075, 0.15, GUN_DARK, [0, 0.03, 0.88]),
+      box(0.078, 0.018, 0.035, GUN_METAL, [0, 0.03, 0.85]),
+      box(0.078, 0.018, 0.035, GUN_METAL, [0, 0.03, 0.92]),
+      box(0.06, 0.05, 0.1, GUN_METAL, [0, -0.065, 0.12]),
+      ...(noParts ? [] : [box(0.062, 0.185, 0.11, GUN_METAL, [0, -0.16, 0.12])]),
+      ...(noParts ? [] : [
+        cyl(0.012, 0.012, 0.07, GUN_METAL, [0.075, 0.03, -0.03], [0, 0, Math.PI / 2], 8),
+        ball(0.023, GUN_DARK, [0.115, 0.03, -0.03]),
+      ]),
+      box(0.07, 0.05, 0.18, GUN_DARK, [0, 0.055, -0.3]),
+      box(0.075, 0.11, 0.2, GUN_DARK, [0, -0.035, -0.4], [-0.08, 0, 0]),
+      box(0.08, 0.14, 0.045, GUN_DARK, [0, -0.04, -0.52]),
+      box(0.02, 0.09, 0.03, GUN_METAL, [0.048, -0.03, 0.48], [0.25, 0, 0.15]),
+      box(0.02, 0.09, 0.03, GUN_METAL, [-0.048, -0.03, 0.48], [0.25, 0, -0.15]),
+      box(0.05, 0.025, 0.3, GUN_METAL, [0, 0.072, 0.05]),
+      ...top,
+      ...(irons ? ironSet(sight) : []),
+    ]);
+  } else if (id === "mk14") {
+    const chassis = 0x39402f;
+    g = merge([
+      box(0.07, 0.1, 0.55, chassis, [0, 0, 0.05]),
+      box(0.075, 0.06, 0.24, GUN_DARK, [0, 0.03, 0.35]),
+      box(0.08, 0.015, 0.04, GUN_METAL, [0, 0.065, 0.28]),
+      box(0.08, 0.015, 0.04, GUN_METAL, [0, 0.065, 0.36]),
+      box(0.08, 0.015, 0.04, GUN_METAL, [0, 0.065, 0.44]),
+      cyl(0.019, 0.019, 0.3, GUN_METAL, [0, 0.025, 0.55], x90),
+      cyl(0.03, 0.03, 0.09, GUN_DARK, [0, 0.025, 0.74], x90),
+      box(0.05, 0.055, 0.1, GUN_METAL, [0, -0.065, 0.1]),
+      ...(noParts ? [] : [box(0.052, 0.165, 0.075, GUN_METAL, [0, -0.145, 0.1])]),
+      ...(noParts ? [] : [
+        cyl(0.011, 0.011, 0.06, GUN_METAL, [0.07, 0.015, -0.04], [0, 0, Math.PI / 2], 8),
+        ball(0.02, GUN_DARK, [0.105, 0.015, -0.04]),
+      ]),
+      box(0.048, 0.125, 0.06, GUN_DARK, [0, -0.105, -0.13], [0.3, 0, 0]),
+      box(0.07, 0.1, 0.2, chassis, [0, -0.05, -0.4], [-0.12, 0, 0]),
+      box(0.065, 0.035, 0.16, GUN_DARK, [0, 0.035, -0.38]),
+      box(0.045, 0.024, 0.36, GUN_METAL, [0, 0.062, 0.08]),
+      ...top,
+      ...(irons ? ironSet(sight) : []),
+    ]);
+  } else if (id === "m870") {
+    g = merge([
+      box(0.075, 0.1, 0.34, GUN_DARK, [0, 0, -0.02]),
+      cyl(0.032, 0.032, 0.42, GUN_METAL, [0, 0.03, 0.4], x90),
+      cyl(0.026, 0.026, 0.4, GUN_METAL, [0, -0.015, 0.38], x90),
+      box(0.06, 0.015, 0.3, GUN_DARK, [0, 0.065, 0.4]),
+      ...(noParts ? [] : [cyl(0.042, 0.042, 0.17, GUN_DARK, [0, -0.015, 0.34], x90, 12)]),
+      box(0.048, 0.12, 0.06, GUN_DARK, [0, -0.105, -0.15], [0.3, 0, 0]),
+      box(0.065, 0.1, 0.22, GUN_DARK, [0, -0.04, -0.33], [-0.18, 0, 0]),
+      box(0.045, 0.025, 0.07, GUN_METAL, [0, 0.062, -0.02]),
+      ...top,
+      ...(irons ? ironSet(sight) : []),
+    ]);
+  } else if (id === "pk249") {
+    const saw = 0x454a38;
+    g = merge([
+      box(0.11, 0.14, 0.55, saw, [0, 0, 0.02]),
+      box(0.1, 0.06, 0.3, GUN_DARK, [0, 0.095, 0.05]),
+      box(0.115, 0.04, 0.12, GUN_METAL, [0.02, 0.03, 0.08]),
+      cyl(0.024, 0.024, 0.3, GUN_METAL, [0, 0.02, 0.52], x90),
+      cyl(0.034, 0.034, 0.09, GUN_DARK, [0, 0.02, 0.7], x90),
+      box(0.13, 0.05, 0.2, GUN_METAL, [0, -0.095, 0.12]),
+      ...(noParts ? [] : [
+        box(0.14, 0.17, 0.24, saw, [0, -0.185, 0.12]),
+        box(0.145, 0.03, 0.245, GUN_DARK, [0, -0.105, 0.12]),
+      ]),
+      box(0.02, 0.055, 0.025, GUN_METAL, [0.06, 0.155, 0.18]),
+      box(0.02, 0.055, 0.025, GUN_METAL, [-0.06, 0.155, 0.18]),
+      box(0.16, 0.02, 0.03, GUN_METAL, [0, 0.185, 0.18]),
+      box(0.018, 0.11, 0.025, GUN_METAL, [0.055, -0.13, 0.42], [0.5, 0, 0.25]),
+      box(0.018, 0.11, 0.025, GUN_METAL, [-0.055, -0.13, 0.42], [0.5, 0, -0.25]),
+      box(0.05, 0.13, 0.06, GUN_DARK, [0, -0.12, -0.08], [0.3, 0, 0]),
+      box(0.09, 0.12, 0.2, saw, [0, -0.02, -0.38], [-0.08, 0, 0]),
+      box(0.095, 0.14, 0.04, GUN_DARK, [0, -0.02, -0.49]),
+      box(0.05, 0.024, 0.09, GUN_METAL, [0, 0.082, 0.03]),
+      ...top,
+      ...(irons ? ironSet(sight) : []),
+    ]);
+  } else if (id === "p9x") {
+    g = merge([
+      box(0.045, 0.05, 0.2, 0x2c2f33, [0, -0.03, 0.02]),
+      box(0.04, 0.02, 0.1, GUN_DARK, [0, -0.065, 0.08]),
+      cyl(0.014, 0.014, 0.07, GUN_METAL, [0, 0.018, 0.16], x90),
+      box(0.042, 0.045, 0.06, 0x2c2f33, [0, -0.075, -0.05]),
+      ...(noParts ? [] : [box(0.048, 0.045, 0.23, GUN_METAL, [0, 0.03, 0.02])]),
+      ...(noParts ? [] : [box(0.046, 0.13, 0.062, 0x2c2f33, [0, -0.115, -0.055], [0.25, 0, 0])]),
+      ...top,
+      ...(irons
+        ? [
+            box(0.008, 0.032, 0.012, GUN_METAL, [0, 0.068, 0.2]),
+            ball(0.006, 0x86ff9d, [0, 0.082, 0.202]),
+            box(0.04, 0.026, 0.018, GUN_METAL, [0, 0.062, -0.085]),
+            ball(0.006, 0x86ff9d, [0.012, 0.064, -0.096]),
+            ball(0.006, 0x86ff9d, [-0.012, 0.064, -0.096]),
+          ]
+        : []),
+    ]);
   } else {
     g = merge([
       box(0.07, 0.085, 0.62, GUN_WOOD, [0, -0.02, 0.08]),
@@ -353,6 +588,205 @@ export function gunGeometry(id: WeaponId, optic: OpticId = "iron", bare = false)
   }
   gunCache.set(key, g);
   return g;
+}
+
+/* ------------------------------------------------------- animated parts */
+
+export interface GunPart {
+  /** merged geometry centred on the part origin */
+  geo: Geo;
+  /** placement in gun space */
+  pos: V3;
+  rot?: V3;
+}
+
+export interface WeaponParts {
+  mag?: GunPart;
+  bolt?: GunPart;
+  pump?: GunPart;
+  slide?: GunPart;
+}
+
+const partsCache = new Map<string, WeaponParts>();
+
+/**
+ * Articulated first-person parts for the new roster (older guns keep their
+ * baked-in magazines). The view-model mounts these as named child meshes
+ * (magMesh/boltMesh/pumpMesh/slideMesh) and animates them for reloads,
+ * pump/bolt cycling and slide blowback; third-person models use the static
+ * equivalents baked into gunGeometry instead.
+ */
+export function gunParts(id: WeaponId, optic: OpticId): WeaponParts {
+  const key = `${id}|${optic}`;
+  const hit = partsCache.get(key);
+  if (hit) return hit;
+  const x90: V3 = [Math.PI / 2, 0, 0];
+  let parts: WeaponParts = {};
+  switch (id) {
+    case "ak762":
+      parts = {
+        mag: {
+          geo: merge([
+            box(0.052, 0.11, 0.075, GUN_METAL, [0, 0, 0], [-0.2, 0, 0]),
+            box(0.052, 0.1, 0.075, GUN_METAL, [0, -0.085, 0.03], [-0.42, 0, 0]),
+            box(0.056, 0.025, 0.08, GUN_DARK, [0, -0.165, 0.058], [-0.55, 0, 0]),
+          ]),
+          pos: [0, -0.13, 0.105],
+        },
+      };
+      break;
+    case "st77":
+      parts = {
+        mag: {
+          geo: merge([
+            box(0.055, 0.17, 0.08, GUN_METAL, [0, 0, 0]),
+            box(0.06, 0.025, 0.085, GUN_DARK, [0, -0.095, 0]),
+          ]),
+          pos: [0, -0.175, -0.2],
+          rot: [0.12, 0, 0],
+        },
+      };
+      break;
+    case "mcx13":
+      parts = {
+        mag: {
+          geo: merge([
+            box(0.05, 0.155, 0.07, GUN_METAL, [0, 0, 0], [-0.18, 0, 0]),
+            box(0.054, 0.024, 0.075, GUN_DARK, [0, -0.08, 0.014], [-0.18, 0, 0]),
+          ]),
+          pos: [0, -0.135, 0.085],
+        },
+      };
+      break;
+    case "vx45":
+      parts = {
+        mag: {
+          geo: merge([
+            box(0.046, 0.2, 0.062, GUN_METAL, [0, 0, 0], [-0.28, 0, 0]),
+            box(0.05, 0.025, 0.066, GUN_DARK, [0, -0.1, 0.028], [-0.28, 0, 0]),
+          ]),
+          pos: [0, -0.21, 0.175],
+        },
+      };
+      break;
+    case "pp41":
+      parts = {
+        mag: {
+          geo: merge([
+            cyl(0.11, 0.11, 0.085, GUN_METAL, [0, 0, 0], [0, 0, Math.PI / 2], 16),
+            cyl(0.085, 0.085, 0.095, GUN_DARK, [0, 0, 0], [0, 0, Math.PI / 2], 16),
+            cyl(0.035, 0.035, 0.11, GUN_DARK, [0, 0, 0], [0, 0, Math.PI / 2], 10),
+          ]),
+          pos: [0, -0.17, 0.05],
+        },
+      };
+      break;
+    case "mp46":
+      parts = {
+        mag: {
+          geo: merge([
+            box(0.05, 0.21, 0.068, GUN_DARK, [0, 0, 0], [0.25, 0, 0]),
+            box(0.056, 0.028, 0.078, GUN_METAL, [0, -0.105, 0.026], [0.25, 0, 0]),
+          ]),
+          pos: [0, -0.165, -0.09],
+        },
+      };
+      break;
+    case "hdr50":
+      parts = {
+        mag: {
+          geo: merge([
+            box(0.062, 0.185, 0.11, GUN_METAL, [0, 0, 0]),
+            box(0.068, 0.025, 0.118, GUN_DARK, [0, -0.1, 0]),
+          ]),
+          pos: [0, -0.16, 0.12],
+        },
+        bolt: {
+          geo: merge([
+            cyl(0.012, 0.012, 0.07, GUN_METAL, [0, 0, 0], [0, 0, Math.PI / 2], 8),
+            ball(0.023, GUN_DARK, [0.04, 0, 0]),
+          ]),
+          pos: [0.075, 0.03, -0.03],
+        },
+      };
+      break;
+    case "mk14":
+      parts = {
+        mag: {
+          geo: merge([
+            box(0.052, 0.165, 0.075, GUN_METAL, [0, 0, 0]),
+            box(0.057, 0.024, 0.082, GUN_DARK, [0, -0.09, 0]),
+          ]),
+          pos: [0, -0.145, 0.1],
+        },
+        bolt: {
+          geo: merge([
+            cyl(0.011, 0.011, 0.06, GUN_METAL, [0, 0, 0], [0, 0, Math.PI / 2], 8),
+            ball(0.02, GUN_DARK, [0.035, 0, 0]),
+          ]),
+          pos: [0.07, 0.015, -0.04],
+        },
+      };
+      break;
+    case "m870":
+      parts = {
+        pump: {
+          geo: merge([
+            cyl(0.042, 0.042, 0.17, GUN_DARK, [0, 0, 0], x90, 12),
+            cyl(0.045, 0.045, 0.014, GUN_METAL, [0, 0, -0.05], x90, 12),
+            cyl(0.045, 0.045, 0.014, GUN_METAL, [0, 0, 0], x90, 12),
+            cyl(0.045, 0.045, 0.014, GUN_METAL, [0, 0, 0.05], x90, 12),
+          ]),
+          pos: [0, -0.015, 0.34],
+        },
+      };
+      break;
+    case "pk249":
+      parts = {
+        mag: {
+          geo: merge([
+            box(0.14, 0.17, 0.24, 0x454a38, [0, 0, 0]),
+            box(0.145, 0.03, 0.245, GUN_DARK, [0, 0.08, 0]),
+            box(0.02, 0.016, 0.17, 0x8a6a2f, [0.055, 0.12, -0.1], [0.45, 0, 0]),
+            box(0.02, 0.016, 0.1, 0x8a6a2f, [0.04, 0.17, -0.2], [0.2, 0, 0]),
+          ]),
+          pos: [0, -0.185, 0.12],
+        },
+      };
+      break;
+    case "p9x": {
+      const slideParts: Geo[] = [
+        box(0.048, 0.045, 0.23, GUN_METAL, [0, 0, 0]),
+        box(0.052, 0.04, 0.02, GUN_DARK, [0, 0, -0.085]),
+        box(0.052, 0.04, 0.016, GUN_DARK, [0, 0, -0.065]),
+        box(0.052, 0.04, 0.02, GUN_DARK, [0, 0, 0.085]),
+      ];
+      if (optic === "iron") {
+        slideParts.push(
+          box(0.008, 0.032, 0.012, GUN_METAL, [0, 0.038, 0.1]),
+          ball(0.006, 0x86ff9d, [0, 0.052, 0.102]),
+          box(0.04, 0.026, 0.018, GUN_METAL, [0, 0.032, -0.105]),
+          ball(0.006, 0x86ff9d, [0.012, 0.034, -0.116]),
+          ball(0.006, 0x86ff9d, [-0.012, 0.034, -0.116]),
+        );
+      }
+      parts = {
+        slide: { geo: merge(slideParts), pos: [0, 0.03, 0.02] },
+        mag: {
+          geo: merge([
+            box(0.046, 0.13, 0.062, 0x2c2f33, [0, 0, 0], [0.25, 0, 0]),
+            box(0.056, 0.026, 0.078, GUN_DARK, [0, -0.072, 0.018], [0.25, 0, 0]),
+          ]),
+          pos: [0, -0.115, -0.055],
+        },
+      };
+      break;
+    }
+    default:
+      parts = {};
+  }
+  partsCache.set(key, parts);
+  return parts;
 }
 
 /**
