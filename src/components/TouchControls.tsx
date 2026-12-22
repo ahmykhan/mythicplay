@@ -224,6 +224,9 @@ export default function TouchControls({ game, hud }: { game: Game; hud: HudState
         <Pad label="Stim" active={hud.stimActive} className="bottom-[84px] right-[232px] h-12 w-12" onPress={() => input.press("stim")}>
           <span className="text-sm font-black text-[#4df3ff]">STIM</span>
         </Pad>
+        <Pad label="UAV" active={hud.uavActive} className="bottom-[224px] right-[248px] h-12 w-12" onPress={() => input.press("uav")}>
+          <span className="text-sm font-black text-[#7dffb0]">UAV</span>
+        </Pad>
         <Pad
           label="Talk"
           active={hud.voiceTalking}
