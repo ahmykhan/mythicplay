@@ -1,3 +1,5 @@
+import { friendKey, friendTag, makeFriendCode, parseFriendTag, sanitizeFriend, type FriendEntry } from "./friends";
+
 /**
  * Player accounts stored on this device (there is no game server). Passwords are
  * salted and hashed, and a "save code" moves an account to another device.
@@ -14,7 +16,13 @@ export interface Profile {
   kills: number;
   deaths: number;
   headshots: number;
+  /** this player's public friend code — their tag is `name#friendCode` */
+  friendCode: string;
+  /** friends this player has added (by tag); travels with the save code */
+  friends: FriendEntry[];
 }
+
+export { friendTag };
 
 interface Record_ {
   salt: string;
@@ -42,7 +50,22 @@ export function rankOf(xp: number) {
 
 const freshProfile = (name: string, guest: boolean): Profile => ({
   name, guest, xp: 0, unlocked: 1, best: 0, matches: 0, wins: 0, kills: 0, deaths: 0, headshots: 0,
+  friendCode: makeFriendCode(), friends: [],
 });
+
+/** Fill in fields older saved profiles don't have yet (friend code/list). */
+export function normalizeProfile(p: Profile): Profile {
+  const seen = new Set<string>();
+  const friends: FriendEntry[] = [];
+  for (const raw of Array.isArray(p.friends) ? p.friends : []) {
+    const f = sanitizeFriend(raw);
+    if (!f || seen.has(friendKey(f))) continue;
+    seen.add(friendKey(f));
+    friends.push(f);
+  }
+  const code = typeof p.friendCode === "string" && sanitizeFriend({ name: "x".repeat(3), code: p.friendCode }) ? p.friendCode.toUpperCase() : makeFriendCode();
+  return { ...freshProfile(p.name, p.guest), ...p, friendCode: code, friends };
+}
 
 const toHex = (buf: ArrayBuffer) => Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
 
@@ -105,7 +128,8 @@ export class Accounts {
     const id = this.read<string>(SESSION);
     if (id === "~guest") return this.guest();
     const rec = id ? this.all()[id] : undefined;
-    this.current = rec ? rec.profile : null;
+    this.current = rec ? normalizeProfile(rec.profile) : null;
+    if (this.current) this.save(this.current); // persist migrated friend code/list
     return this.current;
   }
 
@@ -140,11 +164,14 @@ export class Accounts {
     const rec = this.all()[name.toLowerCase()];
     if (!rec || rec.hash !== (await hashPassword(password, rec.salt, rec.algo))) throw new Error("Wrong name or password");
     this.write(SESSION, name.toLowerCase());
-    return (this.current = rec.profile);
+    this.current = normalizeProfile(rec.profile);
+    this.save(this.current); // persist migrated friend code/list
+    return this.current;
   }
 
   guest() {
-    this.current = this.read<Profile>(GUEST) ?? freshProfile("Player" + Math.floor(100 + Math.random() * 900), true);
+    const stored = this.read<Profile>(GUEST);
+    this.current = stored ? normalizeProfile(stored) : freshProfile("Player" + Math.floor(100 + Math.random() * 900), true);
     this.write(GUEST, this.current);
     this.write(SESSION, "~guest");
     return this.current;
@@ -169,6 +196,30 @@ export class Accounts {
     }
   }
 
+  /** This player's shareable tag, e.g. `SgtSalt#7KQX`. */
+  myTag() {
+    return this.current ? friendTag(this.current.name, this.current.friendCode) : "";
+  }
+
+  addFriend(rawTag: string): Profile {
+    const p = this.current;
+    if (!p) throw new Error("Log in first");
+    const entry = parseFriendTag(rawTag);
+    if (entry.name.toLowerCase() === p.name.toLowerCase() && entry.code === p.friendCode.toUpperCase()) throw new Error("That's your own tag");
+    if (p.friends.some((f) => friendKey(f) === friendKey(entry))) throw new Error("That player is already in your friends list");
+    p.friends = [...p.friends, entry];
+    this.save(p);
+    return p;
+  }
+
+  removeFriend(entry: FriendEntry): Profile {
+    const p = this.current;
+    if (!p) throw new Error("Log in first");
+    p.friends = p.friends.filter((f) => friendKey(f) !== friendKey(entry));
+    this.save(p);
+    return p;
+  }
+
   exportCode() {
     const p = this.current;
     if (!p || p.guest) return "";
@@ -188,7 +239,7 @@ export class Accounts {
     const all = this.all();
     const id = rec.profile.name.toLowerCase();
     if (all[id] && all[id].hash !== rec.hash) throw new Error("A different account with that name is already here");
-    all[id] = { ...rec, profile: { ...freshProfile(rec.profile.name, false), ...rec.profile } };
+    all[id] = { ...rec, profile: normalizeProfile(rec.profile) };
     this.write(KEY, all);
     return rec.profile.name;
   }

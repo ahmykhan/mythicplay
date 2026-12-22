@@ -1,10 +1,11 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { rankOf, type Profile } from "../game/accounts";
+import { friendTag, roomInviteLink } from "../game/friends";
 import { getLevel, WEAPONS, WEAPON_ORDER } from "../game/config";
 import { PERKS } from "../game/loadout";
 import type { Game } from "../game/engine";
 import { MAX_PLAYERS } from "../game/net";
-import type { HudState, Results, Toast as ToastData } from "../game/store";
+import type { FriendView, HudState, Results, Toast as ToastData } from "../game/store";
 import type { Loadout } from "../game/loadout";
 import type { Nade, Perk } from "../game/types";
 import { cn } from "../utils/cn";
@@ -164,7 +165,8 @@ function HowToPlay() {
         Create a room and share the 4-letter code with up to {MAX_PLAYERS - 1} friends. The host picks <b>Solo</b> (no teams,
         everyone fights everyone) or <b>Team vs bots</b>, and how many bots join. Bots always play on <b>HARD</b> difficulty
         online — tougher, faster and more accurate than in early campaign levels. The host's device runs the match, so it needs
-        to keep the game open.
+        to keep the game open. Add friends by their player tag from <b>Friends</b> on the main menu, then <b>Invite</b> them straight
+        from the lobby — or send them the room's invite link.
       </p>
     </>
   );
@@ -175,6 +177,33 @@ export function Toast({ toast }: { toast: ToastData }) {
     <div className="toast pointer-events-none absolute left-1/2 top-3 z-30 max-w-[92vw] rounded-sm border-l-4 border-pubg bg-black/85 px-4 py-2 text-center">
       <div className="font-display text-xl leading-none">{toast.title}</div>
       {toast.sub && <div className="text-xs font-bold text-white/75">{toast.sub}</div>}
+    </div>
+  );
+}
+
+/** Incoming room invite from a friend — Join leaves any current room/match. */
+export function InvitePrompt({ game, hud }: { game: Game; hud: HudState }) {
+  const inv = hud.friendInvite;
+  if (!inv) return null;
+  return (
+    <div className="pointer-events-none absolute inset-x-0 bottom-24 z-40 flex justify-center px-3 short:bottom-6">
+      <div className="pointer-events-auto w-full max-w-md border-l-4 border-pubg bg-black/90 px-4 py-3 shadow-2xl">
+        <div className="text-[10px] font-bold tracking-[0.3em] text-pubg">FRIEND INVITE</div>
+        <div className="font-display text-2xl leading-tight">
+          {inv.fromName} <span className="text-base text-white/60">· Room {inv.room}</span>
+        </div>
+        <div className="text-xs font-semibold text-white/60">
+          {inv.mode === "ffa" ? "Solo — no teams" : "Team vs bots"} · {inv.bots} HARD bots
+        </div>
+        <div className="mt-2 flex gap-2">
+          <Button primary onClick={() => game.respondFriendInvite(true)} className="flex-1 !text-xl">
+            JOIN ROOM
+          </Button>
+          <Button onClick={() => game.respondFriendInvite(false)} className="flex-1 !text-xl">
+            DECLINE
+          </Button>
+        </div>
+      </div>
     </div>
   );
 }
@@ -290,6 +319,158 @@ function ProfileCard({ profile, onOpen }: { profile: Profile; onOpen: () => void
   );
 }
 
+const FRIEND_STATUS: Record<FriendView["status"], { dot: string; label: string }> = {
+  unknown: { dot: "bg-white/40", label: "Not checked yet" },
+  offline: { dot: "bg-neutral-500", label: "Offline" },
+  menu: { dot: "bg-green-400", label: "Online · in menu" },
+  lobby: { dot: "bg-[#7ab8ff]", label: "In a lobby" },
+  playing: { dot: "bg-pubg", label: "In a match" },
+};
+
+function friendStatusLabel(f: FriendView) {
+  return f.status === "lobby" && f.room ? `In a lobby · Room ${f.room}` : FRIEND_STATUS[f.status].label;
+}
+
+const smallBtn =
+  "pointer-events-auto shrink-0 rounded-sm border border-white/30 bg-black/55 px-2.5 py-1 text-xs font-bold tracking-wider text-white transition hover:bg-white/15 active:scale-95";
+
+function FriendsPanel({ game, hud }: { game: Game; hud: HudState }) {
+  const profile = hud.profile;
+  const [tag, setTag] = useState("");
+  const [error, setError] = useState("");
+  const [copied, setCopied] = useState(false);
+  if (!profile) return null;
+  const myTag = friendTag(profile.name, profile.friendCode);
+
+  const copyTag = async () => {
+    try {
+      await navigator.clipboard.writeText(myTag);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setError(`Copy it manually: ${myTag}`);
+    }
+  };
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    const r = game.addFriend(tag);
+    if (r.ok) {
+      setTag("");
+      setError("");
+    } else setError(r.error ?? "Couldn't add that friend");
+  };
+
+  return (
+    <div className="space-y-3">
+      <div className="bg-black/45 px-3 py-2 text-center">
+        <div className="text-[11px] font-bold tracking-widest text-white/60">YOUR PLAYER TAG — SHARE IT SO FRIENDS CAN ADD YOU</div>
+        <div className="mt-0.5 break-all font-display text-2xl tracking-wide text-pubg">{myTag}</div>
+        <button type="button" onClick={() => void copyTag()} className={cn(smallBtn, "mt-1.5")}>
+          {copied ? "TAG COPIED ✓" : "COPY TAG"}
+        </button>
+      </div>
+
+      <form onSubmit={submit} className="flex gap-1.5">
+        <input
+          value={tag}
+          onChange={(e) => setTag(e.target.value)}
+          placeholder="Friend tag · Name#ABCD"
+          aria-label="Friend tag"
+          spellCheck={false}
+          className={cn(field, "min-w-0 flex-1")}
+        />
+        <button type="submit" className={cn(smallBtn, "!px-4 !text-sm")}>
+          ADD
+        </button>
+      </form>
+      {error && <p className="-mt-1 text-sm font-bold text-[#ff9a7a]">{error}</p>}
+
+      <div className="flex items-center justify-between">
+        <span className="text-xs font-bold tracking-widest text-white/60">FRIENDS ({hud.friends.length})</span>
+        <button type="button" disabled={hud.friendsBusy} onClick={() => void game.refreshFriends(true)} className={cn(smallBtn, hud.friendsBusy && "opacity-40")}>
+          {hud.friendsBusy ? "CHECKING…" : "REFRESH"}
+        </button>
+      </div>
+
+      {hud.friends.length ? (
+        <ul className="max-h-64 space-y-1 overflow-y-auto">
+          {hud.friends.map((f) => (
+            <li key={`${f.name}#${f.code}`} className="flex items-center gap-2 bg-black/45 px-2.5 py-1.5">
+              <span className={cn("h-2.5 w-2.5 shrink-0 rounded-full", FRIEND_STATUS[f.status].dot)} />
+              <div className="min-w-0 flex-1">
+                <div className="truncate font-display text-lg leading-none">{f.name}</div>
+                <div className="truncate text-[11px] font-semibold text-white/55">
+                  {friendTag(f.name, f.code)} · {friendStatusLabel(f)}
+                </div>
+              </div>
+              {f.status === "lobby" && f.room && (
+                <button type="button" onClick={() => game.joinFriendRoom(f.room!)} className={cn(smallBtn, "!border-pubg !text-pubg")}>
+                  JOIN
+                </button>
+              )}
+              <button type="button" aria-label={`Remove ${f.name}`} onClick={() => game.removeFriend(f)} className={cn(smallBtn, "!px-2 text-white/70")}>
+                ✕
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="text-sm text-white/60">
+          No friends yet. Ask a friend for their player tag and add it above. You both need to add each other to see when you're online and to
+          invite each other.
+        </p>
+      )}
+      <p className="text-xs text-white/50">
+        Status is checked through the matchmaking server while you're in the menu or a lobby. To invite someone, create a room and press
+        Invite next to their name in the lobby — or send them the room's invite link.
+      </p>
+    </div>
+  );
+}
+
+/** Compact friends-with-invite list shown inside an online lobby. */
+function LobbyFriends({ game, hud }: { game: Game; hud: HudState }) {
+  if (!hud.friends.length) {
+    return <p className="text-xs font-semibold text-white/50">No friends yet — add friend tags from the main menu (Friends button).</p>;
+  }
+  const inRoom = (f: FriendView) => hud.lobby.some((p) => p.name.toLowerCase() === f.name.toLowerCase());
+  return (
+    <div className="space-y-1">
+      <div className="flex items-center justify-between">
+        <span className="text-xs font-bold tracking-widest text-white/60">FRIENDS</span>
+        <button type="button" disabled={hud.friendsBusy} onClick={() => void game.refreshFriends(true)} className={cn(smallBtn, "py-0.5", hud.friendsBusy && "opacity-40")}>
+          {hud.friendsBusy ? "…" : "REFRESH"}
+        </button>
+      </div>
+      <ul className="max-h-36 space-y-1 overflow-y-auto">
+        {hud.friends.map((f) => (
+          <li key={`${f.name}#${f.code}`} className="flex items-center gap-2 bg-black/45 px-2.5 py-1">
+            <span className={cn("h-2.5 w-2.5 shrink-0 rounded-full", FRIEND_STATUS[f.status].dot)} />
+            <div className="min-w-0 flex-1">
+              <span className="truncate font-display text-base leading-none">{f.name}</span>
+              <span className="block truncate text-[11px] font-semibold text-white/55">{friendStatusLabel(f)}</span>
+            </div>
+            {inRoom(f) ? (
+              <span className="shrink-0 text-[11px] font-bold tracking-wider text-[#8fe06a]">IN ROOM</span>
+            ) : f.status === "playing" ? (
+              <span className="shrink-0 text-[11px] font-bold tracking-wider text-white/40">IN MATCH</span>
+            ) : f.status === "lobby" && f.room ? (
+              <button type="button" onClick={() => game.joinFriendRoom(f.room!)} className={cn(smallBtn, "!border-pubg py-0.5 !text-pubg")}>
+                JOIN
+              </button>
+            ) : (
+              <button type="button" onClick={() => void game.inviteFriend(f)} className={cn(smallBtn, "py-0.5 !text-[#7ab8ff]")}>
+                INVITE
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 function ProfilePanel({ game, profile }: { game: Game; profile: Profile }) {
   const [code, setCode] = useState("");
   const [copied, setCopied] = useState(false);
@@ -313,6 +494,10 @@ function ProfilePanel({ game, profile }: { game: Game; profile: Profile }) {
           </div>
         ))}
       </div>
+      <p className="text-sm text-white/70">
+        Your player tag: <b className="text-pubg">{friendTag(profile.name, profile.friendCode)}</b> — share it so friends can add you (Friends button on the
+        main menu).
+      </p>
       {profile.guest ? (
         <p className="text-sm text-white/70">You are playing as a guest. Log out and create an account to get a password and a save code.</p>
       ) : (
@@ -415,12 +600,16 @@ function LoadoutPanel({ game, hud }: { game: Game; hud: HudState }) {
 }
 
 export function MainMenu({ game, hud }: { game: Game; hud: HudState }) {
-  const [panel, setPanel] = useState<"help" | "settings" | "profile" | "loadout" | null>(null);
-  const [code, setCode] = useState("");
+  const [panel, setPanel] = useState<"help" | "settings" | "profile" | "loadout" | "friends" | null>(null);
+  const [code, setCode] = useState(hud.joinCode);
   const profile = hud.profile;
   const unlocked = profile?.unlocked ?? 1;
   const [level, setLevel] = useState(unlocked);
   const cfg = getLevel(level);
+
+  useEffect(() => {
+    if (hud.joinCode) setCode(hud.joinCode);
+  }, [hud.joinCode]);
 
   useEffect(() => {
     if (panel) return;
@@ -487,14 +676,17 @@ export function MainMenu({ game, hud }: { game: Game; hud: HudState }) {
               JOIN
             </Button>
           </div>
-          <div className="flex gap-1.5">
-            <Button onClick={() => setPanel("loadout")} className="flex-1 !px-2 !text-lg !text-pubg">
+          <div className="grid grid-cols-2 gap-1.5">
+            <Button onClick={() => setPanel("loadout")} className="!px-2 !text-lg !text-pubg">
               LOADOUT
             </Button>
-            <Button onClick={() => setPanel("help")} className="flex-1 !px-2 !text-lg">
+            <Button onClick={() => setPanel("friends")} className="!px-2 !text-lg !text-[#7ab8ff]">
+              FRIENDS{hud.friends.length ? ` (${hud.friends.length})` : ""}
+            </Button>
+            <Button onClick={() => setPanel("help")} className="!px-2 !text-lg">
               HOW TO PLAY
             </Button>
-            <Button onClick={() => setPanel("settings")} className="flex-1 !px-2 !text-lg">
+            <Button onClick={() => setPanel("settings")} className="!px-2 !text-lg">
               SETTINGS
             </Button>
           </div>
@@ -516,6 +708,11 @@ export function MainMenu({ game, hud }: { game: Game; hud: HudState }) {
           <LoadoutPanel game={game} hud={hud} />
         </Modal>
       )}
+      {panel === "friends" && (
+        <Modal title="FRIENDS" onClose={() => setPanel(null)}>
+          <FriendsPanel game={game} hud={hud} />
+        </Modal>
+      )}
       {panel === "profile" && profile && (
         <Modal title={profile.name.toUpperCase()} onClose={() => setPanel(null)}>
           <ProfilePanel game={game} profile={profile} />
@@ -527,7 +724,18 @@ export function MainMenu({ game, hud }: { game: Game; hud: HudState }) {
 
 export function LobbyScreen({ game, hud }: { game: Game; hud: HudState }) {
   const host = hud.online === "host";
+  const [linkCopied, setLinkCopied] = useState(false);
   const canStart = hud.lobby.length + hud.botCount >= 2;
+  const copyInviteLink = async () => {
+    const link = roomInviteLink(hud.roomCode);
+    try {
+      await navigator.clipboard.writeText(link);
+      setLinkCopied(true);
+      window.setTimeout(() => setLinkCopied(false), 2500);
+    } catch {
+      window.prompt("Copy your invite link:", link);
+    }
+  };
   const chip = (active: boolean) =>
     cn("pointer-events-auto flex-1 rounded-sm border py-1 text-sm font-bold", active ? "border-pubg bg-pubg text-neutral-900" : "border-white/25 bg-black/45 text-white/70", !host && "pointer-events-none");
 
@@ -540,6 +748,13 @@ export function LobbyScreen({ game, hud }: { game: Game; hud: HudState }) {
           <p className="max-w-xs text-sm font-semibold text-white/80">
             {host ? "Friends enter this code on their main menu." : "You're in. The host starts the match."}
           </p>
+          <button
+            type="button"
+            onClick={() => void copyInviteLink()}
+            className="pointer-events-auto mt-2 rounded-sm border border-[#7ab8ff]/60 bg-black/55 px-3 py-1 text-xs font-bold tracking-wider text-[#7ab8ff] transition hover:bg-white/10 active:scale-95"
+          >
+            {linkCopied ? "INVITE LINK COPIED ✓" : "COPY INVITE LINK"}
+          </button>
         </div>
 
         <div className="w-full max-w-sm space-y-2">
@@ -575,6 +790,7 @@ export function LobbyScreen({ game, hud }: { game: Game; hud: HudState }) {
               HARD
             </span>
           </div>
+          <LobbyFriends game={game} hud={hud} />
           <div className="flex gap-2">
             {host ? (
               <Button primary onClick={() => canStart && game.hostStart()} className={cn("flex-[1.6]", !canStart && "opacity-40")}>
