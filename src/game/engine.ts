@@ -911,14 +911,14 @@ export class Game {
     this.zone.setRemote(z[0], z[1], z[2], z[3], z[4], z[5], z[6] === 1, z[7] === 1, z[8]);
     s.d.forEach((open, i) => this.world.setDoor(i, open === 1));
     const me = this.local?.me;
-    s.v.forEach(([x, z2, yaw, driver, speed], i) => {
+    s.v.forEach(([x, z2, yaw, driver, speed, y], i) => {
       const v = this.vehicles[i];
       v.driver = driver;
       if (me && me.veh === i) {
         if (driver >= 0 && driver !== me.id) me.veh = -1;
         return;
       }
-      v.pos.set(x, this.world.getHeight(x, z2), z2);
+      v.pos.set(x, y !== undefined ? y : this.world.getHeight(x, z2), z2);
       v.yaw = yaw;
       v.speed = speed;
     });
@@ -1407,7 +1407,18 @@ export class Game {
 
     for (const a of this.actors) a.animate(dt, this.wall, this.camera.position);
     local?.updateCamera(dt, frame);
-    for (const v of this.vehicles) v.sync();
+    // glue every driven vehicle to its (interpolated/local) driver actor so
+    // the car and the seated driver can never drift apart on any client
+    for (const [i, v] of this.vehicles.entries()) {
+      const drv = this.actors.find((a) => a.alive && a.veh === i);
+      if (drv) {
+        v.driver = drv.id;
+        v.pos.copy(drv.pos);
+        v.yaw = drv.yaw;
+        v.speed = drv.speed;
+      }
+      v.sync();
+    }
     // the nearest other driven buggy gets a distance/pan engine voice
     if (local && local.me.veh < 0) {
       let bestD = 130;

@@ -497,9 +497,16 @@ export class LocalPlayer {
     world.moveCircle(me.pos, sx, sz, 1.15, 1.6);
     const moved = Math.hypot(me.pos.x - px, me.pos.z - pz);
     if (moved < Math.hypot(sx, sz) * 0.6) this.driveSpeed *= 0.35;
-    me.pos.y = world.getHeight(me.pos.x, me.pos.z);
+    me.pos.y = world.supportHeight(me.pos.x, me.pos.z, me.pos.y);
     if (me.pos.y < -1) this.driveSpeed *= 0.9;
     me.speed = Math.abs(this.driveSpeed);
+    // keep the vehicle state glued to the driver on every client (guests have
+    // no Match to do this — without it your own buggy stays at the spawn spot
+    // while you drive away seated in thin air)
+    v.pos.copy(me.pos);
+    v.yaw = me.yaw;
+    v.speed = me.speed;
+    v.driver = me.id;
     // engine note follows road speed (gears) + throttle load
     audio.engine(Math.min(1, Math.abs(this.driveSpeed) / 19), 1, 0, 0, Math.max(0, Math.min(1, move.y)));
   }
@@ -507,12 +514,19 @@ export class LocalPlayer {
   private exitVehicle() {
     const me = this.me;
     this.d.audio.engine(0, 0);
+    const v = this.d.vehicles[me.veh];
+    if (v) {
+      v.driver = -1;
+      v.speed = 0;
+      v.pos.copy(me.pos);
+      v.yaw = me.yaw;
+    }
     this.d.input.sprintLocked = false;
     me.veh = -1;
     me.speed = 0;
     this.driveSpeed = 0;
     this.d.world.moveCircle(me.pos, -Math.cos(me.yaw) * 1.9, Math.sin(me.yaw) * 1.9, 0.45, 1.8);
-    me.pos.y = this.d.world.getHeight(me.pos.x, me.pos.z);
+    me.pos.y = this.d.world.supportHeight(me.pos.x, me.pos.z, me.pos.y);
     if (this.plateT >= 0) {
       this.plateAnim.start(true); // resume plating visibly now we're back in FPP
       this.plateDriveT = 0;

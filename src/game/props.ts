@@ -121,6 +121,14 @@ export class Grenades {
   }
 }
 
+const cornerV = new THREE.Vector3();
+const WHEEL_CORNERS: [number, number][] = [
+  [-0.98, -1.05],
+  [0.98, -1.05],
+  [-0.98, 1.1],
+  [0.98, 1.1],
+];
+
 export class Vehicle {
   readonly mesh = createBuggy();
   readonly pos = new THREE.Vector3();
@@ -145,13 +153,22 @@ export class Vehicle {
     this.sync();
   }
 
-  /** Place the mesh, tilted to follow the terrain. */
+  /** Place the mesh, tilted to follow the terrain, lifted so no wheel
+   *  corner sinks into the ground on uneven slopes (half-buried car bug). */
   sync() {
     const fx = Math.sin(this.yaw);
     const fz = Math.cos(this.yaw);
     const h = (f: number, s: number) => this.world.getHeight(this.pos.x + fx * f - fz * s, this.pos.z + fz * f + fx * s);
     this.mesh.position.copy(this.pos);
     this.mesh.rotation.set(-Math.atan2(h(1.2, 0) - h(-1.2, 0), 2.4), this.yaw, Math.atan2(h(0, -1) - h(0, 1), 2));
+    let lift = 0;
+    for (const [lx, lz] of WHEEL_CORNERS) {
+      cornerV.set(lx, 0, lz).applyEuler(this.mesh.rotation);
+      const wy = this.pos.y + cornerV.y;
+      const gy = this.world.supportHeight(this.pos.x + cornerV.x, this.pos.z + cornerV.z, wy);
+      lift = Math.max(lift, gy - wy);
+    }
+    if (lift > 0) this.mesh.position.y += lift;
   }
 }
 

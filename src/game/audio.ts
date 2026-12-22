@@ -317,7 +317,7 @@ export class AudioEngine {
     osc.type = "sawtooth";
     osc.frequency.value = 55;
     const osc2 = ctx.createOscillator();
-    osc2.type = "triangle"; // mellow octave harmonic instead of a second buzzy fundamental
+    osc2.type = "sine"; // smooth octave, no buzzy harmonic edge
     osc2.frequency.value = 110;
     const sub = ctx.createOscillator();
     sub.type = "sine";
@@ -327,18 +327,21 @@ export class AudioEngine {
     lfo.type = "sine";
     lfo.frequency.value = 7.3;
     const lfoGain = ctx.createGain();
-    lfoGain.gain.value = 7;
+    lfoGain.gain.value = 2; // barely-there mechanical wander (more = ear-itch warble)
     lfo.connect(lfoGain);
     lfoGain.connect(osc.detune);
     lfoGain.connect(osc2.detune);
 
     const mix = ctx.createGain();
     mix.gain.value = 0.5;
+    const sawGain = ctx.createGain();
+    sawGain.gain.value = 0.22; // saw kept faint under the sine body
     const g2 = ctx.createGain();
-    g2.gain.value = 0.28;
+    g2.gain.value = 0.18;
     const subGain = ctx.createGain();
-    subGain.gain.value = 0.65;
-    osc.connect(mix);
+    subGain.gain.value = 0.85;
+    osc.connect(sawGain);
+    sawGain.connect(mix);
     osc2.connect(g2);
     g2.connect(mix);
     sub.connect(subGain);
@@ -357,15 +360,15 @@ export class AudioEngine {
       f.gain.value = gainDb;
       return f;
     };
-    const f1 = formant(320, 1.0, 2.5);
-    const f2 = formant(700, 1.4, 1.5);
+    const f1 = formant(320, 1.0, 1.5);
+    const f2 = formant(700, 1.4, 0.8);
 
     // gentle saturation for exhaust grit
     const shaper = ctx.createWaveShaper();
     const curve = new Float32Array(256);
     for (let i = 0; i < 256; i++) {
       const x = (i / 128) - 1;
-      curve[i] = Math.tanh(1.4 * x) * 0.75;
+      curve[i] = Math.tanh(1.0 * x) * 0.7;
     }
     shaper.curve = curve;
     shaper.oversample = "2x";
@@ -433,10 +436,10 @@ export class AudioEngine {
     src.buffer = this.noise;
     const bp = ctx.createBiquadFilter();
     bp.type = "bandpass";
-    bp.frequency.value = 900 + Math.random() * 1500;
+    bp.frequency.value = 280 + Math.random() * 450; // low thumps, no ear-piercing clicks
     bp.Q.value = 1.0;
     const g = ctx.createGain();
-    const peak = (0.16 + Math.random() * 0.24) * scale * (0.25 + v.lastVol);
+    const peak = (0.08 + Math.random() * 0.12) * scale * (0.2 + v.lastVol);
     g.gain.setValueAtTime(peak, t);
     g.gain.exponentialRampToValueAtTime(0.001, t + 0.04 + Math.random() * 0.06);
     src.connect(bp);
@@ -475,29 +478,29 @@ export class AudioEngine {
     const frac = Math.max(0, Math.min(1, (s - edges[gear - 1]) / (edges[gear] - edges[gear - 1])));
     const target = 0.22 + 0.78 * frac;
     v.eng01 += (target - v.eng01) * (target > v.eng01 ? 0.14 : 0.09); // falls a touch slower: shift feel
-    if (gear > v.gear && ld > 0.25 && Math.random() < 0.5) this.pop(v, 0.4); // shift bark
+    if (gear > v.gear && ld > 0.25 && Math.random() < 0.35) this.pop(v, 0.3); // shift bark
     v.gear = gear;
 
     // lifting off the throttle at revs -> exhaust crackle for a second
     if (v.prevLoad > 0.55 && ld < 0.12 && v.eng01 > 0.42) {
-      v.crackleUntil = t + 0.75;
-      this.pop(v, 0.7);
+      v.crackleUntil = t + 0.6;
+      this.pop(v, 0.5);
     }
     v.prevLoad += (ld - v.prevLoad) * 0.4;
-    if (t < v.crackleUntil && Math.random() < 0.02) this.pop(v, 0.55);
+    if (t < v.crackleUntil && Math.random() < 0.012) this.pop(v, 0.4);
 
     const e = v.eng01;
     const f = 30 + e * 122; // ≈57 Hz idle burble → ≈152 Hz at the redline (deep, not buzzy)
     v.osc.frequency.setTargetAtTime(f, t, 0.05);
     v.osc2.frequency.setTargetAtTime(f * 2.003, t, 0.05);
     v.sub.frequency.setTargetAtTime(f * 0.5, t, 0.05);
-    v.subGain.gain.setTargetAtTime(0.65 - e * 0.25, t, 0.1);
-    v.filter.frequency.setTargetAtTime(300 + e * 920 + ld * 260, t, 0.07);
-    v.exhaustFilter.frequency.setTargetAtTime(210 + e * 460, t, 0.1);
-    v.exhaust.gain.setTargetAtTime(0.02 + e * 0.05 + ld * 0.13, t, 0.09);
-    v.windFilter.frequency.setTargetAtTime(340 + s * 720, t, 0.15);
-    v.wind.gain.setTargetAtTime(s * s * 0.3, t, 0.15);
-    v.gain.gain.setTargetAtTime(Math.max(0, vol) * (0.16 + e * 0.1 + ld * 0.03), t, 0.09);
+    v.subGain.gain.setTargetAtTime(0.85 - e * 0.3, t, 0.1);
+    v.filter.frequency.setTargetAtTime(260 + e * 620 + ld * 160, t, 0.07);
+    v.exhaustFilter.frequency.setTargetAtTime(180 + e * 320, t, 0.1);
+    v.exhaust.gain.setTargetAtTime(0.015 + e * 0.035 + ld * 0.07, t, 0.09);
+    v.windFilter.frequency.setTargetAtTime(300 + s * 450, t, 0.15);
+    v.wind.gain.setTargetAtTime(s * s * 0.16, t, 0.15);
+    v.gain.gain.setTargetAtTime(Math.max(0, vol) * (0.13 + e * 0.07 + ld * 0.02), t, 0.09);
     v.pan.pan.setTargetAtTime(Math.max(-1, Math.min(1, pan)), t, 0.1);
     v.lastVol = Math.max(0, vol);
   }
@@ -506,8 +509,8 @@ export class AudioEngine {
   ignition() {
     this.tone({ freq: 46, to: 68, dur: 0.55, gain: 0.13, type: "square" });
     this.burst({ dur: 0.5, gain: 0.07, freq: 520, sweep: 260, type: "bandpass", q: 1.1 });
-    this.tone({ freq: 92, to: 215, dur: 0.4, gain: 0.16, type: "sawtooth", delay: 0.52 });
-    this.burst({ dur: 0.09, gain: 0.22, freq: 2400, type: "highpass", delay: 0.54 });
+    this.tone({ freq: 80, to: 155, dur: 0.4, gain: 0.12, type: "triangle", delay: 0.52 });
+    this.burst({ dur: 0.09, gain: 0.08, freq: 1200, type: "highpass", delay: 0.54 });
     this.tone({ freq: 66, to: 50, dur: 0.85, gain: 0.12, type: "triangle", delay: 0.6 });
   }
 }

@@ -376,7 +376,7 @@ export class Match {
       mt,
       a: this.d.actors.map((a) => a.pack(mt)),
       z: [z.current.x, z.current.z, z.current.r, z.next.x, z.next.z, z.next.r, z.shrinking ? 1 : 0, z.finished ? 1 : 0, Math.max(0, z.timer)],
-      v: this.d.vehicles.map((v) => [v.pos.x, v.pos.z, v.yaw, v.driver, v.speed]),
+      v: this.d.vehicles.map((v) => [v.pos.x, v.pos.z, v.yaw, v.driver, v.speed, Math.round(v.pos.y * 100) / 100]),
       d: this.d.world.doors.map((d) => (d.open ? 1 : 0)),
     };
   }
