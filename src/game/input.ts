@@ -1,6 +1,7 @@
 export type Action =
   | "reload" | "jump" | "crouch" | "prone" | "heal" | "lethal" | "tactical" | "use" | "plate" | "melee" | "inventory" | "ping"
-  | "slot1" | "slot2" | "slot3" | "slot4" | "next" | "prev" | "pause" | "map" | "inspect" | "stim" | "uav" | "voiceChannel" | "optic";
+  | "slot1" | "slot2" | "slot3" | "slot4" | "next" | "prev" | "pause" | "map" | "inspect" | "stim" | "uav" | "voiceChannel" | "optic"
+  | "seat1" | "seat2" | "seat3" | "seat4" | "trophy";
 
 const KEY_ACTIONS: Record<string, Action> = {
   KeyR: "reload",
@@ -14,6 +15,7 @@ const KEY_ACTIONS: Record<string, Action> = {
   KeyY: "voiceChannel",
   Digit5: "optic",
   KeyT: "tactical",
+  KeyN: "trophy",
   KeyF: "use",
   Digit4: "plate",
   KeyB: "melee",
@@ -29,7 +31,7 @@ const KEY_ACTIONS: Record<string, Action> = {
 
 const HELD_KEYS = new Set([
   "KeyW", "KeyA", "KeyS", "KeyD", "ShiftLeft", "ShiftRight", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
-  "KeyJ", "KeyK", "Enter", "NumpadEnter", "KeyQ", "KeyE", "KeyV",
+  "KeyJ", "KeyK", "Enter", "NumpadEnter", "KeyQ", "KeyE", "KeyV", "Space",
 ]);
 
 /**
@@ -143,6 +145,16 @@ export class Input {
     return this.has("KeyC");
   }
 
+  /** Space physically held — the vehicle handbrake while driving */
+  jumpHeld() {
+    return this.has("Space");
+  }
+
+  /** Right mouse button held (lean-out while riding as a cabin passenger) */
+  rmbHeld() {
+    return this.mouseAim;
+  }
+
   /** F (use) physically held — for hold-to-self-revive while downed */
   useHeld() {
     return this.has("KeyF");
@@ -159,7 +171,17 @@ export class Input {
   }
 
   private onKeyDown = (e: KeyboardEvent) => {
-    if (!this.active || e.ctrlKey || e.metaKey) return;
+    if (!this.active) return;
+    // Ctrl+1..4 jump straight to a vehicle seat; plain 1/2 stay weapon slots.
+    // (preventDefault swallows the browser's own tab-number shortcuts)
+    if (e.ctrlKey || e.metaKey) {
+      const m = /^Digit([1-4])$/.exec(e.code);
+      if (m && !e.repeat) {
+        e.preventDefault();
+        this.queue.add(`seat${m[1]}` as Action);
+      }
+      return;
+    }
     // Alt tap = contextual ping (Alt combos / browser menus are swallowed by preventDefault)
     if (e.altKey && (e.code === "AltLeft" || e.code === "AltRight")) {
       e.preventDefault();

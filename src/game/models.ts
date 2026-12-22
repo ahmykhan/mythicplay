@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
-import type { EnemyKind, WeaponId } from "./config";
+import type { EnemyKind, OpticId, WeaponId } from "./config";
+import * as Tex from "./textures";
 
 export type V3 = [number, number, number];
 type Geo = THREE.BufferGeometry;
@@ -63,7 +64,7 @@ export const PALETTES: Record<SoldierKind, Palette> = {
 export function headgear(kind: SoldierKind, p: Palette): Geo[] {
   switch (kind) {
     case "player":
-      // The iconic "level 3" helmet with a face visor
+      // FAST-style helmet: shell, side rails, NVG shroud, ComTac cups, visor
       return [
         dome(0.19, p.helmet, [0, 0.82, -0.005], Math.PI * 0.56),
         box(0.06, 0.17, 0.2, p.helmet, [0.165, 0.79, 0]),
@@ -71,6 +72,12 @@ export function headgear(kind: SoldierKind, p: Palette): Geo[] {
         box(0.34, 0.16, 0.06, p.helmet, [0, 0.79, -0.15]),
         box(0.28, 0.1, 0.05, 0x141a20, [0, 0.8, 0.165]),
         box(0.3, 0.025, 0.07, 0x23261f, [0, 0.862, 0.165]),
+        box(0.035, 0.05, 0.24, 0x2c2f33, [0.192, 0.82, 0]),
+        box(0.035, 0.05, 0.24, 0x2c2f33, [-0.192, 0.82, 0]),
+        box(0.07, 0.06, 0.035, 0x2c2f33, [0, 0.875, 0.175]),
+        box(0.055, 0.11, 0.13, 0x1d1f22, [0.185, 0.755, 0]),
+        box(0.055, 0.11, 0.13, 0x1d1f22, [-0.185, 0.755, 0]),
+        box(0.13, 0.08, 0.045, 0x2c2f33, [0, 0.78, -0.185]),
       ];
     case "grunt":
       return [
@@ -104,21 +111,24 @@ export function headgear(kind: SoldierKind, p: Palette): Geo[] {
   }
 }
 
-export type HeadStyle = "spetsnaz" | "helmet" | "cap" | "beanie" | "boonie" | "heavy" | "bandana";
+export type HeadStyle = "spetsnaz" | "helmet" | "cap" | "beanie" | "boonie" | "heavy" | "bandana" | "skull";
 
 /** Outfit headwear, worn instead of the soldier kind's own gear. */
 export function headgearStyle(style: HeadStyle, p: Palette, ghillie = false): Geo[] {
   switch (style) {
     case "spetsnaz":
-      // balaclava hood: face covered, dark eye slit and accent stripe
+      // balaclava: hood, full lower-face mask, neck skirt, dark eye slit
       return [
         dome(0.168, p.helmet, [0, 0.8, 0], Math.PI * 0.78),
         box(0.16, 0.03, 0.02, 0x14100c, [0, 0.815, 0.165]),
         box(0.22, 0.045, 0.03, p.accent, [0, 0.868, 0.148]),
         box(0.05, 0.17, 0.17, p.helmet, [0.155, 0.72, 0]),
         box(0.05, 0.17, 0.17, p.helmet, [-0.155, 0.72, 0]),
+        box(0.17, 0.13, 0.03, p.helmet, [0, 0.72, 0.145]),
+        cyl(0.125, 0.155, 0.13, p.helmet, [0, 0.64, 0]),
       ];
     case "helmet":
+      // FAST helmet: shell, accessory rails, NVG shroud, ComTac cups, goggles
       return [
         dome(0.185, p.helmet, [0, 0.815, 0], Math.PI * 0.55),
         box(0.26, 0.07, 0.03, 0x141a20, [0, 0.8, 0.175]),
@@ -126,6 +136,25 @@ export function headgearStyle(style: HeadStyle, p: Palette, ghillie = false): Ge
         box(0.05, 0.13, 0.18, p.helmet, [0.17, 0.75, 0]),
         box(0.05, 0.13, 0.18, p.helmet, [-0.17, 0.75, 0]),
         box(0.1, 0.04, 0.02, p.accent, [0.12, 0.79, 0.16]),
+        box(0.032, 0.045, 0.22, 0x2c2f33, [0.188, 0.815, 0]),
+        box(0.032, 0.045, 0.22, 0x2c2f33, [-0.188, 0.815, 0]),
+        box(0.065, 0.055, 0.03, 0x2c2f33, [0, 0.868, 0.17]),
+        box(0.05, 0.1, 0.12, 0x1d1f22, [0.182, 0.75, 0]),
+        box(0.05, 0.1, 0.12, 0x1d1f22, [-0.182, 0.75, 0]),
+        box(0.12, 0.075, 0.04, 0x2c2f33, [0, 0.775, -0.178]),
+      ];
+    case "skull":
+      // ghost skull mask: bone shell, hollow eyes, stitched teeth, hairline crack
+      return [
+        dome(0.168, 0xe8e2d4, [0, 0.81, 0], Math.PI * 0.72),
+        box(0.19, 0.15, 0.03, 0xe8e2d4, [0, 0.725, 0.14]),
+        box(0.048, 0.052, 0.02, 0x0d0c0a, [0.056, 0.795, 0.152]),
+        box(0.048, 0.052, 0.02, 0x0d0c0a, [-0.056, 0.795, 0.152]),
+        box(0.03, 0.042, 0.02, 0x0d0c0a, [0, 0.752, 0.158]),
+        box(0.013, 0.038, 0.015, 0x0d0c0a, [-0.032, 0.695, 0.152]),
+        box(0.013, 0.038, 0.015, 0x0d0c0a, [0, 0.693, 0.155]),
+        box(0.013, 0.038, 0.015, 0x0d0c0a, [0.032, 0.695, 0.152]),
+        box(0.014, 0.11, 0.015, 0x0d0c0a, [0.07, 0.88, 0.13], [0, 0, 0.5]),
       ];
     case "cap":
       return [
@@ -178,11 +207,76 @@ const GUN_METAL = 0x3a3d40;
 const GUN_WOOD = 0x74461f;
 export const MUZZLE_Z: Record<WeaponId, number> = { rifle: 0.67, smg: 0.47, shotgun: 0.6, sniper: 0.94 };
 
-const gunCache = new Map<WeaponId, Geo>();
-export function gunGeometry(id: WeaponId): Geo {
-  let g = gunCache.get(id);
+/** Per-weapon rail height and iron-sight anchor (front-post tip) in gun space. */
+export const GUN_SIGHTS: Record<WeaponId, { railY: number; iron: V3; opticZ: number }> = {
+  rifle: { railY: 0.082, iron: [0, 0.117, 0.42], opticZ: 0 },
+  smg: { railY: 0.084, iron: [0, 0.12, 0.3], opticZ: 0 },
+  shotgun: { railY: 0.079, iron: [0, 0.116, 0.54], opticZ: 0.02 },
+  sniper: { railY: 0.07, iron: [0, 0.115, 0.5], opticZ: 0.02 },
+};
+
+/** Optic tube dimensions per tier (shared by the first-person hollow build and the soldier housing). */
+export const OPTIC_TUBES: Record<Exclude<OpticId, "iron">, { r: number; len: number; lift: number }> = {
+  reddot: { r: 0.018, len: 0.05, lift: 0.04 },
+  holo: { r: 0.022, len: 0.06, lift: 0.046 },
+  "2x": { r: 0.024, len: 0.135, lift: 0.05 },
+  "3x": { r: 0.027, len: 0.15, lift: 0.052 },
+  "4x": { r: 0.029, len: 0.165, lift: 0.055 },
+  "8x": { r: 0.033, len: 0.19, lift: 0.055 },
+};
+
+/** Folded flip-up backup sights lying flush on the rail while an optic is fitted. */
+function foldedBuis(railY: number, zRear: number, zFront: number): Geo[] {
+  return [
+    box(0.03, 0.014, 0.05, GUN_METAL, [0, railY + 0.006, zRear]),
+    box(0.03, 0.014, 0.05, GUN_METAL, [0, railY + 0.006, zFront]),
+  ];
+}
+
+/** Simple painted optic housing for third-person models (first person uses the hollow buildOptic). */
+function opticHousing(railY: number, zc: number, optic: OpticId): Geo[] {
+  if (optic === "iron") return [];
+  const t = OPTIC_TUBES[optic];
+  const x90: V3 = [Math.PI / 2, 0, 0];
+  const cy = railY + t.lift;
+  const mountH = Math.max(0.008, t.lift - t.r * 0.35);
+  return [
+    box(0.026, mountH, Math.min(0.075, t.len * 0.55), GUN_DARK, [0, railY + mountH / 2, zc]),
+    cyl(t.r, t.r * 0.96, t.len, GUN_DARK, [0, cy, zc], x90, 14),
+    cyl(t.r * 0.9, t.r * 0.9, 0.005, 0x35566b, [0, cy, zc - t.len / 2 + 0.003], x90, 14),
+    cyl(t.r * 0.85, t.r * 0.85, 0.005, 0x1c2229, [0, cy, zc + t.len / 2 - 0.003], x90, 14),
+  ];
+}
+
+const gunCache = new Map<string, Geo>();
+
+/**
+ * Painted gun body in gun space (+Z toward the muzzle), built for the fitted
+ * optic: iron sights exist only with optic="iron" (otherwise folded backups
+ * lie flat so nothing pokes into the lens); bare=true omits the optic
+ * housing because the first-person hollow optic group replaces it.
+ */
+export function gunGeometry(id: WeaponId, optic: OpticId = "iron", bare = false): Geo {
+  const key = `${id}|${optic}|${bare ? 1 : 0}`;
+  let g = gunCache.get(key);
   if (g) return g;
   const x90: V3 = [Math.PI / 2, 0, 0];
+  const sight = GUN_SIGHTS[id];
+  const irons = optic === "iron";
+  const top: Geo[] = irons ? [] : foldedBuis(sight.railY, sight.opticZ - 0.035, sight.opticZ + 0.035);
+  if (!bare && !irons) {
+    if (id === "sniper" && optic === "8x") {
+      top.push(
+        cyl(0.037, 0.037, 0.28, GUN_DARK, [0, 0.125, 0.02], x90, 10),
+        cyl(0.05, 0.045, 0.07, GUN_DARK, [0, 0.125, 0.18], x90, 10),
+        cyl(0.046, 0.042, 0.06, GUN_DARK, [0, 0.125, -0.13], x90, 10),
+        box(0.025, 0.05, 0.03, GUN_DARK, [0, 0.08, -0.06]),
+        box(0.025, 0.05, 0.03, GUN_DARK, [0, 0.08, 0.1]),
+      );
+    } else {
+      top.push(...opticHousing(sight.railY, sight.opticZ, optic));
+    }
+  }
   if (id === "rifle") {
     g = merge([
       box(0.075, 0.11, 0.42, GUN_DARK, [0, 0, 0]),
@@ -194,9 +288,14 @@ export function gunGeometry(id: WeaponId): Geo {
       box(0.06, 0.085, 0.2, 0x6e6248, [0, -0.01, -0.3]),
       box(0.066, 0.15, 0.045, GUN_DARK, [0, -0.035, -0.41]),
       box(0.05, 0.028, 0.09, GUN_METAL, [0, 0.068, 0]),
-      box(0.012, 0.042, 0.028, GUN_METAL, [0.027, 0.098, -0.01]),
-      box(0.012, 0.042, 0.028, GUN_METAL, [-0.027, 0.098, -0.01]),
-      box(0.01, 0.062, 0.016, GUN_METAL, [0, 0.084, 0.42]),
+      ...top,
+      ...(irons
+        ? [
+            box(0.012, 0.042, 0.028, GUN_METAL, [0.027, 0.098, -0.01]),
+            box(0.012, 0.042, 0.028, GUN_METAL, [-0.027, 0.098, -0.01]),
+            box(0.01, 0.062, 0.016, GUN_METAL, [0, 0.084, 0.42]),
+          ]
+        : []),
     ]);
   } else if (id === "smg") {
     g = merge([
@@ -208,9 +307,14 @@ export function gunGeometry(id: WeaponId): Geo {
       box(0.045, 0.05, 0.2, GUN_METAL, [0, 0.01, -0.26]),
       box(0.05, 0.13, 0.04, GUN_DARK, [0, -0.02, -0.37]),
       box(0.045, 0.025, 0.07, GUN_METAL, [0, 0.072, 0]),
-      box(0.011, 0.04, 0.024, GUN_METAL, [0.024, 0.102, -0.008]),
-      box(0.011, 0.04, 0.024, GUN_METAL, [-0.024, 0.102, -0.008]),
-      box(0.01, 0.055, 0.015, GUN_METAL, [0, 0.09, 0.3]),
+      ...top,
+      ...(irons
+        ? [
+            box(0.011, 0.04, 0.024, GUN_METAL, [0.024, 0.102, -0.008]),
+            box(0.011, 0.04, 0.024, GUN_METAL, [-0.024, 0.102, -0.008]),
+            box(0.01, 0.055, 0.015, GUN_METAL, [0, 0.09, 0.3]),
+          ]
+        : []),
     ]);
   } else if (id === "shotgun") {
     g = merge([
@@ -221,9 +325,14 @@ export function gunGeometry(id: WeaponId): Geo {
       box(0.05, 0.13, 0.065, GUN_DARK, [0, -0.11, -0.12], [0.3, 0, 0]),
       box(0.065, 0.11, 0.24, GUN_DARK, [0, -0.02, -0.3]),
       box(0.045, 0.025, 0.07, GUN_METAL, [0, 0.067, 0.02]),
-      box(0.011, 0.04, 0.024, GUN_METAL, [0.024, 0.097, 0.012]),
-      box(0.011, 0.04, 0.024, GUN_METAL, [-0.024, 0.097, 0.012]),
-      box(0.012, 0.052, 0.014, GUN_METAL, [0, 0.089, 0.54]),
+      ...top,
+      ...(irons
+        ? [
+            box(0.011, 0.04, 0.024, GUN_METAL, [0.024, 0.097, 0.012]),
+            box(0.011, 0.04, 0.024, GUN_METAL, [-0.024, 0.097, 0.012]),
+            box(0.012, 0.052, 0.014, GUN_METAL, [0, 0.089, 0.54]),
+          ]
+        : []),
     ]);
   } else {
     g = merge([
@@ -231,17 +340,88 @@ export function gunGeometry(id: WeaponId): Geo {
       box(0.065, 0.13, 0.27, GUN_WOOD, [0, -0.055, -0.32], [-0.12, 0, 0]),
       box(0.06, 0.06, 0.3, GUN_METAL, [0, 0.04, 0.02]),
       cyl(0.017, 0.017, 0.58, GUN_METAL, [0, 0.03, 0.66], x90),
-      cyl(0.037, 0.037, 0.28, GUN_DARK, [0, 0.125, 0.02], x90, 10),
-      cyl(0.05, 0.045, 0.07, GUN_DARK, [0, 0.125, 0.18], x90, 10),
-      cyl(0.046, 0.042, 0.06, GUN_DARK, [0, 0.125, -0.13], x90, 10),
-      box(0.025, 0.05, 0.03, GUN_DARK, [0, 0.08, -0.06]),
-      box(0.025, 0.05, 0.03, GUN_DARK, [0, 0.08, 0.1]),
       cyl(0.012, 0.012, 0.1, GUN_METAL, [-0.07, 0.02, -0.04], [0, 0, Math.PI / 2]),
       ball(0.025, GUN_METAL, [-0.125, 0.02, -0.04]),
+      ...top,
+      ...(irons
+        ? [
+            box(0.012, 0.05, 0.014, GUN_METAL, [0, 0.09, 0.5]),
+            box(0.032, 0.03, 0.02, GUN_METAL, [0, 0.085, -0.08]),
+          ]
+        : []),
     ]);
   }
-  gunCache.set(id, g);
+  gunCache.set(key, g);
   return g;
+}
+
+/**
+ * First-person hollow optic: open-ended tube + slim bezel rings + tinted lens
+ * + glowing reticle quad, with the sightAnchor dead-centre in the lens. The
+ * group origin sits on the weapon's rail top; the returned anchor (in the
+ * group's local space) is what local.ts centres on screen at the optic's
+ * eye relief. Iron returns an empty group anchored at the front-post tip.
+ */
+export function buildOptic(id: WeaponId, optic: OpticId): { group: THREE.Group; sightAnchor: THREE.Object3D } {
+  const group = new THREE.Group();
+  const sight = GUN_SIGHTS[id];
+  const sightAnchor = new THREE.Object3D();
+  if (optic === "iron") {
+    sightAnchor.position.set(sight.iron[0], sight.iron[1], sight.iron[2]);
+    group.add(sightAnchor);
+    return { group, sightAnchor };
+  }
+  const t = OPTIC_TUBES[optic];
+  const cy = t.lift;
+  group.position.set(0, sight.railY, sight.opticZ);
+  const housingMat = new THREE.MeshStandardMaterial({ color: 0x1b1e22, roughness: 0.45, metalness: 0.65 });
+  const rimMat = new THREE.MeshStandardMaterial({ color: 0x2a2f36, roughness: 0.35, metalness: 0.75 });
+  // rail riser (never reaches the lens centre)
+  const mountH = Math.max(0.008, cy - t.r * 0.35);
+  const mount = new THREE.Mesh(new THREE.BoxGeometry(0.026, mountH, Math.min(0.075, t.len * 0.55)), housingMat);
+  mount.position.set(0, mountH / 2, 0);
+  group.add(mount);
+  // hollow outer tube: open-ended + DoubleSide so the inner wall renders dark — never a solid cap
+  const tube = new THREE.Mesh(
+    new THREE.CylinderGeometry(t.r, t.r * 0.96, t.len, 20, 1, true),
+    new THREE.MeshStandardMaterial({ color: 0x15181c, roughness: 0.5, metalness: 0.6, side: THREE.DoubleSide }),
+  );
+  tube.rotation.x = Math.PI / 2;
+  tube.position.set(0, cy, 0);
+  group.add(tube);
+  // slim front/rear bezel rings give the crisp circular optic rim
+  const rearRing = new THREE.Mesh(new THREE.TorusGeometry(t.r, 0.0032, 8, 24), rimMat);
+  rearRing.position.set(0, cy, t.len / 2);
+  const frontRing = new THREE.Mesh(new THREE.TorusGeometry(t.r * 0.96, 0.003, 8, 24), rimMat);
+  frontRing.position.set(0, cy, -t.len / 2);
+  group.add(rearRing, frontRing);
+  // lightly tinted clear lens glass
+  const lens = new THREE.Mesh(
+    new THREE.CircleGeometry(t.r * 0.94, 24),
+    new THREE.MeshBasicMaterial({ color: 0x9fd0ff, transparent: true, opacity: 0.1, depthWrite: false, side: THREE.DoubleSide }),
+  );
+  lens.position.set(0, cy, -t.len * 0.16);
+  lens.renderOrder = 5;
+  group.add(lens);
+  // glowing reticle centred exactly on the anchor
+  const retKind = optic === "reddot" ? "dot" : optic === "holo" ? "holo" : optic === "2x" ? "2x" : "mil";
+  const reticle = new THREE.Mesh(
+    new THREE.PlaneGeometry(t.r * 1.85, t.r * 1.85),
+    new THREE.MeshBasicMaterial({
+      map: Tex.reticleTexture(retKind),
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+    }),
+  );
+  reticle.rotation.y = Math.PI;
+  reticle.position.set(0, cy, -t.len * 0.1);
+  reticle.renderOrder = 6;
+  group.add(reticle);
+  sightAnchor.position.set(0, cy, 0);
+  group.add(sightAnchor);
+  return { group, sightAnchor };
 }
 
 export const characterMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82, metalness: 0.05 });
@@ -365,8 +545,8 @@ export function createAirdropCrate() {
   return mesh;
 }
 
-export type LootType = "ammo" | "medkit" | "armor" | "helmet" | "frag" | "smoke" | "plate" | "stim" | "gasmask";
-export const LOOT_COLORS: Record<LootType, number> = { ammo: 0xf2b41e, medkit: 0xff4a4a, armor: 0x48a8ff, helmet: 0x8fe06a, frag: 0xff8a1f, smoke: 0xd8d8d8, plate: 0x6fb7ff, stim: 0x35e0ff, gasmask: 0xb8e62e };
+export type LootType = "ammo" | "medkit" | "armor" | "helmet" | "frag" | "smoke" | "plate" | "stim" | "gasmask" | "cash" | "trophy";
+export const LOOT_COLORS: Record<LootType, number> = { ammo: 0xf2b41e, medkit: 0xff4a4a, armor: 0x48a8ff, helmet: 0x8fe06a, frag: 0xff8a1f, smoke: 0xd8d8d8, plate: 0x6fb7ff, stim: 0x35e0ff, gasmask: 0xb8e62e, cash: 0x7dff6a, trophy: 0x53d8ff };
 
 const lootCache = new Map<LootType, Geo>();
 const ringGeometry = new THREE.RingGeometry(0.46, 0.6, 28);
@@ -432,6 +612,19 @@ export function createLoot(type: LootType) {
         cyl(0.09, 0.09, 0.14, 0x8a9296, [-0.16, 0.14, 0.1]),
         cyl(0.09, 0.09, 0.14, 0x8a9296, [0.16, 0.14, 0.1]),
       ]);
+    } else if (type === "cash") {
+      geo = merge([
+        box(0.5, 0.09, 0.26, 0x3f9e4d, [0, 0.1, 0]),
+        box(0.48, 0.08, 0.24, 0x57b964, [0.02, 0.18, 0]),
+        box(0.46, 0.08, 0.22, 0x3f9e4d, [-0.02, 0.26, 0.01]),
+        cyl(0.09, 0.09, 0.05, 0xf2c230, [0.18, 0.33, 0.02]),
+      ]);
+    } else if (type === "trophy") {
+      geo = merge([
+        cyl(0.24, 0.3, 0.22, 0x2c3844, [0, 0.11, 0]),
+        paint(new THREE.SphereGeometry(0.2, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.55).translate(0, 0.2, 0), 0x53d8ff),
+        cyl(0.02, 0.02, 0.34, 0x8a9296, [0.14, 0.42, 0]),
+      ]);
     } else if (type === "plate") {
       geo = merge([
         box(0.34, 0.4, 0.08, 0x3f5a78, [0, 0.22, 0]),
@@ -471,35 +664,163 @@ export function createLoot(type: LootType) {
   return group;
 }
 
-export function createBuggy() {
-  const paintJob = 0xb5872c;
-  const x90: V3 = [0, 0, Math.PI / 2];
-  const geo = merge([
-    box(1.7, 0.35, 3.0, paintJob, [0, 0.65, 0]),
-    box(1.5, 0.35, 0.8, paintJob, [0, 0.92, 1.05]),
-    box(1.6, 0.5, 0.5, 0x3b3f36, [0, 1.0, -1.2]),
-    box(0.55, 0.12, 0.55, 0x222222, [0, 0.9, -0.35]),
-    box(0.55, 0.6, 0.12, 0x222222, [0, 1.2, -0.65]),
-    ...[-0.8, 0.8].flatMap((x) => [
-      box(0.09, 1.15, 0.09, 0x2a2a2a, [x, 1.4, -0.85]),
-      box(0.09, 0.9, 0.09, 0x2a2a2a, [x, 1.3, 0.55], [-0.35, 0, 0]),
-      box(0.09, 0.09, 1.35, 0x2a2a2a, [x, 1.95, -0.2]),
-    ]),
-    box(1.7, 0.09, 0.09, 0x2a2a2a, [0, 1.95, -0.85]),
-    box(1.7, 0.09, 0.09, 0x2a2a2a, [0, 1.95, 0.45]),
-    cyl(0.22, 0.22, 0.05, 0x222222, [0, 1.22, 0.45], [1.2, 0, 0], 12),
-    ...[-1, 1].flatMap((sx) =>
-      [-1.05, 1.1].flatMap((z) => [
-        cyl(0.48, 0.48, 0.34, 0x151515, [sx * 0.98, 0.48, z], x90, 14),
-        cyl(0.2, 0.2, 0.36, 0x9a9a9a, [sx * 0.99, 0.48, z], x90, 8),
-      ]),
-    ),
-    box(0.3, 0.16, 0.05, 0xfff2b0, [-0.5, 0.95, 1.47]),
-    box(0.3, 0.16, 0.05, 0xfff2b0, [0.5, 0.95, 1.47]),
-  ]);
-  const mesh = new THREE.Mesh(geo, characterMaterial);
+/** One spinnable wheel: a Group whose rotation.x rolls it, tyre + hub merged. */
+function vehicleWheel(r: number, w: number) {
+  const spin = new THREE.Group();
+  const tyre = paint(new THREE.CylinderGeometry(r, r, w, 14).rotateZ(Math.PI / 2), 0x171717);
+  const hub = paint(new THREE.CylinderGeometry(r * 0.45, r * 0.45, w + 0.03, 8).rotateZ(Math.PI / 2), 0x8f8f8a);
+  const mesh = new THREE.Mesh(merge([tyre, hub]), characterMaterial);
   mesh.castShadow = true;
-  mesh.receiveShadow = true;
-  mesh.rotation.order = "YXZ";
-  return mesh;
+  spin.add(mesh);
+  return spin;
+}
+
+function vehicleFinish(group: THREE.Group, spin: THREE.Group[], steer: THREE.Group[], bars: THREE.Group[] = []) {
+  group.rotation.order = "YXZ";
+  group.userData.spin = spin;
+  group.userData.steer = steer;
+  group.userData.bars = bars;
+  group.traverse((o) => {
+    if (o instanceof THREE.Mesh) {
+      o.castShadow = true;
+      o.receiveShadow = true;
+    }
+  });
+  return group;
+}
+
+/** Quad bike: rider up front, exposed standing gunner on the rear rack. */
+export function createATV() {
+  const paintJob = 0x9a8548; // desert tan
+  const dark = 0x2c2c28;
+  const mat = characterMaterial.clone();
+  const body = new THREE.Mesh(
+    merge([
+      box(1.02, 0.09, 1.35, dark, [0, 0.4, 0]), // floorboards
+      box(0.8, 0.4, 0.75, paintJob, [0, 0.72, 0.6], [-0.15, 0, 0]), // front cowl
+      box(0.72, 0.05, 0.42, dark, [0, 0.94, 0.92]), // front rack
+      box(0.44, 0.2, 0.5, paintJob, [0, 0.86, 0.18]), // tank
+      box(0.48, 0.18, 0.95, 0x37302a, [0, 0.88, -0.28]), // saddle
+      box(0.7, 0.35, 0.5, paintJob, [0, 0.62, -0.85]), // rear body
+      box(0.88, 0.06, 0.6, dark, [0, 0.82, -0.95]), // rear rack (gunner stands here)
+      box(0.26, 0.07, 0.8, paintJob, [-0.52, 0.66, 0.72]),
+      box(0.26, 0.07, 0.8, paintJob, [0.52, 0.66, 0.72]),
+      box(0.26, 0.07, 0.8, paintJob, [-0.52, 0.66, -0.72]),
+      box(0.26, 0.07, 0.8, paintJob, [0.52, 0.66, -0.72]),
+      box(0.3, 0.14, 0.05, 0xfff2b0, [0, 0.82, 1.0], [-0.15, 0, 0]), // headlight
+      box(0.7, 0.08, 0.08, dark, [0, 0.52, 1.14]), // bullbar
+      box(0.08, 0.3, 0.08, dark, [-0.3, 0.62, 1.1]),
+      box(0.08, 0.3, 0.08, dark, [0.3, 0.62, 1.1]),
+      cyl(0.04, 0.05, 0.45, 0x8a8a8a, [0.3, 0.55, -1.05], [Math.PI / 2, 0, 0], 8), // exhaust
+    ]),
+    mat,
+  );
+  const group = new THREE.Group();
+  group.add(body);
+  const spin: THREE.Group[] = [];
+  const steer: THREE.Group[] = [];
+  for (const [x, z, front] of [[0.52, 0.72, true], [-0.52, 0.72, true], [0.52, -0.72, false], [-0.52, -0.72, false]] as const) {
+    const w = vehicleWheel(0.34, 0.24);
+    // wheels share the charrable material
+    (w.children[0] as THREE.Mesh).material = mat;
+    w.position.set(x, 0.34, z);
+    if (front) {
+      const pivot = new THREE.Group();
+      pivot.position.copy(w.position);
+      w.position.set(0, 0, 0);
+      pivot.add(w);
+      group.add(pivot);
+      steer.push(pivot);
+    } else {
+      group.add(w);
+    }
+    spin.push(w);
+  }
+  // handlebar yaws with the steering, like the front wheels
+  const bars = new THREE.Group();
+  bars.position.set(0, 0.98, 0.5);
+  const stem = new THREE.Mesh(paint(new THREE.CylinderGeometry(0.035, 0.035, 0.42, 8), dark), mat);
+  stem.position.set(0, 0.05, 0.02);
+  stem.rotation.x = 0.3;
+  const bar = new THREE.Mesh(paint(new THREE.BoxGeometry(0.66, 0.05, 0.05), dark), mat);
+  bar.position.set(0, 0.2, -0.05);
+  bars.add(stem, bar);
+  for (const sx of [-0.33, 0.33] as const) {
+    const grip = new THREE.Mesh(paint(new THREE.BoxGeometry(0.14, 0.06, 0.06), 0x171717), mat);
+    grip.position.set(sx, 0.2, -0.05);
+    bars.add(grip);
+  }
+  group.add(bars);
+  return vehicleFinish(group, spin, steer, [bars]);
+}
+
+/** 4-seat soft-top SUV: open window apertures between pillars for lean-outs. */
+export function createSUV() {
+  const paintJob = 0x5d6a58; // sage green-grey
+  const dark = 0x23261f;
+  const seatC = 0x3d3a30;
+  const mat = characterMaterial.clone();
+  const parts = [
+    box(1.9, 0.55, 4.3, paintJob, [0, 0.68, 0]), // lower body
+    box(1.84, 0.18, 1.15, paintJob, [0, 1.0, 1.6], [-0.06, 0, 0]), // hood
+    box(1.95, 0.28, 0.18, dark, [0, 0.5, 2.2]), // bumpers
+    box(1.95, 0.28, 0.18, dark, [0, 0.52, -2.2]),
+    box(1.2, 0.3, 0.06, 0x1e2120, [0, 0.82, 2.16]), // grille
+    box(0.34, 0.16, 0.05, 0xfff2b0, [-0.68, 0.84, 2.16]), // headlights
+    box(0.34, 0.16, 0.05, 0xfff2b0, [0.68, 0.84, 2.16]),
+    box(0.3, 0.14, 0.05, 0xb03a30, [-0.72, 0.85, -2.16]), // taillights
+    box(0.3, 0.14, 0.05, 0xb03a30, [0.72, 0.85, -2.16]),
+    box(0.06, 0.2, 2.6, dark, [-0.97, 0.42, 0]), // rocker steps
+    box(0.06, 0.2, 2.6, dark, [0.97, 0.42, 0]),
+    // cabin pillars (open apertures between them = the lean-out windows)
+    box(0.09, 0.95, 0.09, paintJob, [-0.86, 1.42, 1.18], [0.38, 0, 0]), // A-pillars
+    box(0.09, 0.95, 0.09, paintJob, [0.86, 1.42, 1.18], [0.38, 0, 0]),
+    box(0.08, 0.82, 0.08, paintJob, [-0.9, 1.4, -0.05]), // B-pillars
+    box(0.08, 0.82, 0.08, paintJob, [0.9, 1.4, -0.05]),
+    box(0.1, 0.85, 0.16, paintJob, [-0.88, 1.4, -1.62]), // C-pillars
+    box(0.1, 0.85, 0.16, paintJob, [0.88, 1.4, -1.62]),
+    box(1.84, 0.09, 2.85, paintJob, [0, 1.82, -0.22]), // roof
+    box(0.05, 0.05, 2.2, dark, [-0.7, 1.9, -0.22]), // roof rails
+    box(0.05, 0.05, 2.2, dark, [0.7, 1.9, -0.22]),
+    box(1.7, 0.22, 0.4, dark, [0, 1.05, 1.22]), // dash
+    cyl(0.19, 0.19, 0.04, 0x1c1c1c, [0.48, 1.12, 1.02], [1.1, 0, 0], 12), // steering wheel
+    box(0.3, 0.3, 0.9, dark, [0, 0.85, 0.55]), // console
+    // front seats (cushion + backrest)
+    box(0.56, 0.16, 0.55, seatC, [-0.48, 0.78, 0.8]),
+    box(0.56, 0.62, 0.14, seatC, [-0.48, 1.08, 0.52], [-0.12, 0, 0]),
+    box(0.56, 0.16, 0.55, seatC, [0.48, 0.78, 0.8]),
+    box(0.56, 0.62, 0.14, seatC, [0.48, 1.08, 0.52], [-0.12, 0, 0]),
+    // rear bench
+    box(1.5, 0.18, 0.55, seatC, [0, 0.78, -0.8]),
+    box(1.5, 0.6, 0.14, seatC, [0, 1.08, -1.08], [-0.12, 0, 0]),
+    box(0.16, 0.1, 0.04, dark, [-1.02, 1.32, 1.15]), // mirrors
+    box(0.16, 0.1, 0.04, dark, [1.02, 1.32, 1.15]),
+    cyl(0.045, 0.045, 0.3, 0x8a8a8a, [-0.7, 0.32, -2.25], [Math.PI / 2, 0, 0], 8), // exhaust
+  ];
+  const body = new THREE.Mesh(merge(parts), mat);
+  const group = new THREE.Group();
+  group.add(body);
+  const spin: THREE.Group[] = [];
+  const steer: THREE.Group[] = [];
+  for (const [x, z, front] of [[0.82, 1.42, true], [-0.82, 1.42, true], [0.82, -1.42, false], [-0.82, -1.42, false]] as const) {
+    const w = vehicleWheel(0.42, 0.3);
+    (w.children[0] as THREE.Mesh).material = mat;
+    w.position.set(x, 0.42, z);
+    if (front) {
+      const pivot = new THREE.Group();
+      pivot.position.copy(w.position);
+      w.position.set(0, 0, 0);
+      pivot.add(w);
+      group.add(pivot);
+      steer.push(pivot);
+    } else {
+      group.add(w);
+    }
+    spin.push(w);
+  }
+  // rear-mounted spare
+  const spare = new THREE.Mesh(paint(new THREE.CylinderGeometry(0.4, 0.4, 0.24, 14).rotateX(Math.PI / 2), 0x171717), mat);
+  spare.position.set(0, 0.95, -2.32);
+  group.add(spare);
+  return vehicleFinish(group, spin, steer);
 }

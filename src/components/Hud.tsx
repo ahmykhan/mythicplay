@@ -1,5 +1,5 @@
 import { useCallback } from "react";
-import { OPTICS, WEAPONS } from "../game/config";
+import { BUY_MENU, BUY_PRICES, OPTICS, WEAPONS, type BuyItemId } from "../game/config";
 import type { Game } from "../game/engine";
 import type { HudState } from "../game/store";
 import { cn } from "../utils/cn";
@@ -60,6 +60,21 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
   const damageRef = useCallback((el: HTMLDivElement | null) => { game.overlay.damage = el; }, [game]);
   const pingsRef = useCallback((el: HTMLDivElement | null) => { game.overlay.pings = el; }, [game]);
   const gasmaskRef = useCallback((el: HTMLCanvasElement | null) => { game.overlay.gasmask = el; }, [game]);
+  const gasHazeRef = useCallback((el: HTMLCanvasElement | null) => { game.overlay.gasHaze = el; }, [game]);
+  const vehRef = useCallback((el: HTMLCanvasElement | null) => { game.overlay.veh = el; }, [game]);
+
+  const buyState = (id: BuyItemId): string | null => {
+    if (hud.cash < BUY_PRICES[id]) return "INSUFFICIENT CASH";
+    switch (id) {
+      case "plate": return hud.plates >= 8 ? "PLATES FULL" : null;
+      case "gasmask": return hud.gasMask >= 11 ? "FITTED" : null;
+      case "selfrevive": return hud.hasSelfRevive ? "CARRIED" : null;
+      case "uav": return hud.uavCharges >= 3 ? "MAX STACK" : null;
+      case "counter": return hud.counterActive ? "ONLINE" : null;
+      case "redeploy": return !hud.duos ? "DUOS ONLY" : !hud.redeployReady ? "NO DEAD SQUADMATE" : null;
+      default: return null;
+    }
+  };
 
   const minimap = (
     <button
@@ -142,7 +157,9 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
 
       <div ref={tagsRef} className="absolute inset-0" />
       <div ref={pingsRef} className="absolute inset-0 overflow-hidden" />
+      <canvas ref={gasHazeRef} className="absolute inset-0 h-full w-full" />
       <canvas ref={gasmaskRef} className="absolute inset-0 h-full w-full" />
+      <canvas ref={vehRef} className="absolute inset-0 h-full w-full" />
       <div ref={dmgRef} className="absolute inset-0">
         {Array.from({ length: 14 }, (_, i) => (
           <span key={i} className="dmgnum" />
@@ -158,10 +175,20 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
           }}
         >
           <div
-            className="scope-lens absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2"
-            style={{ width: `${OPTICS[hud.optic].lens}vmin`, height: `${OPTICS[hud.optic].lens}vmin` }}
+            className="scope-lens absolute left-1/2 top-1/2"
+            style={{
+              width: `${OPTICS[hud.optic].lens}vmin`,
+              height: `${OPTICS[hud.optic].lens}vmin`,
+              transform: `translate(calc(-50% + ${hud.scopeSwayX.toFixed(1)}px), calc(-50% + ${hud.scopeSwayY.toFixed(1)}px))`,
+            }}
           />
-          <svg className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2" width={`${OPTICS[hud.optic].lens}vmin`} height={`${OPTICS[hud.optic].lens}vmin`} viewBox="0 0 100 100">
+          <svg
+            className="absolute left-1/2 top-1/2"
+            style={{ transform: `translate(calc(-50% + ${hud.scopeSwayX.toFixed(1)}px), calc(-50% + ${hud.scopeSwayY.toFixed(1)}px))` }}
+            width={`${OPTICS[hud.optic].lens}vmin`}
+            height={`${OPTICS[hud.optic].lens}vmin`}
+            viewBox="0 0 100 100"
+          >
             <g stroke="rgba(0,0,0,0.85)" strokeWidth="0.3">
               <line x1="0" y1="50" x2="42" y2="50" />
               <line x1="58" y1="50" x2="100" y2="50" />
@@ -184,30 +211,26 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
       <div
         ref={crosshairRef}
         data-target="0"
-        className={cn(
-          "crosshair",
-          weapon === "shotgun" && "crosshair-ring",
-          (hud.scoped || hud.aiming || !onFoot || hud.downed >= 0) && "opacity-0",
-        )}
+        className={cn("crosshair", weapon === "shotgun" && "crosshair-ring")}
+        style={{
+          opacity:
+            hud.scoped || !onFoot || hud.downed >= 0
+              ? 0
+              : Math.min(1, Math.max(0, 1 - (hud.aimK - 0.35) / 0.35)),
+        }}
       >
         <i /><i /><i /><i /><b />
       </div>
 
-      {onFoot && hud.aiming && !hud.scoped && hud.downed < 0 && OPTICS[hud.optic].overlay === "dot" && (
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-          <div className="reddot">
-            <span />
-          </div>
-        </div>
-      )}
-      {onFoot && hud.aiming && !hud.scoped && hud.downed < 0 && OPTICS[hud.optic].overlay === "holo" && (
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-          <svg width="68" height="68" viewBox="0 0 64 64" className="opacity-90">
-            <circle cx="32" cy="32" r="15" fill="none" stroke="#ff5040" strokeWidth="2.5" />
-            <circle cx="32" cy="32" r="2.2" fill="#ff5040" />
-            <path d="M32 1v11M32 52v11M1 32h11M52 32h11" stroke="#ff5040" strokeWidth="2" />
-          </svg>
-        </div>
+      {/* 2x: clean look-through the hollow 3D tube — only a whisper of edge vignette */}
+      {onFoot && hud.aiming && !hud.scoped && hud.downed < 0 && hud.optic === "2x" && (
+        <div
+          className="pointer-events-none absolute inset-0"
+          style={{
+            opacity: hud.aimK * 0.6,
+            background: "radial-gradient(circle at 50% 50%, transparent 58%, rgba(0,0,0,0.34) 100%)",
+          }}
+        />
       )}
 
       {hud.marker && (
@@ -326,7 +349,8 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
               })}
             </ul>
           )}
-          {hud.uavActive && <div className="mt-1 rounded-sm bg-[#0d3b22]/80 px-2 py-0.5 text-xs font-bold tracking-widest text-[#7dffb0]">UAV ONLINE</div>}
+          {hud.uavActive && <div className="mt-1 rounded-sm bg-[#0d3b22]/80 px-2 py-0.5 text-xs font-bold tracking-widest text-[#7dffb0]">{hud.advancedUav ? "ADVANCED UAV" : "UAV ONLINE"}</div>}
+          {hud.counterActive && <div className="mt-1 rounded-sm bg-[#3b1d0d]/80 px-2 py-0.5 text-xs font-bold tracking-widest text-[#ffb45a]">COUNTER-UAV</div>}
           {hud.stimActive && <div className="rounded-sm bg-[#07303b]/80 px-2 py-0.5 text-xs font-bold tracking-widest text-[#4df3ff]">STIM SURGE</div>}
           {hud.spectating && <div className="mt-1 rounded-sm bg-black/55 px-2 py-0.5 text-xs font-bold tracking-widest text-[#2ee6ff]">SPECTATING {hud.spectating}</div>}
         </div>
@@ -362,8 +386,8 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
         {touch && <div className="flex w-full justify-center gap-1">{weaponCards}</div>}
 
         <div className="text-shadow flex items-baseline gap-2 leading-none">
-          <span className={cn("font-display text-4xl sm:text-5xl short:text-3xl", ammo.mag <= def.mag * 0.25 && "text-[#ff6a55]")}>{ammo.mag}</span>
-          <span className="font-display text-xl text-white/65">/ {ammo.reserve}</span>
+          <span className={cn("ammo-num text-4xl sm:text-5xl short:text-3xl", ammo.mag <= def.mag * 0.25 && "text-[#ff6a55]")}>{ammo.mag}</span>
+          <span className="ammo-num text-xl text-white/65">/ {ammo.reserve}</span>
           <span className="text-[11px] font-bold tracking-[0.2em] text-white/60">{def.mode}</span>
           {touch && <span className="ml-1 min-w-0 self-center [width:92px]">{nadeCard}</span>}
         </div>
@@ -372,7 +396,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
         {hud.feed.length > 0 && (
           <ul className="mb-1 flex flex-col items-start gap-1">
             {hud.feed.map((f) => (
-              <li key={f.id} className="feed flex items-center gap-1.5 whitespace-nowrap rounded-sm bg-black/55 px-2 py-0.5 text-xs font-semibold sm:text-sm">
+              <li key={f.id} className="feed flex items-center gap-1.5 whitespace-nowrap rounded-sm bg-black/55 px-2 py-0.5 text-xs font-semibold sm:text-sm" style={{ borderLeft: "3px solid #f2a900" }}>
                 <span className={f.killer === "You" ? "text-pubg" : "text-[#ffb4a8]"}>{f.killer}</span>
                 <span className="text-white/60">[{f.weapon}] eliminated</span>
                 {f.headshot && <span className="text-[#ff6a55]">◉</span>}
@@ -393,6 +417,19 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
             {hud.plates}
             {!touch && <kbd className="ml-0.5 rounded bg-white/15 px-1 text-[10px]">4</kbd>}
           </div>
+          <div className="flex items-center gap-1 rounded-sm bg-black/55 px-1.5 py-1 text-sm font-bold text-[#7dff6a]">
+            ${hud.cash.toLocaleString()}
+          </div>
+          {hud.trophies > 0 && (
+            <button
+              type="button"
+              onClick={() => game.input.press("trophy")}
+              className="pointer-events-auto flex items-center gap-1 rounded-sm bg-black/55 px-1.5 py-1 text-sm font-bold text-[#53d8ff]"
+            >
+              TROPHY ×{hud.trophies}
+              {!touch && <kbd className="ml-0.5 rounded bg-white/15 px-1 text-[10px]">N</kbd>}
+            </button>
+          )}
           {hud.stims > 0 && (
             <div className="flex items-center gap-1 rounded-sm bg-black/55 px-1.5 py-1 text-sm font-bold text-[#4df3ff]">
               STIM ×{hud.stims}
@@ -401,7 +438,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
           )}
           {hud.uavCharges > 0 && !hud.uavActive && (
             <div className="flex items-center gap-1 rounded-sm bg-black/55 px-1.5 py-1 text-sm font-bold text-[#7dffb0]">
-              UAV
+              UAV ×{hud.uavCharges}
               {!touch && <kbd className="ml-0.5 rounded bg-white/15 px-1 text-[10px]">U</kbd>}
             </div>
           )}
@@ -476,7 +513,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
         <div className="text-shadow absolute bottom-4 left-4 hidden text-xs font-semibold leading-5 text-white/65 lg:block">
           <div><kbd className="key">WASD</kbd> move <kbd className="key">Shift</kbd> sprint (tap lock, double-tap tac-sprint) <kbd className="key">C</kbd> crouch · slide at speed <kbd className="key">Z</kbd> prone</div>
           <div><kbd className="key">LMB</kbd> fire <kbd className="key">RMB</kbd> scope <kbd className="key">X</kbd> stim <kbd className="key">G</kbd> grenade <kbd className="key">Q</kbd><kbd className="key">E</kbd> peek <kbd className="key">R</kbd> reload <kbd className="key">4</kbd> armor plate</div>
-          <div><kbd className="key">G</kbd> throw <kbd className="key">F</kbd> drive <kbd className="key">M</kbd> map <kbd className="key">P</kbd> pause</div>
+          <div><kbd className="key">G</kbd> throw <kbd className="key">F</kbd> drive / buy <kbd className="key">N</kbd> trophy <kbd className="key">M</kbd> map <kbd className="key">P</kbd> pause</div>
         </div>
       )}
 
@@ -524,6 +561,13 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
         </div>
       )}
 
+      {hud.respawnIn >= 0 && (
+        <div className="absolute inset-x-0 top-[28%] text-center">
+          <div className="text-shadow font-display text-5xl tracking-wide text-[#7dff6a]">RESURGENCE</div>
+          <div className="text-shadow mt-1 text-lg font-bold text-white/90">Redeploying in {hud.respawnIn}s</div>
+        </div>
+      )}
+
       {hud.downed >= 0 && (
         <div className="absolute inset-0 flex flex-col items-center justify-center bg-red-900/25">
           <div className="font-display text-6xl text-[#ff6a55]">DOWNED</div>
@@ -561,6 +605,37 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
             <div className="flex justify-between"><span>Smoke grenades</span><span>{hud.smokes}</span></div>
           </div>
           <div className="mt-1 text-[11px] text-white/50">Tab to close</div>
+        </div>
+      )}
+
+      {hud.buyOpen && hud.phase === "playing" && (
+        <div className="pointer-events-auto absolute left-1/2 top-1/2 w-[min(350px,92vw)] -translate-x-1/2 -translate-y-1/2 border border-emerald-300/50 bg-black/85 p-3 shadow-2xl">
+          <div className="flex items-baseline justify-between">
+            <span className="font-display text-xl tracking-wider text-[#7dff6a]">BUY STATION</span>
+            <span className="text-[11px] font-bold tracking-widest text-white/60">{hud.buyStation}</span>
+          </div>
+          <div className="mt-0.5 text-sm font-bold text-[#7dff6a]">${hud.cash.toLocaleString()}</div>
+          <div className="mt-2 space-y-1">
+            {BUY_MENU.map((item) => {
+              const why = buyState(item.id);
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  disabled={!!why}
+                  onClick={() => game.buyItem(item.id)}
+                  className="flex w-full items-center justify-between gap-2 border border-white/15 bg-white/5 px-2 py-1.5 text-left transition-colors hover:border-emerald-300/60 disabled:opacity-40"
+                >
+                  <span>
+                    <span className="block text-sm font-bold text-white">{item.label}</span>
+                    <span className="block text-[11px] font-semibold text-white/55">{item.desc}{why ? ` · ${why}` : ""}</span>
+                  </span>
+                  <span className="font-bold text-emerald-300">${BUY_PRICES[item.id].toLocaleString()}</span>
+                </button>
+              );
+            })}
+          </div>
+          <div className="mt-2 text-[11px] font-bold tracking-widest text-white/45">F TO CLOSE</div>
         </div>
       )}
 

@@ -86,8 +86,14 @@ export interface MapData {
   aliveCount?: number;
   /** UAV sweep phase 0..1 (2.5s cycle), -1 when the UAV is offline */
   uavPhase: number;
-  /** hostile positions revealed by the UAV, with height offset vs the player */
-  foes: { x: number; z: number; dy: number }[];
+  /** hostile positions revealed by the UAV (yaw set only for Advanced UAV) */
+  foes: { x: number; z: number; dy: number; yaw?: number }[];
+  /** Buy Station kiosks, drawn as green $ markers */
+  stations?: { x: number; z: number }[];
+  /** an enemy Counter-UAV is scrambling this minimap (compass stays readable) */
+  scrambled?: boolean;
+  /** match time, for the scramble static */
+  time?: number;
   pois: Poi[];
   /** building/container footprints drawn over the baked map so new structures read clearly */
   footprints?: readonly Footprint[];
@@ -167,6 +173,23 @@ export function drawMinimap(canvas: HTMLCanvasElement, d: MapData, full: boolean
     g.globalAlpha = 1;
   }
 
+  if (d.stations) {
+    g.font = "800 9px sans-serif";
+    g.textAlign = "center";
+    g.textBaseline = "middle";
+    for (const st of d.stations) {
+      const x = sx(st.x);
+      const y = sy(st.z);
+      if (x < -8 || y < -8 || x > w + 8 || y > h + 8) continue;
+      g.fillStyle = "#1d9e57";
+      g.fillRect(x - 5, y - 5, 10, 10);
+      g.strokeStyle = "#0b2e1a";
+      g.strokeRect(x - 5, y - 5, 10, 10);
+      g.fillStyle = "#eafff3";
+      g.fillText("$", x, y + 0.5);
+    }
+  }
+
   if (d.path) {
     g.strokeStyle = "rgba(255,255,255,0.95)";
     g.lineWidth = 2.5;
@@ -235,11 +258,28 @@ export function drawMinimap(canvas: HTMLCanvasElement, d: MapData, full: boolean
       const y = sy(f.z);
       if (x < -8 || x > w + 8 || y < -8 || y > h + 8) continue;
       g.fillStyle = "#ff3b30";
-      g.beginPath();
-      g.arc(x, y, 3.4, 0, Math.PI * 2);
-      g.fill();
-      g.strokeStyle = "#fff";
-      g.stroke();
+      if (f.yaw !== undefined) {
+        // Advanced UAV: a triangle pointing the way the hostile is facing
+        g.save();
+        g.translate(x, y);
+        g.rotate(-f.yaw);
+        g.beginPath();
+        g.moveTo(0, -6.5);
+        g.lineTo(4.6, 5);
+        g.lineTo(0, 2.2);
+        g.lineTo(-4.6, 5);
+        g.closePath();
+        g.fill();
+        g.strokeStyle = "#fff";
+        g.stroke();
+        g.restore();
+      } else {
+        g.beginPath();
+        g.arc(x, y, 3.4, 0, Math.PI * 2);
+        g.fill();
+        g.strokeStyle = "#fff";
+        g.stroke();
+      }
       if (Math.abs(f.dy) > 2.8) {
         g.fillStyle = "#ffd21f";
         g.font = `700 ${full ? 13 : 11}px sans-serif`;
@@ -247,6 +287,25 @@ export function drawMinimap(canvas: HTMLCanvasElement, d: MapData, full: boolean
         g.fillText(f.dy > 0 ? "▲" : "▼", x, y - 7);
       }
     }
+  }
+
+  if (d.scrambled) {
+    // Counter-UAV static: enemy returns smear into noise, friendlies stay put
+    const t = d.time ?? 0;
+    g.fillStyle = "rgba(10,14,10,0.35)";
+    g.fillRect(0, 0, w, h);
+    for (let i = 0; i < 90; i++) {
+      const px = (Math.abs(Math.sin(i * 12.9898 + t * 7.3)) * 43758.5453) % 1;
+      const py = (Math.abs(Math.sin(i * 78.233 + t * 5.1)) * 12543.21) % 1;
+      g.globalAlpha = 0.25 + 0.5 * Math.abs(Math.sin(i * 3.7 + t * 9));
+      g.fillStyle = i % 3 ? "#9be7a0" : "#ff5a4a";
+      g.fillRect(px * w, py * h, 2.2, 2.2);
+    }
+    g.globalAlpha = 1;
+    g.fillStyle = "#ff8a5e";
+    g.font = "800 11px sans-serif";
+    g.textAlign = "center";
+    g.fillText("COUNTER-UAV", w / 2, 14);
   }
 
   g.strokeStyle = "#fff";
@@ -352,6 +411,139 @@ export function drawGasMask(canvas: HTMLCanvasElement, frac: number) {
   g.globalAlpha = 1;
 }
 
+/**
+ * Inside-gas atmosphere on the HUD: olive fog creeping in from the edges with
+ * slow counter-rotating vapor tendrils. Deliberately soft (no cracks/lines
+ * like the damage visor) — this is the air itself, not your mask.
+ */
+export function drawGasHaze(canvas: HTMLCanvasElement, k: number, timeSec: number) {
+  const { g, w, h } = prepare(canvas);
+  if (!w || k <= 0.01) return;
+  const grad = g.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.26, w / 2, h / 2, Math.max(w, h) * 0.72);
+  grad.addColorStop(0, "rgba(122,138,32,0)");
+  grad.addColorStop(0.68, `rgba(122,138,32,${0.1 * k})`);
+  grad.addColorStop(1, `rgba(96,112,24,${0.3 * k})`);
+  g.fillStyle = grad;
+  g.fillRect(0, 0, w, h);
+  const R = Math.min(w, h);
+  g.lineCap = "round";
+  for (let i = 0; i < 5; i++) {
+    const radius = R * (0.3 + 0.07 * i);
+    const start = timeSec * (i % 2 ? -0.11 : 0.13) + i * 1.93;
+    g.strokeStyle = `rgba(166,196,64,${(0.045 + i * 0.012) * k})`;
+    g.lineWidth = 9 + i * 3;
+    g.beginPath();
+    g.arc(w / 2, h / 2, radius, start, start + 1.1 + i * 0.16);
+    g.stroke();
+  }
+  g.globalAlpha = 1;
+}
+
 function clamp01(v: number) {
   return Math.max(0, Math.min(1, v));
+}
+
+export interface VehicleHudState {
+  kind: "atv" | "suv";
+  seat: number;
+  seatCount: number;
+  occupied: boolean[];
+  hpFrac: number;
+  fuelFrac: number;
+  kmh: number;
+  disabled: boolean;
+  burning: boolean;
+}
+
+function rrPath(g: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
+  g.beginPath();
+  g.moveTo(x + r, y);
+  g.lineTo(x + w - r, y);
+  g.arcTo(x + w, y, x + w, y + r, r);
+  g.lineTo(x + w, y + h - r);
+  g.arcTo(x + w, y + h, x + w - r, y + h, r);
+  g.lineTo(x + r, y + h);
+  g.arcTo(x, y + h, x, y + h - r, r);
+  g.lineTo(x, y + r);
+  g.arcTo(x, y, x + r, y, r);
+  g.closePath();
+}
+
+/**
+ * Compact bottom-center vehicle panel while riding: kind, seat pips
+ * (D = driver), hull + fuel bars, and road speed. The hull bar flashes
+ * while the wreck is burning down.
+ */
+export function drawVehicleHud(canvas: HTMLCanvasElement, s: VehicleHudState, timeSec: number) {
+  const { g, w, h } = prepare(canvas);
+  if (!w) return;
+  const pw = 372;
+  const ph = 64;
+  const x = Math.round(w / 2 - pw / 2);
+  const y = Math.round(h - ph - 24);
+  const flash = Math.sin(timeSec * 9) > 0;
+
+  g.fillStyle = "rgba(8,12,8,0.62)";
+  rrPath(g, x, y, pw, ph, 8);
+  g.fill();
+  g.strokeStyle = "rgba(255,255,255,0.16)";
+  g.lineWidth = 1;
+  g.stroke();
+
+  // kind label + seat pips
+  g.textAlign = "left";
+  g.fillStyle = "#e8f0dc";
+  g.font = "700 13px system-ui, sans-serif";
+  g.fillText(s.kind.toUpperCase(), x + 12, y + 19);
+  for (let i = 0; i < s.seatCount; i++) {
+    const px = x + 12 + i * 23;
+    const py = y + 27;
+    g.fillStyle = s.occupied[i] ? "rgba(159,216,74,0.9)" : "rgba(255,255,255,0.10)";
+    rrPath(g, px, py, 19, 19, 4);
+    g.fill();
+    if (i === s.seat) {
+      g.strokeStyle = "#ffffff";
+      g.lineWidth = 1.6;
+      g.stroke();
+    }
+    g.fillStyle = s.occupied[i] ? "#101609" : "rgba(255,255,255,0.55)";
+    g.font = "700 11px system-ui, sans-serif";
+    g.fillText(i === 0 ? "D" : String(i), px + 6, py + 14);
+  }
+
+  // hull + fuel bars
+  const bx = x + 120;
+  const bw = 148;
+  const bar = (by: number, frac: number, color: string) => {
+    g.fillStyle = "rgba(255,255,255,0.12)";
+    rrPath(g, bx, by, bw, 9, 3);
+    g.fill();
+    if (frac > 0.005) {
+      g.fillStyle = color;
+      rrPath(g, bx, by, Math.max(6, bw * Math.min(1, frac)), 9, 3);
+      g.fill();
+    }
+  };
+  g.font = "600 8px system-ui, sans-serif";
+  g.fillStyle = "rgba(255,255,255,0.6)";
+  g.fillText("HULL", bx, y + 12);
+  g.fillText("FUEL", bx, y + 37);
+  const hpColor = s.burning ? (flash ? "#ff4a2c" : "#ffb59a") : s.hpFrac > 0.65 ? "#9fd84a" : s.hpFrac > 0.35 ? "#e8c33a" : s.hpFrac > 0.12 ? "#e07b2a" : "#ff4a2c";
+  bar(y + 16, s.hpFrac, hpColor);
+  bar(y + 41, s.fuelFrac, s.fuelFrac <= 0.12 ? "#c26a3a" : "#e8a33a");
+  if (s.disabled) {
+    g.fillStyle = flash ? "#ff5a3c" : "rgba(255,140,110,0.85)";
+    g.font = "800 10px system-ui, sans-serif";
+    g.fillText(s.burning ? "BURNING — BAIL OUT" : "DISABLED", bx, y + 12 - 0);
+  }
+
+  // road speed
+  g.textAlign = "right";
+  g.fillStyle = "#ffffff";
+  g.font = "800 30px system-ui, sans-serif";
+  g.fillText(String(Math.round(s.kmh)), x + pw - 46, y + 40);
+  g.fillStyle = "rgba(255,255,255,0.65)";
+  g.font = "600 10px system-ui, sans-serif";
+  g.fillText("km/h", x + pw - 12, y + 40);
+  g.textAlign = "left";
 }

@@ -2,14 +2,14 @@ import * as THREE from "three";
 import { Actor, CHUTE, FALL, GROUND, PLANE, bodyHeight, descend, eyeHeight } from "./actor";
 import { WarzonePlateAnimation } from "./plateAnim";
 import type { AudioEngine } from "./audio";
-import { MAX_ARMOR, MOVE, OPTIC_ORDER, OPTICS, PLATE_ARMOR, WEAPONS, WEAPON_OPTICS, WEAPON_ORDER, type LevelConfig, type OpticId, type WeaponId } from "./config";
+import { MAX_ARMOR, MOVE, OPTIC_ORDER, OPTICS, PLATE_ARMOR, WEAPONS, WEAPON_OPTICS, WEAPON_ORDER, type BuyItemId, type LevelConfig, type OpticId, type WeaponId } from "./config";
 import type { Effects } from "./effects";
 import { gunSkinGeometry, type OutfitDef } from "./cosmetics";
-import { createStimViewmodel, MUZZLE_Z } from "./models";
+import { box, buildOptic, createStimViewmodel, merge, MUZZLE_Z } from "./models";
 import type { Action, Input } from "./input";
 import type { LootType } from "./models";
 import { slotOrder, type Loadout } from "./loadout";
-import type { Vehicle } from "./props";
+import { raycastVehicles, seatOccupant, type Vehicle } from "./vehicles";
 import type { Pickups } from "./pickups";
 import type { Nade, Perk, Req } from "./types";
 import { TAU, clamp, damp, lerp, rand, wrapAngle } from "./utils";
@@ -39,7 +39,7 @@ export interface LocalDeps {
   req: (r: Req) => void;
   marker: (kind: "hit" | "head" | "armor") => void;
   dmg: (pos: THREE.Vector3, amount: number, head: boolean) => void;
-  door: (i: number, loud?: boolean) => void;
+  door: (i: number, loud?: boolean, ajar?: boolean) => void;
   pickups?: Pickups;
   say: (title: string, sub: string, tone: "info" | "warn") => void;
   stats: { shots: number; hits: number };
@@ -70,6 +70,8 @@ const perWeapon = (fn: (id: WeaponId) => number) =>
 const smooth = (t: number) => t * t * (3 - 2 * t);
 
 /** Everything that belongs to the person at this device: controls, inventory, camera. */
+const UP_Y = new THREE.Vector3(0, 1, 0);
+
 /** Grip points in gun space (+Z forward), used to place the first-person hands on each weapon. */
 const HAND_RIG: Record<WeaponId, { right: [number, number, number]; left: [number, number, number] }> = {
   rifle: { right: [0, -0.1, -0.11], left: [0, -0.05, 0.2] },
@@ -105,6 +107,12 @@ export class LocalPlayer {
   private slideHoldT = 0;
   private dustT = 0;
   uavT = 0;
+  /** stacked active UAVs: 1 = basic, 3 = Advanced (facing triangles on the map) */
+  uavStack = 0;
+  /** Counter-UAV seconds remaining (mirrored onto the actor for the host) */
+  counterT = 0;
+  /** Trophy System devices carried (N deploys one) */
+  trophies = 1;
   pingState: PingState | null = null;
   /** actor id to orbit after death (killer or last living team-mate); -1 = own corpse */
   spectateId = -1;
@@ -151,7 +159,9 @@ export class LocalPlayer {
   private keyHold = 0;
   private step = 0;
   private orbit = 0;
-  private driveSpeed = 0;
+  /**0..1 how far the local passenger is leaned out of the door/window (vehicle seats) */
+  leanAlpha = 0;
+  private leanToggle = false;
   private firing = false;
   private sprintTime = 0;
   private sprintOut = 0;
@@ -181,9 +191,30 @@ export class LocalPlayer {
 
   /* first-person view-model */
   private readonly view = new THREE.Group();
-  private readonly viewGun: THREE.Mesh;
+  private readonly viewGun = new THREE.Group();
+  private viewBody: THREE.Mesh | null = null;
+  private opticGroup: THREE.Group | null = null;
+  /** sight anchor in gun space (front-post tip / lens centre), refreshed by applyViewWeapon */
+  private readonly adsAnchor = new THREE.Vector3();
   private readonly viewMuzzle = new THREE.Object3D();
-  private readonly handGroup = new THREE.Group();
+  /* first-person arm rigs (camera space; posed every frame in updateView) */
+  private readonly armR = new THREE.Group();
+  private readonly armL = new THREE.Group();
+  private foreR!: THREE.Group;
+  private foreL!: THREE.Group;
+  private handR!: THREE.Mesh;
+  private handL!: THREE.Mesh;
+  private readonly armRootR = new THREE.Vector3(0.3, -0.36, 0.05);
+  private readonly armRootL = new THREE.Vector3(-0.29, -0.34, -0.02);
+  /** grip anchors in view space, refreshed by applyViewWeapon */
+  private readonly gripR = new THREE.Vector3();
+  private readonly gripL = new THREE.Vector3();
+  private readonly armDir = new THREE.Vector3();
+  private armPhase = 0;
+  /** 0 = left hand pumping free (tac-sprint), 1 = on the handguard */
+  private leftGrip = 1;
+  private leftGripT = 0;
+  private landDip2 = 0;
   private sleeveColor = 0x7d8f55;
   private gloveColor = 0x232323;
   private walkCycle = 0;
@@ -198,6 +229,8 @@ export class LocalPlayer {
   private readonly right = new THREE.Vector3();
   private readonly v1 = new THREE.Vector3();
   private readonly v2 = new THREE.Vector3();
+  /** body position at the start of this tick's movement (glass sweep segment) */
+  private readonly prevBodyPos = new THREE.Vector3();
 
   private readonly gunSkinId: string;
 
@@ -236,61 +269,127 @@ export class LocalPlayer {
       me.soldier.setOutfit(cosmetics.outfit.palette, cosmetics.outfit.id, cosmetics.outfit.head, cosmetics.outfit.ghillie);
       me.soldier.applyGunSkin(cosmetics.gunSkinId);
     }
-    this.viewGun = new THREE.Mesh(gunSkinGeometry(me.weapon, this.gunSkinId), new THREE.MeshLambertMaterial({ vertexColors: true }));
     this.viewGun.scale.setScalar(0.68);
     this.viewGun.rotation.y = Math.PI; // gun space is +Z forward; the camera looks down -Z
     this.sleeveColor = cosmetics?.outfit.palette.jacket ?? 0x7d8f55;
     this.gloveColor = cosmetics?.outfit.palette.glove ?? 0x232323;
-    this.view.add(this.viewGun, this.viewMuzzle, this.handGroup);
+    this.view.add(this.viewGun, this.viewMuzzle);
+    this.buildArms();
     this.applyViewWeapon(me.weapon);
     this.view.visible = false;
-    deps.camera.add(this.view);
+    deps.camera.add(this.view, this.armR, this.armL);
     deps.camera.add(this.plateAnim.group);
     deps.camera.add(this.stimVm);
   }
 
   /** Point the view-model at a weapon: gun geometry, muzzle anchor and gripping hands. */
   private applyViewWeapon(id: WeaponId) {
-    this.viewGun.geometry = gunSkinGeometry(id, this.gunSkinId);
+    const optic = this.optics[id];
+    // painted body (cached; bare = no housing when the hollow FP optic rides on top)
+    if (!this.viewBody) {
+      this.viewBody = new THREE.Mesh(
+        gunSkinGeometry(id, this.gunSkinId, optic, optic !== "iron"),
+        new THREE.MeshLambertMaterial({ vertexColors: true }),
+      );
+      this.viewGun.add(this.viewBody);
+    } else {
+      this.viewBody.geometry = gunSkinGeometry(id, this.gunSkinId, optic, optic !== "iron");
+    }
+    // hollow first-person optic (per-build meshes; disposed on swap)
+    if (this.opticGroup) {
+      this.viewGun.remove(this.opticGroup);
+      this.opticGroup.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (!m.isMesh) return;
+        m.geometry.dispose();
+        (m.material as THREE.Material).dispose();
+      });
+      this.opticGroup = null;
+    }
+    const built = buildOptic(id, optic);
+    this.opticGroup = built.group;
+    this.viewGun.add(built.group);
+    // sight anchor in gun space (optic-group offset + anchor offset; nothing rotates between)
+    this.adsAnchor.copy(built.group.position).add(built.sightAnchor.position);
     this.viewMuzzle.position.set(0, 0.01, -MUZZLE_Z[id] * 0.68);
-    this.buildHandsFor(id);
+    // grip anchors in view space (gun turned PI about Y and scaled by 0.68)
+    const rig = HAND_RIG[id];
+    this.gripR.set(-rig.right[0] * 0.68 + 0.03, rig.right[1] * 0.68 - 0.022, -rig.right[2] * 0.68 + 0.014);
+    this.gripL.set(-rig.left[0] * 0.68 - 0.055, rig.left[1] * 0.68 - 0.032, -rig.left[2] * 0.68);
   }
 
-  /** Gloved hands and forearms gripping the view-model gun (sleeves/gloves match the worn outfit). */
-  private buildHandsFor(weapon: WeaponId) {
-    // clear the previous weapon's hands
-    for (const child of [...this.handGroup.children]) {
-      this.handGroup.remove(child);
-      (child as THREE.Mesh).geometry.dispose();
-    }
-    const rig = HAND_RIG[weapon];
-    // gun space -> view space (the gun is turned PI about Y and scaled by 0.68)
-    const toView = (g: [number, number, number]) => new THREE.Vector3(-g[0] * 0.68, g[1] * 0.68, -g[2] * 0.68);
-    const rightPos = toView(rig.right).add(new THREE.Vector3(0.03, -0.022, 0.014));
-    const leftPos = toView(rig.left).add(new THREE.Vector3(-0.055, -0.032, 0));
-    const limb = (from: THREE.Vector3, to: THREE.Vector3) => {
-      const dir = to.clone().sub(from);
-      const g = new THREE.BoxGeometry(0.1, dir.length(), 0.1);
-      g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize()));
-      const mid = from.clone().add(to).multiplyScalar(0.5);
-      g.translate(mid.x, mid.y, mid.z);
-      this.handGroup.add(new THREE.Mesh(g, new THREE.MeshLambertMaterial({ color: this.sleeveColor })));
+  /**
+   * Persistent first-person arms: tapered sleeved forearms rooted at the
+   * bottom corners of the screen and detailed gloved hands (knuckle guards,
+   * curled fingers, thumb wrap, wristwatch). Posed every frame in updateView
+   * so the hands track the grips through bob, sway, sprint and recoil.
+   */
+  private buildArms() {
+    const sleeveMat = new THREE.MeshLambertMaterial({ color: this.sleeveColor });
+    const cuffMat = new THREE.MeshLambertMaterial({ color: 0x24262a });
+    const foreGeo = new THREE.CylinderGeometry(0.05, 0.064, 1, 10);
+    foreGeo.translate(0, 0.5, 0);
+    const cuffGeo = new THREE.CylinderGeometry(0.054, 0.057, 0.1, 10);
+    cuffGeo.translate(0, 0.94, 0);
+    const mkFore = () => {
+      const g = new THREE.Group();
+      g.add(new THREE.Mesh(foreGeo, sleeveMat), new THREE.Mesh(cuffGeo, cuffMat));
+      return g;
     };
-    const hand = (pos: THREE.Vector3, sx: number, sy: number, sz: number, rx: number, rz: number) => {
-      const g = new THREE.BoxGeometry(sx, sy, sz);
-      g.applyQuaternion(new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, 0, rz)));
-      g.translate(pos.x, pos.y, pos.z);
-      this.handGroup.add(new THREE.Mesh(g, new THREE.MeshLambertMaterial({ color: this.gloveColor })));
-    };
-    // forearms run from the bottom corners of the screen to the grips
-    const rightAnchor = new THREE.Vector3(0.3, -0.34, 0.0);
-    const leftAnchor = new THREE.Vector3(-0.28, -0.32, -0.05);
-    limb(rightAnchor, rightPos.clone().lerp(rightAnchor, 0.3));
-    limb(leftAnchor, leftPos.clone().lerp(leftAnchor, 0.3));
-    // right hand wraps the pistol grip; left hand cradles the handguard from below
-    hand(rightPos, 0.09, 0.13, 0.11, -0.5, 0.12);
-    hand(leftPos, 0.1, 0.075, 0.15, 0.3, -0.08);
+    this.foreR = mkFore();
+    this.foreL = mkFore();
+    const glove = this.gloveColor;
+    const dark = 0x1c1c1e;
+    // right hand wrapped on the pistol grip: palm, knuckle plate, finger roll,
+    // thumb wrap and a trigger finger pointing down the grip
+    const handRGeo = merge([
+      box(0.082, 0.15, 0.052, glove, [0, 0.01, 0.012], [0.42, 0, 0.08]),
+      box(0.078, 0.055, 0.02, dark, [0, 0.078, 0.045], [0.42, 0, 0.08]),
+      box(0.076, 0.032, 0.034, glove, [0, -0.035, -0.026], [0.95, 0, 0.04]),
+      box(0.076, 0.032, 0.034, glove, [0, -0.068, -0.02], [0.95, 0, 0.04]),
+      box(0.076, 0.032, 0.034, glove, [0, -0.1, -0.012], [0.95, 0, 0.04]),
+      box(0.032, 0.1, 0.032, glove, [-0.046, 0.03, -0.008], [0.3, 0, 0.5]),
+      box(0.02, 0.075, 0.02, glove, [-0.052, -0.015, -0.055], [0.15, 0, 0.1]),
+    ]);
+    // left hand cradling the handguard from below: palm, four curled fingers
+    // up the near side, thumb over the far side, wrist strap + watch
+    const handLParts = [
+      box(0.09, 0.042, 0.16, glove, [0, -0.006, 0.012], [0.06, 0, 0]),
+      box(0.1, 0.032, 0.055, dark, [-0.002, -0.018, 0.078], [0.06, 0, 0]),
+      box(0.03, 0.034, 0.095, glove, [-0.042, 0.028, -0.005], [-0.1, 0, -0.25]),
+      ...[0, 1, 2, 3].map((i) => box(0.02, 0.05, 0.034, glove, [0.03, 0.028, -0.052 + i * 0.034], [-0.45, 0, 0])),
+    ];
+    this.handR = new THREE.Mesh(handRGeo, new THREE.MeshLambertMaterial({ vertexColors: true }));
+    this.handL = new THREE.Mesh(merge(handLParts), new THREE.MeshLambertMaterial({ vertexColors: true }));
+    const strap = new THREE.Mesh(
+      new THREE.BoxGeometry(0.104, 0.03, 0.05),
+      new THREE.MeshStandardMaterial({ color: 0x191b1d, roughness: 0.6 }),
+    );
+    strap.position.set(-0.002, -0.004, 0.082);
+    strap.rotation.x = 0.06;
+    const face = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.021, 0.021, 0.012, 14),
+      new THREE.MeshBasicMaterial({ color: 0x35e0ff }),
+    );
+    face.rotation.x = Math.PI / 2 - 0.25;
+    face.position.set(-0.002, 0.016, 0.092);
+    this.handL.add(strap, face);
+    this.armR.add(this.foreR, this.handR);
+    this.armL.add(this.foreL, this.handL);
+    this.armR.visible = this.armL.visible = false;
   }
+
+  /** Place a hand at a camera-space point and stretch its forearm back to the root. */
+  private posHand(hand: THREE.Object3D, fore: THREE.Group, root: THREE.Vector3, x: number, y: number, z: number, erx: number, ery: number, erz: number) {
+    hand.position.set(x, y, z);
+    hand.rotation.set(erx, ery, erz);
+    const dir = this.armDir.set(x - root.x, y - root.y, z - root.z);
+    const len = Math.max(0.06, dir.length());
+    fore.position.copy(root);
+    fore.quaternion.setFromUnitVectors(UP_Y, dir.divideScalar(len));
+    fore.scale.set(1, len, 1);
+  }
+
 
   get sliding() {
     return this.slideT > 0;
@@ -305,11 +404,22 @@ export class LocalPlayer {
   dispose() {
     this.view.visible = false;
     this.view.removeFromParent();
+    this.armR.removeFromParent();
+    this.armL.removeFromParent();
+    for (const g of [this.armR, this.armL]) {
+      g.traverse((o) => {
+        const mesh = o as THREE.Mesh;
+        if (!mesh.isMesh) return;
+        mesh.geometry.dispose();
+        const mat = mesh.material as THREE.Material | THREE.Material[];
+        (Array.isArray(mat) ? mat : [mat]).forEach((m) => m.dispose());
+      });
+    }
     this.view.traverse((o) => {
       const mesh = o as THREE.Mesh;
       if (!mesh.isMesh) return;
       // the view gun's geometry comes from the shared cache in models.ts — never dispose it
-      if (mesh !== this.viewGun) mesh.geometry.dispose();
+      if (mesh !== this.viewBody) mesh.geometry.dispose();
       const mat = mesh.material as THREE.Material | THREE.Material[];
       (Array.isArray(mat) ? mat : [mat]).forEach((m) => m.dispose());
     });
@@ -317,7 +427,7 @@ export class LocalPlayer {
 
   /* -------------------------------------------------------------- loot */
 
-  grant(loot: LootType) {
+  grant(loot: LootType, amt = 500) {
     this.d.audio.pickup();
     if (loot === "medkit") {
       this.medkits = Math.min(6, this.medkits + 1);
@@ -338,6 +448,14 @@ export class LocalPlayer {
     if (loot === "stim") {
       this.stims = Math.min(3, this.stims + 1);
       return "+1 STIM";
+    }
+    if (loot === "cash") {
+      this.me.cash += Math.max(0, Math.round(amt));
+      return `+$${Math.round(amt)}`;
+    }
+    if (loot === "trophy") {
+      this.trophies = Math.min(3, this.trophies + 1);
+      return "+1 TROPHY SYSTEM";
     }
     if (loot === "gasmask") {
       this.me.gasMask = 12; // auto-equip with a fresh 12s filter
@@ -360,6 +478,39 @@ export class LocalPlayer {
     this.smokes = 3;
     this.reloadT = 0;
     this.d.audio.heal();
+  }
+
+  /** Apply a Buy Station purchase the host has approved. */
+  grantBuy(item: BuyItemId): string {
+    switch (item) {
+      case "plate":
+        this.plates = Math.min(8, this.plates + 1);
+        return "+1 ARMOR PLATE";
+      case "gasmask":
+        this.me.gasMask = 12;
+        return "GAS MASK EQUIPPED";
+      case "selfrevive":
+        this.me.hasSelfRevive = true;
+        return "SELF-REVIVE READY";
+      case "uav":
+        this.uavCharges = Math.min(3, this.uavCharges + 1);
+        return "+1 UAV CHARGE";
+      case "counter":
+        this.counterT = 20;
+        return "COUNTER-UAV ONLINE";
+      case "airstrike":
+        return "AIRSTRIKE INBOUND";
+      case "redeploy":
+        return "SQUADMATE REDEPLOYING";
+    }
+  }
+
+  /** 3-kill streak (and friends): bring up a basic UAV sweep. */
+  activateUav() {
+    if (this.uavT <= 0) {
+      this.uavT = 20;
+      this.uavStack = Math.max(1, this.uavStack);
+    }
   }
 
   hurt() {
@@ -405,7 +556,10 @@ export class LocalPlayer {
       this.state = "fall";
       return;
     }
-    if (me.veh >= 0) this.updateDriving(dt, f);
+    if (me.veh >= 0) {
+      this.updateVehicle(dt, f);
+      if (me.veh >= 0 && me.seat > 0) this.updateWeapons(dt, f); // passengers keep their guns; the driver works the wheel
+    }
     else if (me.downed) this.updateDowned(dt, f);
     else {
       this.updateMovement(dt, f);
@@ -435,10 +589,10 @@ export class LocalPlayer {
   }
 
   private updateLook(dt: number, f: LocalFrame) {
-    const { input, camera } = this.d;
+    const { input } = this.d;
     const look = input.takeLook();
     if (!this.me.alive || f.blocked) return;
-    const zoom = clamp(camera.fov / this.baseFov(), 0.2, 1);
+    const zoom = clamp(lerp(1, this.optic.sensMultiplier, this.aimT), 0.15, 1);
     const sticky = this.onTarget && input.lookSource !== "mouse" ? 0.65 : 1;
     const sens = f.sensitivity * zoom * sticky;
     this.yaw -= look.x * 0.0023 * sens;
@@ -453,6 +607,7 @@ export class LocalPlayer {
 
   private updateSkydive(dt: number, f: LocalFrame) {
     const me = this.me;
+    this.prevBodyPos.copy(me.pos);
     this.d.input.sprintLocked = false;
     const move = f.blocked ? { x: 0, y: 0 } : this.d.input.move();
     const fx = Math.sin(this.yaw);
@@ -478,6 +633,7 @@ export class LocalPlayer {
     const sinkNow = Number.isNaN(this.fallY) || dt <= 0 ? 0 : Math.max(0, (this.fallY - me.pos.y) / dt);
     this.fallY = me.pos.y;
     const landed = descend(me, this.d.world, dt, fx * move.y - fz * move.x, fz * move.y + fx * move.x, dive, this.chuteLock > 0);
+    this.checkBodyGlass(this.prevBodyPos, dt); // falling through a window shatters it on the way down
     if (wasFalling && me.air === CHUTE) this.d.audio.land();
     if (landed) {
       me.landedAt = f.mt;
@@ -495,66 +651,257 @@ export class LocalPlayer {
     }
   }
 
-  private updateDriving(dt: number, f: LocalFrame) {
+  /* -------------------------------------------------------------- vehicles */
+
+  /** Nearest open seat index of a vehicle (closeness to its door point), -1 if none. */
+  private openSeatFor(v: Vehicle, vi: number) {
     const me = this.me;
-    const { input, world, vehicles, audio } = this.d;
-    const v = vehicles[me.veh];
-    input.consume("jump");
-    if (!v || input.consume("use")) {
+    const tmp = new THREE.Vector3();
+    let best = -1;
+    let bestD = Infinity;
+    for (let s = 0; s < v.spec.seats.length; s++) {
+      if (seatOccupant(this.d.actors, vi, s)) continue;
+      v.seatWorld(s, 0, tmp);
+      const n = v.doorNormal(s, this.v2);
+      const d = Math.hypot(tmp.x + n.x * 0.9 - me.pos.x, tmp.z + n.z * 0.9 - me.pos.z);
+      if (d < bestD) {
+        bestD = d;
+        best = s;
+      }
+    }
+    return best;
+  }
+
+  private seatIsOpen(vi: number, seat: number) {
+    return seat === this.me.seat || !seatOccupant(this.d.actors, vi, seat);
+  }
+
+  /** Tab cycles seats; Ctrl+1..4 jumps straight to one. (Plain 1/2 stay weapons.) */
+  private handleSeatKeys(vi: number, v: Vehicle) {
+    const input = this.d.input;
+    const me = this.me;
+    if (input.consume("inventory")) {
+      // Tab is queued as "inventory"; the engine leaves it alone while riding
+      for (let k = 1; k <= v.spec.seats.length; k++) {
+        const idx = (me.seat + k) % v.spec.seats.length;
+        if (this.seatIsOpen(vi, idx)) {
+          this.switchSeat(v, idx);
+          return;
+        }
+      }
+    }
+    for (let s = 1; s <= 4; s++) {
+      if (input.consume(`seat${s}` as Action)) {
+        const idx = s - 1;
+        if (idx < v.spec.seats.length && this.seatIsOpen(vi, idx)) this.switchSeat(v, idx);
+      }
+    }
+  }
+
+  private switchSeat(v: Vehicle, idx: number) {
+    const me = this.me;
+    me.seat = idx;
+    v.seats[idx] = me.id;
+    this.leanToggle = false;
+    this.leanAlpha = v.spec.seats[idx].arcHalf === Infinity ? 1 : 0;
+    if (idx === 0) {
+      me.yaw = v.yaw;
+      this.yaw = v.yaw;
+      this.pitch = 0;
+      me.pos.copy(v.pos);
+      this.d.audio.ignition();
+    } else {
+      v.seatWorld(idx, 0, me.pos);
+      this.d.audio.swap();
+    }
+  }
+
+  /**
+   * In-vehicle tick. Seat 0 drives: the vehicle physics run here and the
+   * driver actor carries the vehicle exactly like the old buggy did, so the
+   * host/guest snapshot glue needs no special cases. Passengers stay seated
+   * at their seat transform, aim in world space (clamped to their door arc),
+   * and lean out with C (toggle) or by holding RMB.
+   */
+  private updateVehicle(dt: number, f: LocalFrame) {
+    const me = this.me;
+    const { input, audio } = this.d;
+    const vi = me.veh;
+    const v = this.d.vehicles[vi];
+    if (!v) {
+      me.veh = -1;
+      me.seat = -1;
+      return;
+    }
+    if (v.exploded) {
+      this.forceExitVehicle();
+      return;
+    }
+    this.handleSeatKeys(vi, v);
+    if (me.veh < 0) return;
+    if (input.consume("use")) {
       this.exitVehicle();
       return;
     }
-    const move = f.blocked ? { x: 0, y: 0, sprint: false } : input.move();
-    const top = move.sprint ? 19 : 14;
-    if (move.y > 0.1) this.driveSpeed = Math.min(top, this.driveSpeed + 9 * move.y * dt);
-    else if (move.y < -0.1) this.driveSpeed = Math.max(-6, this.driveSpeed + 16 * move.y * dt);
-    this.driveSpeed = damp(this.driveSpeed, 0, Math.abs(move.y) > 0.1 ? 0.15 : 0.9, dt);
-    const turn = -move.x * 1.9 * clamp(Math.abs(this.driveSpeed) / 6, 0, 1) * Math.sign(this.driveSpeed || 1) * dt;
-    me.yaw += turn;
-    this.yaw += turn;
-    if (input.lookSource !== "mouse") this.yaw += wrapAngle(me.yaw - this.yaw) * Math.min(1, dt * 2);
-    const px = me.pos.x;
-    const pz = me.pos.z;
-    const sx = Math.sin(me.yaw) * this.driveSpeed * dt;
-    const sz = Math.cos(me.yaw) * this.driveSpeed * dt;
-    world.moveCircle(me.pos, sx, sz, 1.15, 1.6);
-    const moved = Math.hypot(me.pos.x - px, me.pos.z - pz);
-    if (moved < Math.hypot(sx, sz) * 0.6) this.driveSpeed *= 0.35;
-    me.pos.y = world.supportHeight(me.pos.x, me.pos.z, me.pos.y);
-    if (me.pos.y < -1) this.driveSpeed *= 0.9;
-    me.speed = Math.abs(this.driveSpeed);
-    // keep the vehicle state glued to the driver on every client (guests have
-    // no Match to do this — without it your own buggy stays at the spawn spot
-    // while you drive away seated in thin air)
-    v.pos.copy(me.pos);
-    v.yaw = me.yaw;
-    v.speed = me.speed;
-    v.driver = me.id;
-    // engine note follows road speed (gears) + throttle load
-    audio.engine(Math.min(1, Math.abs(this.driveSpeed) / 19), 1, 0, 0, Math.max(0, Math.min(1, move.y)));
+
+    if (me.seat === 0) {
+      input.consume("jump"); // Space is the handbrake here, not a jump
+      const move = f.blocked ? { x: 0, y: 0, sprint: false } : input.move();
+      v.step(dt, move.y, move.x, input.jumpHeld());
+      me.pos.copy(v.pos);
+      me.yaw = v.yaw;
+      me.pitch = 0;
+      me.aiming = false;
+      me.speed = v.speed;
+      me.stance = 0;
+      if (input.lookSource !== "mouse") this.yaw += wrapAngle(me.yaw - this.yaw) * Math.min(1, dt * 2);
+      this.leanAlpha = 0;
+      // engine note follows road speed (gears) + throttle load; tires screech on drift
+      audio.engine(Math.min(1, v.speed / 19), 1, 0, 0, Math.max(0, move.y));
+      audio.screech(v.driftAmt, 1, 0, 0);
+    } else {
+      const sd = v.spec.seats[me.seat];
+      if (input.consume("crouch")) this.leanToggle = !this.leanToggle;
+      const exposed = sd.arcHalf === Infinity;
+      const leanTarget = exposed ? 1 : this.leanToggle || input.rmbHeld() ? 1 : 0;
+      this.leanAlpha = damp(this.leanAlpha, leanTarget, 7, dt);
+      if (!exposed) this.yaw = v.clampAimYaw(me.seat, this.yaw);
+      // rig follows the seat out the door as the lean comes up
+      v.seatWorld(me.seat, exposed ? 0 : 0.42 * this.leanAlpha, me.pos);
+      const blend = v.yaw + wrapAngle(this.yaw - v.yaw) * this.leanAlpha;
+      me.yaw += wrapAngle(blend - me.yaw) * Math.min(1, dt * 14);
+      me.pitch = this.pitch * this.leanAlpha;
+      me.speed = 0;
+      me.stance = 0;
+      me.aiming = exposed ? input.aiming() : this.leanAlpha > 0.5;
+    }
   }
 
+  /**
+   * F to enter: claim the closest open seat. An enemy holding Seat 0 blocks
+   * entry entirely — no hijacking the vehicle out from under its driver.
+   */
+  private tryEnterVehicle() {
+    const me = this.me;
+    const vi = this.nearVehicle;
+    const v = this.d.vehicles[vi];
+    if (!v || v.exploded) return;
+    const drv = seatOccupant(this.d.actors, vi, 0);
+    if (drv && drv.teamId !== me.teamId) {
+      this.d.say("DRIVER SEATED", "Can't hijack a vehicle with an enemy driver", "warn");
+      this.d.audio.swap();
+      return;
+    }
+    const seat = this.openSeatFor(v, vi);
+    if (seat < 0) return;
+    me.veh = vi;
+    me.seat = seat;
+    v.seats[seat] = me.id;
+    me.stance = 0;
+    me.stanceT = 0;
+    me.lean = 0;
+    me.reload = -1;
+    me.aiming = false;
+    this.reloadT = 0;
+    this.leanToggle = false;
+    // consumables keep working in the vehicle, but silently: no FPP plate
+    // "shield" or syringe in the TPP driving view (heal/UAV run as normal)
+    if (this.plateT >= 0) {
+      this.plateAnim.cancel();
+      this.plateDriveT = 0;
+    }
+    this.stimVm.visible = false;
+    this.aimT = 0;
+    this.d.input.aimToggle = false;
+    this.d.input.sprintLocked = false;
+    if (seat === 0) {
+      me.yaw = this.yaw = v.yaw;
+      this.pitch = 0;
+      me.pos.copy(v.pos);
+      this.leanAlpha = 0;
+      this.d.audio.ignition();
+      this.d.audio.reload();
+    } else {
+      this.leanAlpha = v.spec.seats[seat].arcHalf === Infinity ? 1 : 0;
+      v.seatWorld(seat, 0.42 * this.leanAlpha, me.pos);
+      this.d.audio.swap();
+    }
+  }
+
+  /**
+   * F to exit: an ordered radial clearance probe — own door, opposite door,
+   * rear, front, then the roof as a last resort — so stepping out flush
+   * against a wall never clips the player into solid geometry.
+   */
   private exitVehicle() {
     const me = this.me;
-    this.d.audio.engine(0, 0);
     const v = this.d.vehicles[me.veh];
-    if (v) {
-      v.driver = -1;
-      v.speed = 0;
-      v.pos.copy(me.pos);
-      v.yaw = me.yaw;
+    if (!v) {
+      me.veh = -1;
+      me.seat = -1;
+      return;
     }
-    this.d.input.sprintLocked = false;
+    const world = this.d.world;
+    const sd = v.spec.seats[me.seat] ?? v.spec.seats[0];
+    const c = Math.cos(v.yaw);
+    const s = Math.sin(v.yaw);
+    const doorX = v.spec.hitHalfW + 0.62;
+    const endZ = v.spec.hitHalfL + 0.75;
+    const cands: [number, number][] = [
+      [sd.side * doorX, sd.z],
+      [-sd.side * doorX, sd.z],
+      [0, -endZ],
+      [0, endZ],
+    ];
+    let placed = false;
+    for (const [lx, lz] of cands) {
+      const wx = v.pos.x + c * lx + s * lz;
+      const wz = v.pos.z - s * lx + c * lz;
+      const sup = world.supportHeight(wx, wz, v.pos.y + 2.2);
+      if (sup < v.pos.y - 1.8 || sup > v.pos.y + 1.2) continue;
+      if (!world.hasHeadroom(wx, wz, sup)) continue;
+      const p = new THREE.Vector3(wx, sup, wz);
+      const bx = p.x;
+      const bz = p.z;
+      world.moveCircle(p, 0, 0, 0.45, 1.8);
+      if (Math.hypot(p.x - bx, p.z - bz) > 0.25) continue;
+      me.pos.copy(p);
+      placed = true;
+      break;
+    }
+    if (!placed) me.pos.set(v.pos.x, v.pos.y + v.spec.hitH + 0.02, v.pos.z); // roof: gravity settles us
+    const wasDriver = me.seat === 0;
     me.veh = -1;
+    me.seat = -1;
     me.speed = 0;
-    this.driveSpeed = 0;
-    this.d.world.moveCircle(me.pos, -Math.cos(me.yaw) * 1.9, Math.sin(me.yaw) * 1.9, 0.45, 1.8);
-    me.pos.y = this.d.world.supportHeight(me.pos.x, me.pos.z, me.pos.y);
+    this.vy = 0;
+    this.leanAlpha = 0;
+    this.leanToggle = false;
+    this.d.input.sprintLocked = false;
+    if (wasDriver) {
+      this.d.audio.engine(0, 0);
+      this.d.audio.screech(0, 0);
+    }
     if (this.plateT >= 0) {
       this.plateAnim.start(true); // resume plating visibly now we're back in FPP
       this.plateDriveT = 0;
     }
     this.d.audio.swap();
+  }
+
+  /** Eject right now (explosion / host correction), probe-permitting. */
+  forceExitVehicle() {
+    if (this.me.veh >= 0) this.exitVehicle();
+  }
+
+  /** Host knockback impulse (roadkill tiers): world-space velocity shove. */
+  knockback(x: number, y: number, z: number) {
+    const me = this.me;
+    if (!me.alive || me.veh >= 0) return;
+    this.velX += x;
+    this.velZ += z;
+    if (y > 0) this.vy = Math.max(this.vy, y);
+    this.grounded = false;
   }
 
   /** Downed players crawl toward their team-mates. */
@@ -613,6 +960,19 @@ export class LocalPlayer {
   /** Jump toward a low wall and pull yourself up onto it. */
   private tryMantle() {
     const me = this.me;
+    // facade ladder: mantle straight up the wall and over the parapet
+    const lad = this.d.world.ladderAt(me.pos.x, me.pos.z, me.pos.y);
+    if (lad) {
+      this.mantleFrom.copy(me.pos);
+      this.mantleTo.set(lad.x - lad.nx * 0.95, lad.y1, lad.z - lad.nz * 0.95);
+      this.mantleArc = 1.25;
+      this.mantleT = Math.min(1.7, Math.max(0.45, (lad.y1 - me.pos.y) * 0.3));
+      this.inspectT = 0;
+      this.vy = 0;
+      this.grounded = false;
+      this.d.audio.step(0.6);
+      return true;
+    }
     const fx = Math.sin(this.yaw);
     const fz = Math.cos(this.yaw);
     const origin = this.v1.set(me.pos.x, me.pos.y + 0.55, me.pos.z);
@@ -670,8 +1030,47 @@ export class LocalPlayer {
     this.d.audio.slide();
   }
 
+  /**
+   * Swept body-vs-glass check for this tick's movement segment: sprinting,
+   * jumping, falling, sliding or mantling through a window shatters intact
+   * panes on contact (never waits for a bullet), keeps ~88% momentum, kicks
+   * the camera, and reports the break to the host like crateOpen. The pane
+   * has no movement collider, so the opening is freely passable afterwards.
+   */
+  private checkBodyGlass(prev: THREE.Vector3, dt: number) {
+    void dt;
+    const me = this.me;
+    if (!me.alive || me.downed || me.veh >= 0) return;
+    const hits = this.d.world.sweepBodyGlass(prev.x, prev.y, prev.z, me.pos.x, me.pos.y, me.pos.z, 0.45, bodyHeight(me.stanceT));
+    if (!hits.length) return;
+    const dx = me.pos.x - prev.x;
+    const dy = me.pos.y - prev.y;
+    const dz = me.pos.z - prev.z;
+    const len = Math.hypot(dx, dy, dz);
+    const dir = len > 1e-4
+      ? new THREE.Vector3(dx / len, dy / len, dz / len)
+      : new THREE.Vector3(Math.sin(this.yaw), 0, Math.cos(this.yaw));
+    for (const hit of hits) {
+      const stage = this.d.world.hitGlassPane(hit.i, { u: hit.u, v: hit.v, body: true });
+      if (stage !== "broken") continue;
+      const pane = this.d.world.glass[hit.i];
+      this.d.effects.shardBurst(hit.point, dir);
+      this.d.effects.splinters(hit.point, dir, false); // mullion cross shatters too
+      this.d.effects.dropGlitter(hit.point, pane.y - pane.h / 2);
+      this.d.effects.puff(hit.point, 0xe8f4ff, 0.8, 0.45, 0.2, 0.55, 1.5);
+      this.velX *= 0.88;
+      this.velZ *= 0.88;
+      this.vy *= 0.92;
+      this.shake = Math.max(this.shake, 0.16); // micro camera punch
+      this.d.audio.glass(1, 0);
+      this.d.req({ k: "glass", i: hit.i, u: hit.u, v: hit.v, body: true, dir: [dir.x, dir.y, dir.z] });
+      break; // one pane per tick; a second pane in the path goes next tick
+    }
+  }
+
   private updateMovement(dt: number, f: LocalFrame) {
     const me = this.me;
+    this.prevBodyPos.copy(me.pos);
     const { input, world, audio, vehicles } = this.d;
     const move = f.blocked ? { x: 0, y: 0, sprint: false } : input.move();
     const moving = Math.hypot(move.x, move.y);
@@ -722,7 +1121,9 @@ export class LocalPlayer {
         if (!door.open && dist < 1.9 && facing > 0.35) {
           this.d.door(di, true);
           audio.doorBurst();
-          this.d.effects.burst(this.v1.set(door.x, me.pos.y + 1.2, door.z), 0x8a6a48, 8, 2.2, 0.06);
+          const cp = this.v1.set(door.x, me.pos.y + 1.2, door.z);
+          this.d.effects.burst(cp, door.steel ? 0x8a959e : 0x8a6a48, 8, 2.2, 0.06);
+          this.d.effects.splinters(cp, this.v2.set(Math.sin(this.yaw), 0.25, Math.cos(this.yaw)).normalize(), door.steel);
           this.doorBurstCd = 0.8;
         }
       }
@@ -746,6 +1147,7 @@ export class LocalPlayer {
         this.grounded = true;
         this.vy = 0;
       }
+      this.checkBodyGlass(this.prevBodyPos, dt); // vaulting through a closed window still shatters it
       return;
     }
 
@@ -895,44 +1297,32 @@ export class LocalPlayer {
       if (this.step > (this.tacSprint ? 2.7 : this.sprinting ? 2.4 : 1.9)) {
         this.step = 0;
         audio.step(me.stance === 1 ? 0.4 : 1, 0, this.tacSprint ? 1.25 : this.sprinting ? 1.08 : 0.92);
+        if (world.nearestShatteredGlass(me.pos.x, me.pos.z) < 1.4) audio.glassTick(0.8, 0);
       }
     }
 
     vehicles.forEach((v, i) => {
-      if (v.driver < 0 && v.pos.distanceTo(me.pos) < 3.2) this.nearVehicle = i;
+      if (!v.exploded && v.pos.distanceTo(me.pos) < 3.4 && this.openSeatFor(v, i) >= 0) this.nearVehicle = i;
     });
     if (input.consume("use") && !f.blocked) {
       if (this.nearVehicle >= 0) {
-        const v = vehicles[this.nearVehicle];
-        me.veh = this.nearVehicle;
-        me.pos.copy(v.pos);
-        me.yaw = this.yaw = v.yaw;
-        me.stance = 0;
-        me.lean = 0;
-        me.reload = -1;
-        me.aiming = false;
-        this.reloadT = 0;
-        // consumables keep working in the vehicle, but silently: no FPP plate
-        // "shield" or syringe in the TPP driving view (heal/UAV run as normal)
-        if (this.plateT >= 0) {
-          this.plateAnim.cancel();
-          this.plateDriveT = 0;
-        }
-        this.stimVm.visible = false;
-        this.aimT = 0;
-        this.driveSpeed = 0;
-        input.aimToggle = false;
-        input.sprintLocked = false;
-        audio.reload();
-        audio.ignition();
+        this.tryEnterVehicle();
       } else {
         const di = this.doorTarget();
         if (di >= 0) {
-          this.d.door(di);
-          audio.swap();
+          const door = world.doors[di];
+          if (door.state === "closed" && me.stanceT > 0.5) {
+            // crouch-peek: ease the leaf ajar instead of swinging it wide
+            this.d.door(di, false, true);
+            audio.doorCreak(0.7, 0, door.steel);
+          } else {
+            this.d.door(di);
+            audio.doorCreak(door.open ? 0.5 : 0.85, 0, door.steel);
+          }
         }
       }
     }
+    this.checkBodyGlass(this.prevBodyPos, dt);
   }
 
   /* -------------------------------------------------------------- weapons */
@@ -1018,6 +1408,8 @@ export class LocalPlayer {
       // cycle this weapon's optic: iron -> red dot -> holo -> 2x -> 3x -> 4x -> 8x
       const next = OPTIC_ORDER[(OPTIC_ORDER.indexOf(this.opticId) + 1) % OPTIC_ORDER.length];
       this.optics[me.weapon] = next;
+      this.applyViewWeapon(me.weapon);
+      me.soldier.setOptic(next);
       audio.swap();
       this.d.say(OPTICS[next].name, "optic fitted", "info");
     }
@@ -1054,7 +1446,8 @@ export class LocalPlayer {
     }
     if (this.mag[id] === 0 && this.cooldown < -0.15 && this.switchT <= 0 && this.heal < 0) this.startReload();
     me.reload = this.reloadT > 0 ? 1 - this.reloadT / (def.reload * (this.perk === "fastHands" ? 0.75 : 1)) : -1;
-    me.aiming = this.aimT > 0.4 || this.firing;
+    // vehicle passengers manage their own aiming pose (lean-out), set in updateVehicle
+    if (me.veh < 0) me.aiming = this.aimT > 0.4 || this.firing;
   }
 
   /** Warzone-style ping: single tap marks what you're looking at; double-tap (within 350ms) on an enemy pins a 4s red danger tracker. */
@@ -1244,6 +1637,13 @@ export class LocalPlayer {
     const me = this.me;
     const { world, effects, audio, camera } = this.d;
     const def = WEAPONS[me.weapon];
+    if (me.veh >= 0) {
+      // the driver keeps both hands on the wheel; cabin passengers fire only
+      // leaned out of their door (exterior muzzle), rack gunners anytime
+      if (me.seat === 0) return;
+      const sd = this.d.vehicles[me.veh]?.spec.seats[me.seat];
+      if (sd && Number.isFinite(sd.arcHalf) && this.leanAlpha < 0.5) return;
+    }
     this.mag[me.weapon]--;
     this.cooldown = def.interval;
     this.d.stats.shots++;
@@ -1255,6 +1655,8 @@ export class LocalPlayer {
     const spread = this.spread();
     const muzzle = this.viewMuzzle.getWorldPosition(new THREE.Vector3());
     const struck = new Map<Actor, { damage: number; head: boolean; pos: THREE.Vector3 }>();
+    const vehDmg = new Map<number, { dmg: number; point: THREE.Vector3 }>();
+    const doorDmg = new Map<number, { dmg: number; x: number; y: number; z: number; dx: number; dy: number; dz: number; lock: boolean }>();
     const ends: [number, number, number][] = [];
     const dir = new THREE.Vector3();
     const enemies = this.enemies();
@@ -1313,13 +1715,57 @@ export class LocalPlayer {
           glassDone = true;
           glassMult = 0.85;
           const paneIdx = world.glass.indexOf(glassHit.pane);
-          if (paneIdx >= 0 && world.breakGlass(paneIdx)) {
+          if (paneIdx >= 0) {
             const gp = start.clone().addScaledVector(dir, glassHit.t);
-            effects.burst(gp, 0xbfe3f2, 12, 2.6, 0.06);
+            const u = clamp((glassHit.pane.axis === "x" ? gp.x - glassHit.pane.x : gp.z - glassHit.pane.z) / glassHit.pane.w + 0.5, 0, 1);
+            const v = clamp(0.5 + (gp.y - glassHit.pane.y) / glassHit.pane.h, 0, 1);
+            // snipers and multi-pellet guns shatter outright; rifles/SMGs crack first, break on the next hit
+            const heavy = me.weapon === "sniper" || def.pellets > 1;
+            const stage = world.hitGlassPane(paneIdx, { u, v, heavy });
             const gd = gp.distanceTo(camera.position);
-            audio.glass(clamp(1 - gd / 70, 0.12, 1), -Math.sin(wrapAngle(Math.atan2(gp.x - me.pos.x, gp.z - me.pos.z) - this.yaw)) * 0.8);
-            this.d.req({ k: "glass", i: paneIdx });
+            const gpan = -Math.sin(wrapAngle(Math.atan2(gp.x - me.pos.x, gp.z - me.pos.z) - this.yaw)) * 0.8;
+            if (stage === "cracked") {
+              effects.puff(gp, 0xe8f4ff, 0.55, 0.4, 0.15, 0.5, 1.4);
+              audio.glassCrack(clamp(1 - gd / 70, 0.12, 1), gpan);
+            } else if (stage === "broken") {
+              effects.shardBurst(gp, dir);
+              effects.splinters(gp, dir, false); // mullion cross shatters too
+              effects.dropGlitter(gp, glassHit.pane.y - glassHit.pane.h / 2);
+              audio.glass(clamp(1 - gd / 70, 0.12, 1), gpan);
+            }
+            this.d.req({ k: "glass", i: paneIdx, u, v, heavy, dir: [dir.x, dir.y, dir.z] });
           }
+        }
+        // vehicle hulls eat bullets outright (the cabin is cover) — the
+        // leaned-out passenger's head past the inset hitbox stays targetable
+        const vh = raycastVehicles(this.d.vehicles, origin, dir, best, me.veh);
+        if (vh && vh.t < best) {
+          end.copy(origin).addScaledVector(dir, vh.t);
+          const vdist = vh.point.distanceTo(me.pos);
+          const vfall = vdist > def.falloff ? Math.max(0.45, 1 - ((vdist - def.falloff) / (def.range - def.falloff)) * 0.6) : 1;
+          const prevV = vehDmg.get(vh.i);
+          vehDmg.set(vh.i, { dmg: (prevV?.dmg ?? 0) + def.damage * vfall * mult * glassMult, point: vh.point });
+          effects.burst(vh.point, 0xffc46b, 5, 2.8, 0.05);
+          effects.puff(vh.point, 0x8a8f94, 0.3, 0.5, 0.8, 0.5, 1.6);
+          break;
+        }
+        // shut doors eat bullets (host owns door HP; resolve + predict locally)
+        const dh = world.raycastDoor(origin, dir, shotRange);
+        if (dh.i >= 0 && dh.t < best) {
+          end.copy(origin).addScaledVector(dir, dh.t);
+          const dDoor = world.doors[dh.i];
+          const ddist = dh.t + origin.distanceTo(start);
+          const dfall = ddist > def.falloff ? Math.max(0.45, 1 - ((ddist - def.falloff) / (def.range - def.falloff)) * 0.6) : 1;
+          const prevD = doorDmg.get(dh.i);
+          doorDmg.set(dh.i, {
+            dmg: (prevD?.dmg ?? 0) + def.damage * dfall * mult * glassMult,
+            x: end.x, y: end.y, z: end.z, dx: dir.x, dy: dir.y, dz: dir.z,
+            lock: dh.lock || prevD?.lock || false,
+          });
+          effects.splinters(end, dir, dDoor.steel);
+          if (dDoor.steel) effects.burst(end, 0xffc46b, 5, 3, 0.045);
+          effects.puff(end, 0x6b5a48, 0.2, 0.4, 0.4, 0.5, 1.8);
+          break;
         }
         if (target) {
           end.copy(origin).addScaledVector(dir, best);
@@ -1354,6 +1800,22 @@ export class LocalPlayer {
     const w = WEAPON_ORDER.indexOf(me.weapon);
     this.d.req({ k: "shot", w, m: [muzzle.x, muzzle.y, muzzle.z], ends });
     if (struck.size) this.d.stats.hits++;
+    for (const [vi, hit] of vehDmg) {
+      this.d.req({ k: "vehHit", v: vi, dmg: hit.dmg, x: hit.point.x, y: hit.point.y, z: hit.point.z });
+    }
+    for (const [di, hit] of doorDmg) {
+      const res = world.damageDoor(di, hit.dmg, hit.lock);
+      world.addScorch(di, hit.x, hit.y, hit.z);
+      const dDoor = world.doors[di];
+      if (res.broke) {
+        effects.doorDebris(this.v1.set(hit.x, hit.y, hit.z), this.v2.set(hit.dx, hit.dy, hit.dz), dDoor.steel);
+        audio.doorCrunch(0.9, 0);
+      } else {
+        audio.doorHit(dDoor.steel, 0.9, 0);
+        if (res.lock) audio.doorKick(0.8, 0);
+      }
+      this.d.req({ k: "doorHit", i: di, dmg: hit.dmg, x: hit.x, y: hit.y, z: hit.z, dx: hit.dx, dy: hit.dy, dz: hit.dz, lock: hit.lock || undefined });
+    }
     for (const [target, hit] of struck) {
       this.d.marker(hit.head ? "head" : target.armor > 0 ? "armor" : "hit");
       this.d.dmg(hit.pos, hit.damage, hit.head);
@@ -1383,7 +1845,8 @@ export class LocalPlayer {
     effects.eject(port, this.right, this.forward);
     effects.muzzle(muzzle, heavy ? 0.85 : 0.55, true);
     me.soldier.recoil();
-    audio.shot(me.weapon);
+    audio.shot(me.weapon, 1, 0, 0, world.isInside(me.pos.x, me.pos.z));
+    this.leftGripT = 0.22;
   }
 
   /** End plating immediately (fire/ADS/swap/reload/heal all funnel here); the gun snaps back up in ~0.15s. */
@@ -1426,13 +1889,20 @@ export class LocalPlayer {
       this.tacExhausted = false;
       if (me.hp < 100) me.hp = Math.min(100, me.hp + 16 * dt);
     }
-    // UAV: U brings up a 20s sweep (a 3-kill streak triggers it automatically too)
-    if (this.d.input.consume("uav") && this.uavCharges > 0 && this.uavT <= 0) {
+    // UAV: U brings up a 20s sweep (a 3-kill streak triggers it automatically too).
+    // Launching while one is already airborne stacks it: 3 stacked = Advanced UAV.
+    if (this.d.input.consume("uav") && this.uavCharges > 0) {
       this.uavCharges--;
+      if (this.uavT <= 0) this.uavStack = 1;
+      else this.uavStack = Math.min(3, this.uavStack + 1);
       this.uavT = 20;
       this.d.audio.uav();
     }
     this.uavT = Math.max(0, this.uavT - dt);
+    if (this.uavT <= 0) this.uavStack = 0;
+    this.counterT = Math.max(0, this.counterT - dt);
+    me.counterT = this.counterT; // mirror for the host snapshot (enemy minimap scramble)
+    if (this.d.input.consume("trophy") && !me.downed) this.deployTrophy();
     if (this.d.input.consume("heal")) {
       if (this.heal >= 0) this.heal = -1;
       else if (this.medkits > 0 && me.hp < 100) {
@@ -1500,6 +1970,40 @@ export class LocalPlayer {
     }
   }
 
+  /** N: plant a Trophy System at your feet — or stick it on the nearest hull's roof. */
+  private deployTrophy() {
+    const me = this.me;
+    const world = this.d.world;
+    if (this.trophies <= 0 || !me.alive) return;
+    let veh = me.veh;
+    if (veh < 0) {
+      let bestD = 3.6;
+      this.d.vehicles.forEach((v, i) => {
+        if (v.exploded) return;
+        const d = v.pos.distanceTo(me.pos);
+        if (d < bestD) {
+          bestD = d;
+          veh = i;
+        }
+      });
+    }
+    let x = me.pos.x;
+    let y = world.getHeight(me.pos.x, me.pos.z) + 0.4;
+    let z = me.pos.z;
+    if (veh >= 0) {
+      const v = this.d.vehicles[veh];
+      if (!v || v.exploded) return;
+      x = v.pos.x;
+      y = v.pos.y + v.spec.hitH + 0.45;
+      z = v.pos.z;
+    }
+    this.trophies--;
+    this.d.audio.swap();
+    this.d.effects.burst(this.v1.set(x, y + 0.4, z), 0x53d8ff, 14, 3.5, 0.1);
+    this.d.say("TROPHY SYSTEM", veh >= 0 ? "stuck on the roof" : "deployed", "info");
+    this.d.req({ k: "trophy", x, y, z, veh });
+  }
+
   get healProgress() {
     return this.heal >= 0 ? this.heal / HEAL_TIME : -1;
   }
@@ -1516,6 +2020,14 @@ export class LocalPlayer {
 
   get uavActive() {
     return this.uavT > 0;
+  }
+
+  get advancedUav() {
+    return this.uavT > 0 && this.uavStack >= 3;
+  }
+
+  get counterActive() {
+    return this.counterT > 0;
   }
 
   get stimActive() {
@@ -1537,12 +2049,21 @@ export class LocalPlayer {
 
   /** 0..1 scope-overlay fade: fades in as the gun comes up, so the reticle never pops */
   get scopeK() {
-    return this.optic.overlay === "scope" ? smooth(clamp((this.aimT - 0.5) / 0.5, 0, 1)) : 0;
+    return this.optic.scopeMode === "2d_overlay" ? smooth(clamp((this.aimT - 0.5) / 0.5, 0, 1)) : 0;
   }
 
-  /** fully scoped in (gun hidden, breath sway) for optics that hide the gun */
+  /** fully scoped in: 3D gun + hands hidden behind the 2D scope overlay */
   get scoped() {
-    return this.optic.hideGun && this.aimT > 0.7;
+    return this.optic.scopeMode === "2d_overlay" && this.aimT >= 0.82;
+  }
+
+  /** subtle reticle drift inside the 2D scope lens (px) */
+  get scopeSwayX() {
+    return this.swayX * 26;
+  }
+
+  get scopeSwayY() {
+    return -this.swayY * 26;
   }
 
   /* -------------------------------------------------------------- camera */
@@ -1557,7 +2078,9 @@ export class LocalPlayer {
     const { camera, world, input } = this.d;
     const def = WEAPONS[me.weapon];
     const onFoot = me.alive && me.air === GROUND && me.veh < 0 && !me.downed;
-    const wantsAim = onFoot && !f.blocked && input.aiming() && this.switchT <= 0 && this.sprintOut <= 0 && this.adsBlockT <= 0 && this.mantleT <= 0; // ADS allowed mid-reload; firing stays gated
+    const passenger = me.veh >= 0 && me.seat > 0;
+    const atvRear = passenger && this.d.vehicles[me.veh]?.kind === "atv"; // exposed rack gunner may ADS
+    const wantsAim = (onFoot || atvRear) && !f.blocked && input.aiming() && this.switchT <= 0 && this.sprintOut <= 0 && this.adsBlockT <= 0 && this.mantleT <= 0; // ADS allowed mid-reload; firing stays gated
     // heavier weapons take longer to bring up to the eye
     this.aimT = damp(this.aimT, wantsAim ? 1 : 0, 2.6 / def.adsTime, dt);
     const scoped = onFoot && this.scoped;
@@ -1602,6 +2125,23 @@ export class LocalPlayer {
       }
       this.view.visible = !scoped && this.landBlend <= 0.25;
       me.soldier.root.visible = !scoped && this.landBlend > 0.25;
+    } else if (passenger) {
+      // first person from the seat head position; me.pos already rides the
+      // lean shift out to the door normal, so rig and camera move together
+      const v = this.d.vehicles[me.veh];
+      const sd = v.spec.seats[me.seat];
+      pivot.set(me.pos.x, me.pos.y + sd.eye, me.pos.z);
+      cam.copy(pivot).addScaledVector(this.right, 0.14).addScaledVector(this.forward, 0.06);
+      // keep the eye out of the door frame when leaned
+      const toCam = this.v2.copy(cam).sub(pivot);
+      const len = toCam.length();
+      if (len > 0.001) {
+        toCam.divideScalar(len);
+        const hit = world.raycast(pivot, toCam, len, 0.5);
+        if (hit < len) cam.copy(pivot).addScaledVector(toCam, Math.max(0.05, hit - 0.05));
+      }
+      this.view.visible = this.leanAlpha > 0.55 || !Number.isFinite(sd.arcHalf);
+      me.soldier.root.visible = false;
     } else {
       const offset = this.v2.copy(this.forward);
       if (!me.alive) {
@@ -1705,6 +2245,10 @@ export class LocalPlayer {
     const ads = this.aimT;
     const speedK = clamp(me.speed / 5, 0, 1.6);
     this.walkCycle += me.speed * dt * 1.7;
+    // gait phase for the arms (cadence by locomotion state)
+    const moving01 = clamp(me.speed / 5.5, 0, 1);
+    const cadence = this.tacSprint ? 13.5 : this.sprinting ? 10.6 : me.stanceT > 0.5 ? 6.4 : moving01 > 0.08 ? 8.2 : 1.8;
+    this.armPhase += dt * cadence * (0.25 + 0.75 * moving01);
     const dyaw = this.yaw - this.lastYaw;
     const dpitch = this.pitch - this.lastPitch;
     this.lastYaw = this.yaw;
@@ -1715,7 +2259,9 @@ export class LocalPlayer {
     this.meleeK = damp(this.meleeK, this.meleeT > 0 ? 1 : 0, 14, dt);
     this.tacK = damp(this.tacK, this.tacSprint ? 1 : 0, 10, dt);
     this.landDip = damp(this.landDip, 0, 7, dt);
-    if (!this.view.visible) return;
+    this.landDip2 = damp(this.landDip2, this.landDip, 16, dt); // wrist settle lags the gun dip
+    if (!this.view.visible) { this.armR.visible = this.armL.visible = false; return; }
+    this.armR.visible = this.armL.visible = true;
     this.wallK = damp(this.wallK, this.gunBlocked() ? 1 : 0, 10, dt);
 
     const def = WEAPONS[me.weapon];
@@ -1726,10 +2272,18 @@ export class LocalPlayer {
     const lower = 1 - this.raiseT;
     const v = this.view;
 
-    // hip-fire stance blended into ADS sight alignment
-    let px = lerp(0.17, 0, ads);
-    let py = lerp(-0.1, -0.08, ads);
-    let pz = lerp(-0.52, -0.42, ads);
+    // hip-fire stance blended into ADS sight alignment: the fitted sight's
+    // anchor (front-post tip / lens centre, gun space) is driven dead-centre
+    // at the optic's eye relief — every weapon/optic computed from its anchor,
+    // no shared hardcoded ADS pose. (viewGun is rotY(PI) + scale 0.68, so the
+    // anchor lands at P + 0.68*(-ax, ay, -az); solve P for (0, 0, -eyeRelief).)
+    const adsDef = this.optic;
+    const adsX = 0.68 * this.adsAnchor.x;
+    const adsY = -0.68 * this.adsAnchor.y;
+    const adsZ = 0.68 * this.adsAnchor.z - adsDef.eyeRelief;
+    let px = lerp(0.17, adsX, ads);
+    let py = lerp(-0.1, adsY, ads);
+    let pz = lerp(-0.52, adsZ, ads);
     let rx = 0;
     let ry = 0;
     let rz = 0;
@@ -1737,10 +2291,11 @@ export class LocalPlayer {
     py -= lower * 0.16;
     rx += lower * 0.55;
     ry += lower * 0.3;
+    rz += lower * 0.22;
     // tactical sprint: high-ready — centered, muzzle raised ~40°, rhythmic bob
     px = lerp(px, px * 0.3, this.tacK);
     py += this.tacK * 0.05 + Math.sin(this.walkCycle * 2) * 0.014 * this.tacK;
-    rx -= this.tacK * 0.68;
+    rx -= this.tacK * 0.77;
     ry -= this.tacK * 0.18;
     rz -= this.tacK * 0.22;
     // reload dip and tilt
@@ -1766,12 +2321,17 @@ export class LocalPlayer {
     pz += this.wallK * 0.15;
     py -= this.wallK * 0.03;
     // walk bob, look sway, recoil kick, melee punch, slide roll, landing dip
-    px += Math.cos(this.walkCycle) * 0.008 * speedK - this.meleeK * 0.12;
-    py += Math.sin(this.walkCycle * 2) * 0.012 * speedK - this.meleeK * 0.05 - this.landDip * 0.06;
-    pz += this.viewKick * 0.3 - this.meleeK * 0.25; // per-shot Z kickback (~55mm on the rifle)
-    rx += this.swayY + this.viewKick * 0.07 + this.meleeK * 0.5 + this.landDip * 0.1;
-    ry += this.swayX + this.meleeK * 0.4;
-    rz += this.slideK * 0.35 + this.meleeK * 0.3;
+    // in ADS the gun settles hard onto the anchor: bob/breathing nearly off,
+    // recoil kick + look sway dampened 55% so the eyepiece never slams the near plane
+    const stillK = 1 - 0.85 * ads;
+    const kickK = 1 - 0.55 * ads;
+    px += Math.cos(this.walkCycle) * 0.008 * speedK * stillK - this.meleeK * 0.12;
+    py += Math.sin(this.walkCycle * 2) * 0.012 * speedK * stillK - this.meleeK * 0.05 - this.landDip * 0.06 * (1 - ads * 0.7);
+    py += Math.sin(this.armPhase) * 0.0032 * (1 - speedK) * stillK; // idle breathing
+    pz += this.viewKick * 0.3 * kickK - this.meleeK * 0.25; // per-shot Z kickback (~55mm on the rifle)
+    rx += (this.swayY + this.viewKick * 0.07) * kickK + this.meleeK * 0.5 + this.landDip * 0.1 * (1 - ads * 0.7);
+    ry += this.swayX * kickK + this.meleeK * 0.4;
+    rz += this.slideK * 0.52 + this.meleeK * 0.3;
     // plating: weapon drops down-right out of frame while the plate goes in
     const hide = this.plateAnim.weaponHideAmount;
     if (hide > 0.001) {
@@ -1793,6 +2353,31 @@ export class LocalPlayer {
     }
     v.position.set(px, py, pz);
     v.rotation.set(rx, ry, rz);
+
+    // ---- FPS arms: grips tracked in camera space with gait bob, look-sway
+    // ---- lag, landing settle, and the tac-sprint off-hand pump. The left
+    // ---- hand detaches at tac-sprint and snaps back within ~0.13s of
+    // ---- stopping, firing (leftGripT) or aiming.
+    const gripR = this.v1.copy(this.gripR).applyEuler(v.rotation).add(v.position);
+    const gripL = this.v2.copy(this.gripL).applyEuler(v.rotation).add(v.position);
+    this.leftGripT = Math.max(0, this.leftGripT - dt);
+    const wantGrip = !this.tacSprint || this.aimT >= 0.35 || this.leftGripT > 0 || this.slideT > 0;
+    this.leftGrip = damp(this.leftGrip, wantGrip ? 1 : 0, wantGrip ? 30 : 8, dt);
+    const swing = Math.sin(this.armPhase);
+    const drop = Math.abs(Math.cos(this.armPhase));
+    const bobAmp = 0.004 + 0.015 * moving01;
+    const settle = this.landDip * 0.5 + Math.max(0, this.landDip - this.landDip2) * 0.6;
+    this.posHand(this.handR, this.foreR, this.armRootR,
+      gripR.x + swing * 0.005 * moving01 + this.swayX * 0.014,
+      gripR.y - drop * bobAmp * 0.6 - settle * 0.05 + this.swayY * 0.01,
+      gripR.z,
+      rx * 0.8 - this.viewKick * 0.3, ry * 0.85, rz * 0.85 + swing * 0.05 * moving01);
+    const free = 1 - this.leftGrip;
+    this.posHand(this.handL, this.foreL, this.armRootL,
+      lerp(gripL.x, -0.26 + Math.cos(this.armPhase) * 0.045, free),
+      lerp(gripL.y - drop * bobAmp * 0.6 - settle * 0.05, -0.34 + Math.max(0, swing) * 0.09, free),
+      lerp(gripL.z, -0.26, free),
+      rx * 0.85 - this.viewKick * 0.22 + free * 0.5, ry * 0.85, rz * 0.85 - swing * 0.06 * moving01);
   }
 
   /** Crosshair-over-enemy detection, plus gentle aim assist for touch and keyboard. */

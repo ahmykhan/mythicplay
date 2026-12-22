@@ -56,6 +56,30 @@ export const plasterTexture = () =>
       g.fillStyle = grd;
       g.fillRect(x - r, y - r, r * 2, r * 2);
     }
+    // concrete panel seams (aligned to tile edges so the pattern repeats cleanly)
+    g.fillStyle = "rgba(78,70,60,0.20)";
+    for (let i = 0; i <= s; i += 128) {
+      g.fillRect(i - 1, 0, 2, s);
+      g.fillRect(0, i - 1, s, 2);
+    }
+    // vertical rain streaks bleeding down the facade from sills and parapets
+    for (let i = 0; i < 30; i++) {
+      const x = Math.random() * s;
+      const wdt = 1 + Math.random() * 3;
+      const len = 50 + Math.random() * s * 0.8;
+      const grd = g.createLinearGradient(0, 0, 0, len);
+      grd.addColorStop(0, `rgba(88,78,62,${0.10 + Math.random() * 0.13})`);
+      grd.addColorStop(1, "rgba(88,78,62,0)");
+      g.fillStyle = grd;
+      g.fillRect(x, 0, wdt, len);
+    }
+    // dirt grime creeping up from the plinth line (tile v=0 is the face bottom)
+    const grd = g.createLinearGradient(0, s, 0, s * 0.78);
+    grd.addColorStop(0, "rgba(66,56,44,0.30)");
+    grd.addColorStop(0.7, "rgba(66,56,44,0.10)");
+    grd.addColorStop(1, "rgba(66,56,44,0)");
+    g.fillStyle = grd;
+    g.fillRect(0, s * 0.78, s, s * 0.22);
   });
 
 export const brickTexture = () =>
@@ -67,11 +91,25 @@ export const brickTexture = () =>
     for (let row = 0; row < s / h; row++) {
       for (let col = -1; col < s / w + 1; col++) {
         const x = col * w + (row % 2) * (w / 2);
-        g.fillStyle = gray(190 + Math.random() * 60);
+        const r = Math.random();
+        // a few scorched/burnt bricks and spalled faces with pale mortar showing
+        g.fillStyle = r < 0.05 ? gray(96 + Math.random() * 30) : r < 0.09 ? gray(150 + Math.random() * 20) : gray(168 + Math.random() * 82);
         g.fillRect(x + 1, row * h + 1, w - 3, h - 3);
       }
     }
     speckle(g, s, 1400, 120, 230, 2);
+    // shell-pocked patches: clusters of pale exposed mortar where plaster/brick blew out
+    for (let i = 0; i < 7; i++) {
+      const x = Math.random() * s;
+      const y = Math.random() * s;
+      const r = 10 + Math.random() * 26;
+      const grd = g.createRadialGradient(x, y, 0, x, y, r);
+      grd.addColorStop(0, "rgba(214,202,182,0.5)");
+      grd.addColorStop(0.75, "rgba(214,202,182,0.22)");
+      grd.addColorStop(1, "rgba(214,202,182,0)");
+      g.fillStyle = grd;
+      g.fillRect(x - r, y - r, r * 2, r * 2);
+    }
   });
 
 export const roofTexture = () =>
@@ -406,3 +444,303 @@ export const zoneTexture = () =>
     for (let x = 0; x < s; x += 32) g.fillRect(x, 0, 3, s);
     for (let y = s; y > s * 0.4; y -= 24) g.fillRect(0, y, s, 2);
   });
+
+/** Intact window glass: blue-grey tint, diagonal sky sheen, dusty grime along the sill/corners. */
+export const glassIntactTexture = () =>
+  make(
+    256,
+    (g, s) => {
+      g.fillStyle = "rgba(168, 202, 222, 0.85)";
+      g.fillRect(0, 0, s, s);
+      // crisp diagonal sky-sheen reflection band
+      const sheen = g.createLinearGradient(0, 0, s, s);
+      sheen.addColorStop(0, "rgba(255,255,255,0)");
+      sheen.addColorStop(0.38, "rgba(255,255,255,0.5)");
+      sheen.addColorStop(0.52, "rgba(255,255,255,0.08)");
+      sheen.addColorStop(0.72, "rgba(255,255,255,0.28)");
+      sheen.addColorStop(1, "rgba(255,255,255,0)");
+      g.fillStyle = sheen;
+      g.fillRect(0, 0, s, s);
+      // dusty grime creeping up from the bottom sill + corners
+      const grime = g.createLinearGradient(0, s, 0, s * 0.72);
+      grime.addColorStop(0, "rgba(96, 84, 62, 0.5)");
+      grime.addColorStop(1, "rgba(96, 84, 62, 0)");
+      g.fillStyle = grime;
+      g.fillRect(0, 0, s, s);
+      g.fillStyle = "rgba(96, 84, 62, 0.28)";
+      g.beginPath();
+      g.arc(0, s, 46, 0, Math.PI * 2);
+      g.arc(s, s, 52, 0, Math.PI * 2);
+      g.arc(0, 0, 38, 0, Math.PI * 2);
+      g.arc(s, 0, 42, 0, Math.PI * 2);
+      g.fill();
+      speckle(g, s, 260, 150, 210, 1.6);
+    },
+    false,
+  );
+
+/**
+ * Stage-1 spiderweb crack: jagged radial lightning forks + concentric stress
+ * rings centered at the hit UV (deterministic per seed). Used as the pane map
+ * while a cracked pane still blocks bullets at reduced strength.
+ */
+export const glassCrackTexture = (impactU = 0.5, impactV = 0.5, seed = 1337) =>
+  make(
+    512,
+    (g, s) => {
+      let sd = seed >>> 0;
+      const rnd = () => {
+        sd = (sd * 1664525 + 1013904223) >>> 0;
+        return sd / 4294967296;
+      };
+      // v is UV space (1 = top); canvas y runs downward
+      const cx = Math.max(0.12, Math.min(0.88, impactU)) * s;
+      const cy = (1 - Math.max(0.12, Math.min(0.88, impactV))) * s;
+      g.fillStyle = "rgba(185, 220, 238, 0.20)";
+      g.fillRect(0, 0, s, s);
+      const halo = g.createRadialGradient(cx, cy, 4, cx, cy, 70);
+      halo.addColorStop(0, "rgba(255,255,255,0.85)");
+      halo.addColorStop(0.3, "rgba(235,248,255,0.4)");
+      halo.addColorStop(1, "rgba(210,235,245,0)");
+      g.fillStyle = halo;
+      g.fillRect(0, 0, s, s);
+      const rayCount = 11 + Math.floor(rnd() * 5);
+      const rays: { x: number; y: number }[][] = [];
+      for (let i = 0; i < rayCount; i++) {
+        const base = (i / rayCount) * Math.PI * 2 + (rnd() - 0.5) * 0.26;
+        const pts = [{ x: cx, y: cy }];
+        const maxLen = s * (0.3 + rnd() * 0.5);
+        const steps = 6 + Math.floor(rnd() * 4);
+        for (let k = 1; k <= steps; k++) {
+          const dist = (k / steps) * maxLen;
+          const a = base + (rnd() - 0.5) * 0.18;
+          pts.push({ x: cx + Math.cos(a) * dist, y: cy + Math.sin(a) * dist });
+        }
+        rays.push(pts);
+      }
+      const drawWeb = (stroke: string, lw: number, ox = 0, oy = 0) => {
+        g.strokeStyle = stroke;
+        g.lineCap = "round";
+        g.lineWidth = lw;
+        for (const pts of rays) {
+          g.beginPath();
+          g.moveTo(pts[0].x + ox, pts[0].y + oy);
+          for (const pt of pts) g.lineTo(pt.x + ox, pt.y + oy);
+          g.stroke();
+          if (pts.length > 4 && rnd() > 0.35) {
+            const b = pts[2];
+            const fa = Math.atan2(pts[3].y - b.y, pts[3].x - b.x) + (rnd() > 0.5 ? 0.55 : -0.55);
+            const fl = 28 + rnd() * 54;
+            g.beginPath();
+            g.moveTo(b.x + ox, b.y + oy);
+            g.lineTo(b.x + Math.cos(fa) * fl + ox, b.y + Math.sin(fa) * fl + oy);
+            g.stroke();
+          }
+        }
+        for (const ringIdx of [1, 2, 4]) {
+          g.beginPath();
+          for (let i = 0; i <= rayCount; i++) {
+            const pt = rays[i % rayCount][Math.min(ringIdx, rays.length - 1)];
+            if (!pt) continue;
+            if (i === 0 || rnd() <= 0.14) g.moveTo(pt.x + ox, pt.y + oy);
+            else g.lineTo(pt.x + ox, pt.y + oy);
+          }
+          g.stroke();
+        }
+      };
+      drawWeb("rgba(25,42,52,0.5)", 1.9, 1.3, 1.3);
+      drawWeb("rgba(245,252,255,0.95)", 1.3, 0, 0);
+      g.fillStyle = "rgba(15,26,34,0.75)";
+      g.beginPath();
+      g.arc(cx, cy, 5, 0, Math.PI * 2);
+      g.fill();
+    },
+    false,
+  );
+
+/** Stage-2 shattered rim: transparent middle, jagged triangular teeth clinging to every edge. */
+export const glassTeethTexture = () =>
+  make(
+    256,
+    (g, s) => {
+      g.clearRect(0, 0, s, s);
+      let sd = 987654321;
+      const rnd = () => {
+        sd = (sd * 1664525 + 1013904223) >>> 0;
+        return sd / 4294967296;
+      };
+      const tooth = (x0: number, y0: number, x1: number, y1: number, tx: number, ty: number) => {
+        const mx = (x0 + x1) / 2;
+        const my = (y0 + y1) / 2;
+        const k = 0.12 + rnd() * 0.3;
+        g.beginPath();
+        g.moveTo(x0, y0);
+        g.lineTo(x1, y1);
+        g.lineTo(mx + (tx - mx) * k + (rnd() - 0.5) * 8, my + (ty - my) * k + (rnd() - 0.5) * 8);
+        g.closePath();
+        const grd = g.createLinearGradient(x0, y0, tx, ty);
+        grd.addColorStop(0, "rgba(214,238,250,0.95)");
+        grd.addColorStop(1, "rgba(150,195,220,0.55)");
+        g.fillStyle = grd;
+        g.fill();
+        g.strokeStyle = "rgba(245,252,255,0.8)";
+        g.lineWidth = 1.4;
+        g.stroke();
+      };
+      const teethAlong = (horiz: boolean, fixed: number, fromBottom: boolean) => {
+        let p = 0;
+        while (p < s) {
+          const len = 14 + rnd() * 26;
+          const depth = (s * (0.06 + rnd() * 0.13)) * (fromBottom ? 1 : -1);
+          if (horiz) tooth(p, fixed, Math.min(s, p + len), fixed, p + len / 2, fixed + depth);
+          else tooth(fixed, p, fixed, Math.min(s, p + len), fixed + depth, p + len / 2);
+          p += len * (0.75 + rnd() * 0.5);
+        }
+      };
+      teethAlong(true, 0, true);
+      teethAlong(true, s, false);
+      teethAlong(false, 0, true);
+      teethAlong(false, s, false);
+      // a few larger corner shards
+      g.fillStyle = "rgba(205,232,248,0.9)";
+      for (const [cx2, cy2] of [[0, 0], [s, 0], [0, s], [s, s]] as const) {
+        g.beginPath();
+        g.moveTo(cx2, cy2);
+        g.lineTo(cx2 + (cx2 === 0 ? 44 : -44), cy2 + (rnd() - 0.5) * 20);
+        g.lineTo(cx2 + (rnd() - 0.5) * 20, cy2 + (cy2 === 0 ? 44 : -44));
+        g.closePath();
+        g.fill();
+      }
+    },
+    false,
+  );
+
+/** Soft billowing-lobed puff used by the gas border billboards and ground mist. */
+const stencilCache = new Map<string, THREE.CanvasTexture>();
+
+/** Weathered painted stencil (street number / shop sign) on a transparent plate. */
+export function stencilTexture(text: string, fg = "rgba(28,26,24,0.88)") {
+  const key = `${text}|${fg}`;
+  let tex = stencilCache.get(key);
+  if (tex) return tex;
+  const canvas = document.createElement("canvas");
+  canvas.width = 256;
+  canvas.height = 128;
+  const g = canvas.getContext("2d")!;
+  g.clearRect(0, 0, 256, 128);
+  g.font = "900 84px 'Arial Black', Arial, sans-serif";
+  g.textAlign = "center";
+  g.textBaseline = "middle";
+  g.fillStyle = fg;
+  g.fillText(text, 128, 68);
+  // weather the paint away in speckle
+  g.globalCompositeOperation = "destination-out";
+  for (let i = 0; i < 260; i++) {
+    g.fillStyle = `rgba(0,0,0,${0.25 + Math.random() * 0.6})`;
+    g.fillRect(Math.random() * 256, Math.random() * 128, 1 + Math.random() * 3, 1 + Math.random() * 2);
+  }
+  g.globalCompositeOperation = "source-over";
+  tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  stencilCache.set(key, tex);
+  return tex;
+}
+
+export const puffTexture = () =>
+  make(
+    128,
+    (g, s) => {
+      g.clearRect(0, 0, s, s);
+      const blob = (x: number, y: number, r: number, a: number) => {
+        const grd = g.createRadialGradient(x, y, 0, x, y, r);
+        grd.addColorStop(0, `rgba(255,255,255,${a})`);
+        grd.addColorStop(0.55, `rgba(255,255,255,${a * 0.45})`);
+        grd.addColorStop(1, "rgba(255,255,255,0)");
+        g.fillStyle = grd;
+        g.fillRect(x - r, y - r, r * 2, r * 2);
+      };
+      blob(s / 2, s / 2, s * 0.48, 0.55);
+      blob(s * 0.36, s * 0.42, s * 0.3, 0.4);
+      blob(s * 0.64, s * 0.46, s * 0.32, 0.42);
+      blob(s * 0.5, s * 0.62, s * 0.3, 0.36);
+      blob(s * 0.42, s * 0.58, s * 0.22, 0.3);
+    },
+    false,
+  );
+
+/* ------------------------------------------------------------ reticles */
+
+/** Glowing sight reticles drawn on transparent quads inside the 3D optics. */
+const reticleCache = new Map<string, THREE.CanvasTexture>();
+export function reticleTexture(kind: "dot" | "holo" | "2x" | "mil"): THREE.CanvasTexture {
+  let tex = reticleCache.get(kind);
+  if (tex) return tex;
+  tex = make(
+    256,
+    (g, s) => {
+      const m = s / 2;
+      const red = "rgba(255,64,40,0.95)";
+      g.shadowColor = "rgba(255,50,25,0.85)";
+      g.shadowBlur = 7;
+      g.fillStyle = red;
+      g.strokeStyle = red;
+      const dot = (x: number, y: number, r: number) => {
+        g.beginPath();
+        g.arc(x, y, r, 0, Math.PI * 2);
+        g.fill();
+      };
+      const line = (x0: number, y0: number, x1: number, y1: number, w: number) => {
+        g.lineWidth = w;
+        g.beginPath();
+        g.moveTo(x0, y0);
+        g.lineTo(x1, y1);
+        g.stroke();
+      };
+      if (kind === "dot") {
+        dot(m, m, 7);
+      } else if (kind === "holo") {
+        g.lineWidth = 7;
+        g.beginPath();
+        g.arc(m, m, 54, 0, Math.PI * 2);
+        g.stroke();
+        dot(m, m, 7.5);
+        line(m, m - 92, m, m - 64, 7);
+        line(m, m + 64, m, m + 92, 7);
+        line(m - 92, m, m - 64, m, 7);
+        line(m + 64, m, m + 92, m, 7);
+      } else if (kind === "2x") {
+        // Warzone-style illuminated chevron over a fine cross with mil ticks
+        g.lineWidth = 7;
+        g.beginPath();
+        g.moveTo(m - 30, m - 66);
+        g.lineTo(m, m - 36);
+        g.lineTo(m + 30, m - 66);
+        g.stroke();
+        line(m - 86, m, m - 22, m, 5);
+        line(m + 22, m, m + 86, m, 5);
+        line(m, m + 22, m, m + 90, 5);
+        dot(m, m, 6);
+        for (const dx of [-44, -24, 24, 44]) dot(m + dx, m + 46, 3);
+        dot(m, m + 46, 3);
+      } else {
+        // mil-dot precision reticle for the high-zoom tubes
+        g.shadowBlur = 4;
+        line(6, m, m - 12, m, 3);
+        line(m + 12, m, s - 6, m, 3);
+        line(m, 6, m, m - 12, 3);
+        line(m, m + 12, m, s - 6, 3);
+        for (const o of [28, 56, 84]) {
+          dot(m - o, m, 2.6);
+          dot(m + o, m, 2.6);
+          dot(m, m - o, 2.6);
+          dot(m, m + o, 2.6);
+        }
+        dot(m, m, 4);
+      }
+    },
+    false,
+  );
+  reticleCache.set(kind, tex);
+  return tex;
+}

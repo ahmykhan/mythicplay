@@ -73,6 +73,10 @@ export class Actor {
   plateProg = -1;
   reload = -1;
   veh = -1;
+  /** seat index inside `veh` (-1 = on foot); Seat 0 is the driver */
+  seat = -1;
+  /** render the seated "drive" leg pose (false = standing pose, e.g. ATV rack) */
+  poseDrive = true;
   hp = 100;
   armor = 0;
   helmet = false;
@@ -90,6 +94,10 @@ export class Actor {
   bleed = 0;
   revive = 0;
   kills = 0;
+  /** ground-cash wallet (host-owned; mirrored to guests in the snapshot) */
+  cash = 0;
+  /** Counter-UAV seconds remaining (mirror field — the owner decrements it) */
+  counterT = 0;
   lastShot = -99;
   lastHurt = -99;
   landedAt = 1e9;
@@ -185,7 +193,7 @@ export class Actor {
       stance: this.stanceT,
       lean: this.leanT,
       pitch: this.pitch,
-      air: driving ? "drive" : this.air === FALL ? "fall" : this.air === CHUTE ? "chute" : "ground",
+      air: driving && this.poseDrive ? "drive" : driving ? "ground" : this.air === FALL ? "fall" : this.air === CHUTE ? "chute" : "ground",
       aiming: this.aiming,
       reload: this.reload,
       sprint: this.speed > 6 && !this.aiming && this.air === GROUND && !driving,
@@ -204,6 +212,8 @@ export class Actor {
       r(this.mx), r(this.mz), WEAPON_ORDER.indexOf(this.weapon), this.aiming ? 1 : 0, r(this.reload), this.veh,
       Math.ceil(this.hp), Math.ceil(this.armor), this.helmet ? 1 : 0, this.alive ? 1 : 0, this.kills, r(Math.min(9, time - this.lastShot)),
       this.downed ? 1 : 0, Math.round(this.gasMask * 10) / 10,
+      this.veh >= 0 ? this.seat : -1,
+      Math.round(this.cash), Math.round(this.counterT),
     ];
   }
 
@@ -222,9 +232,13 @@ export class Actor {
     this.aiming = d[12] === 1;
     this.reload = d[13];
     this.veh = d[14];
+    this.seat = d[23] ?? -1;
+    if (this.veh < 0) this.seat = -1;
     this.downed = d[21] === 1;
     this.gasMask = d[22] ?? 0;
     this.lifeState = this.downed ? "downed" : this.alive ? "alive" : "eliminated";
+    this.cash = d[24] ?? this.cash;
+    this.counterT = d[25] ?? 0;
   }
 }
 
