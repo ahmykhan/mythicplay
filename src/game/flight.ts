@@ -1,17 +1,17 @@
 import * as THREE from "three";
 import type { Flight } from "./types";
 
-export const PLANE_SPEED = 30;
-export const PLANE_ALTITUDE = 105;
+export const PLANE_SPEED = 58;
+export const PLANE_ALTITUDE = 150;
 /** players may jump while the plane is within this distance of the island centre */
-const ISLAND = 90;
+const ISLAND = 230;
 
 export function makeFlight(rng: () => number): Flight {
   const a = rng() * Math.PI * 2;
-  const off = (rng() - 0.5) * 50;
+  const off = (rng() - 0.5) * 140;
   const dx = Math.cos(a);
   const dz = Math.sin(a);
-  return { ax: -dz * off - dx * 120, az: dx * off - dz * 120, bx: -dz * off + dx * 120, bz: dx * off + dz * 120 };
+  return { ax: -dz * off - dx * 310, az: dx * off - dz * 310, bx: -dz * off + dx * 310, bz: dx * off + dz * 310 };
 }
 
 export function planeAt(f: Flight, t: number, out: THREE.Vector3) {

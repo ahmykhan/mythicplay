@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import * as Tex from "./textures";
 import { TAU, lerp, rand } from "./utils";
+import { PLAY_RADIUS } from "./world";
 
 export interface Circle {
   x: number;
@@ -9,22 +10,22 @@ export interface Circle {
 }
 
 const PHASES = [
-  { wait: 55, shrink: 32, r: 62 },
-  { wait: 28, shrink: 26, r: 40 },
-  { wait: 22, shrink: 22, r: 23 },
-  { wait: 24, shrink: 28, r: 11 },
-  { wait: 20, shrink: 24, r: 2 },
+  { wait: 90, shrink: 45, r: 175 },
+  { wait: 45, shrink: 40, r: 118 },
+  { wait: 35, shrink: 35, r: 66 },
+  { wait: 35, shrink: 40, r: 30 },
+  { wait: 30, shrink: 35, r: 6 },
 ];
 
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.ceil(s % 60) % 60).padStart(2, "0")}`;
 
 /** The blue "playzone" wall that shrinks over time. */
 export class Zone {
-  current: Circle = { x: 0, z: 0, r: 102 };
-  next: Circle = { x: 0, z: 0, r: 62 };
+  current: Circle = { x: 0, z: 0, r: 255 };
+  next: Circle = { x: 0, z: 0, r: 175 };
   shrinking = false;
   finished = false;
-  private from: Circle = { x: 0, z: 0, r: 102 };
+  private from: Circle = { x: 0, z: 0, r: 255 };
   private phase = 0;
   timer = 0;
   private pace = 1;
@@ -43,7 +44,7 @@ export class Zone {
   }
 
   reset(pace: number) {
-    this.current = { x: 0, z: 0, r: 102 };
+    this.current = { x: 0, z: 0, r: 255 };
     this.phase = 0;
     this.pace = pace;
     this.shrinking = false;
@@ -73,10 +74,17 @@ export class Zone {
 
   private pickNext() {
     const p = PHASES[this.phase];
-    const slack = Math.max(0, Math.min(this.current.r, 90) - p.r) * 0.75;
+    const slack = Math.max(0, Math.min(this.current.r, 230) - p.r) * 0.75;
     const a = rand(0, TAU);
     const d = Math.sqrt(Math.random()) * slack;
     this.next = { x: this.current.x + Math.cos(a) * d, z: this.current.z + Math.sin(a) * d, r: p.r };
+    // keep the closing circle on the island: never centre it off the play area
+    const maxD = Math.max(0, PLAY_RADIUS - 6 - p.r);
+    const cd = Math.hypot(this.next.x, this.next.z);
+    if (cd > maxD && cd > 0) {
+      this.next.x *= maxD / cd;
+      this.next.z *= maxD / cd;
+    }
   }
 
   update(dt: number): "shrink" | "settled" | null {
@@ -125,8 +133,8 @@ export class Zone {
 
   private sync() {
     const { x, z, r } = this.current;
-    this.mesh.position.set(x, 9, z);
-    this.mesh.scale.set(r, 28, r);
+    this.mesh.position.set(x, 16, z);
+    this.mesh.scale.set(r, 84, r); // spans y -26..58 so the wall clears the summit ridge
     this.map.repeat.set(Math.max(10, Math.round(r * 0.7)), 1);
   }
 }

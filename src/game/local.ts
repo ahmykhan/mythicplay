@@ -11,7 +11,7 @@ import { slotOrder, type Loadout } from "./loadout";
 import type { Vehicle } from "./props";
 import type { Nade, Perk, Req } from "./types";
 import { TAU, clamp, damp, lerp, rand, wrapAngle } from "./utils";
-import type { World } from "./world";
+import { WATER_Y, type World } from "./world";
 
 const HEAL_TIME = 2.8;
 const PLATE_TIME = 1.5;
@@ -442,7 +442,7 @@ export class LocalPlayer {
 
   private updateDriving(dt: number, f: LocalFrame) {
     const me = this.me;
-    const { input, world, vehicles } = this.d;
+    const { input, world, vehicles, audio } = this.d;
     const v = vehicles[me.veh];
     input.consume("jump");
     if (!v || input.consume("use")) {
@@ -468,10 +468,14 @@ export class LocalPlayer {
     me.pos.y = world.getHeight(me.pos.x, me.pos.z);
     if (me.pos.y < -1) this.driveSpeed *= 0.9;
     me.speed = Math.abs(this.driveSpeed);
+    // engine note follows throttle + road speed
+    const rpm = 0.14 + Math.min(1, Math.abs(this.driveSpeed) / 19) * 0.72 + (move.y > 0.1 ? 0.14 : 0);
+    audio.engine(rpm, 1);
   }
 
   private exitVehicle() {
     const me = this.me;
+    this.d.audio.engine(0, 0);
     this.d.input.sprintLocked = false;
     me.veh = -1;
     me.speed = 0;
@@ -690,7 +694,7 @@ export class LocalPlayer {
     }
     this.vy -= (this.vy > 0 ? MOVE.gravityUp : MOVE.gravityDown) * dt; // heavier fall than rise
     me.pos.y += this.vy * dt;
-    const ground = world.supportHeight(me.pos.x, me.pos.z, me.pos.y);
+    const ground = Math.max(world.supportHeight(me.pos.x, me.pos.z, me.pos.y), WATER_Y - 1.15); // wade, never sink
     if (me.pos.y <= ground || (this.grounded && this.vy <= 0 && me.pos.y - ground < 0.45)) {
       if (!this.grounded && this.vy < -4) audio.land();
       if (!this.grounded) {
@@ -731,6 +735,7 @@ export class LocalPlayer {
         input.aimToggle = false;
         input.sprintLocked = false;
         audio.reload();
+        audio.ignition();
       } else {
         const di = this.doorTarget();
         if (di >= 0) {

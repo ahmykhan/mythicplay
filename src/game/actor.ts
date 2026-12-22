@@ -6,7 +6,7 @@ import { createParachute, type SoldierKind } from "./models";
 import { Soldier } from "./soldier";
 import type { ActorSeed } from "./types";
 import { damp, lerp } from "./utils";
-import { PLAY_RADIUS, type World } from "./world";
+import { PLAY_RADIUS, WATER_Y, type World } from "./world";
 
 export const GROUND = 0;
 export const PLANE = 1;
@@ -232,12 +232,12 @@ export function descend(a: Actor, world: World, dt: number, dx: number, dz: numb
     a.pos.z *= k;
   }
   a.pos.y -= (falling ? 24 + dive * 20 : 8.5) * dt;
-  const ground = world.supportHeight(a.pos.x, a.pos.z, a.pos.y);
+  const ground = Math.max(world.supportHeight(a.pos.x, a.pos.z, a.pos.y), WATER_Y - 1.15); // never sink under the sea
   if (falling && !noAutoChute && a.pos.y - ground < CHUTE_HEIGHT) a.air = CHUTE;
   if (a.pos.y > ground) return false;
   a.pos.y = ground;
   world.moveCircle(a.pos, 0, 0, 0.55, 1.8);
-  a.pos.y = world.supportHeight(a.pos.x, a.pos.z, a.pos.y);
+  a.pos.y = Math.max(world.supportHeight(a.pos.x, a.pos.z, a.pos.y), WATER_Y - 1.15);
   a.air = GROUND;
   return true;
 }

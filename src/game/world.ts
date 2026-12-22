@@ -2,19 +2,48 @@ import * as THREE from "three";
 import type { Theme } from "./config";
 import { merge, paint } from "./models";
 import * as Tex from "./textures";
-import { TAU, clamp, damp, fbm, hash2, lerp, mulberry32, smoothstep } from "./utils";
+import { TAU, clamp, damp, fbm, hash2, lerp, mulberry32, pick, smoothstep } from "./utils";
 
-export const HALF = 120;
+export const HALF = 300;
 const CELL = 2;
 const N = (HALF * 2) / CELL;
-export const PLAY_RADIUS = 96;
-const WATER_Y = -1.35;
+export const PLAY_RADIUS = 255;
+export const WATER_Y = -1.35;
 const MASK = HALF * 2;
-export const SHOWCASE = { x: -7, z: -15 };
+export const SHOWCASE = { x: -14, z: -30 };
 
 export type Collider =
   | { t: "box"; minX: number; maxX: number; minY: number; maxY: number; minZ: number; maxZ: number; bullet?: boolean }
-  | { t: "cyl"; x: number; z: number; r: number; minY: number; maxY: number; bullet?: boolean };
+  | { t: "cyl"; x: number; z: number; r: number; minY: number; maxY: number; bullet?: boolean }
+  | RampCollider;
+
+/** Sloped solid (stairs, ramps, canal banks): height lerps y0->y1 along `along` from min to max. */
+export interface RampCollider {
+  t: "ramp";
+  minX: number; maxX: number; minZ: number; maxZ: number;
+  minY: number; maxY: number;
+  y0: number; y1: number;
+  along: "x" | "z";
+  bullet?: boolean;
+}
+
+export function rampHeight(c: RampCollider, x: number, z: number) {
+  const lo = c.along === "x" ? c.minX : c.minZ;
+  const hi = c.along === "x" ? c.maxX : c.maxZ;
+  const a = c.along === "x" ? x : z;
+  const t = clamp((a - lo) / Math.max(1e-6, hi - lo), 0, 1);
+  return c.y0 + (c.y1 - c.y0) * t;
+}
+
+/** Spatial hash cell size (metres) for collider broadphase queries. */
+const GRID_CELL = 24;
+
+/** A rectangular hole punched through a wall run: centre offset `at`, width `w`, sill/head heights. */
+export interface WallOp { at: number; w: number; y0: number; y1: number; }
+/** Exterior/interior doorway: 1.6m wide, 2.45m tall, from the floor up. */
+const doorOp = (at: number, y: number): WallOp => ({ at, w: 1.6, y0: y, y1: y + 2.45 });
+/** Standard window: sill 1.05m, head 2.25m, 1.8m wide. */
+const winOp = (at: number, y: number): WallOp => ({ at, w: 1.8, y0: y + 1.05, y1: y + 2.25 });
 
 export interface Door {
   x: number;
@@ -45,22 +74,32 @@ interface Footprint {
 
 type Side = "N" | "S" | "E" | "W";
 
-const POI_DEFS = [
-  { name: "POCHIN VILLAGE", x: -38, z: -16, r: 19 },
-  { name: "SUPPLY DEPOT", x: 34, z: -36, r: 16 },
-  { name: "THE SCHOOL", x: 36, z: 30, r: 17 },
-  { name: "OLD FARM", x: -32, z: 40, r: 18 },
-  { name: "CROSSROADS", x: 2, z: 2, r: 13 },
+/** `h` overrides the flattened pad height (mountain summit) */
+const POI_DEFS: { name: string; x: number; z: number; r: number; h?: number }[] = [
+  { name: "OVERLOOK RIDGE", x: -165, z: -158, r: 46, h: 31 },
+  { name: "IRONWORKS", x: -198, z: 78, r: 44 },
+  { name: "THE ACADEMY", x: 155, z: -65, r: 40 },
+  { name: "DOWNTOWN", x: -45, z: 150, r: 42 },
+  { name: "THE RUINS", x: 175, z: 138, r: 40 },
+  { name: "FUEL STOP", x: 12, z: 228, r: 20 },
+  { name: "OLD FARM", x: -172, z: 162, r: 24 },
+  { name: "EAST VILLAS", x: 218, z: 28, r: 24 },
+  { name: "CROSSROADS", x: 0, z: 8, r: 16 },
 ];
 
-const ROADS: [number, number, number, number][] = [
-  [-38, -16, 2, 2],
-  [2, 2, 36, 27],
-  [34, -36, 2, 2],
-  [2, 2, -30, 39],
-  [-38, -16, -30, 39],
-  [34, -36, 36, 27],
-];
+/** Ring road through every POI (angular order) plus spokes into Crossroads. */
+const ROADS: [number, number, number, number][] = (() => {
+  const hub = POI_DEFS.find((p) => p.name === "CROSSROADS")!;
+  const ring = POI_DEFS.filter((p) => p !== hub).sort(
+    (a, b) => Math.atan2(a.z - hub.z, a.x - hub.x) - Math.atan2(b.z - hub.z, b.x - hub.x),
+  );
+  const segs: [number, number, number, number][] = [];
+  for (let i = 0; i < ring.length; i++) {
+    const a = ring[i], b = ring[(i + 1) % ring.length];
+    segs.push([a.x, a.z, b.x, b.z], [a.x, a.z, hub.x, hub.z]);
+  }
+  return segs;
+})();
 
 function roadDistance(x: number, z: number) {
   let best = 1e9;
@@ -76,7 +115,49 @@ function roadDistance(x: number, z: number) {
   return Math.sqrt(best);
 }
 
-const baseHeight = (x: number, z: number) => (fbm(x * 0.026 + 11.3, z * 0.026 + 4.7, 4) - 0.5) * 9 + 0.9;
+/**
+ * Mountain massifs built from ridged multifractal noise (1-|noise| crests) so the
+ * slopes break into rocky spurs and gullies instead of one smooth dome: the NW
+ * summit massif, a SW shoulder, and a lower eastern highland.
+ */
+const ridgeHeight = (x: number, z: number) => {
+  const dx = x + 165;
+  const dz = z + 158;
+  const run = dx + dz < 0 ? 105 : 165;
+  const d = Math.hypot(dx, dz);
+  const d2 = Math.hypot(x + 222, z + 98);
+  const d3 = Math.hypot(x - 235, z + 150);
+  const fall = 1 - smoothstep(38, run, d);
+  const sh = 1 - smoothstep(18, 88, d2);
+  const eh = 1 - smoothstep(15, 95, d3);
+  if (fall <= 0 && sh <= 0 && eh <= 0) return 0;
+  const rn = clamp(1 - Math.abs(2 * fbm(x * 0.011 + 3.1, z * 0.011 + 8.4, 4) - 1), 0, 1);
+  const rn2 = fbm(x * 0.03 + 1.7, z * 0.03 + 5.2, 3);
+  const crest = Math.pow(rn, 1.7) * 0.8 + rn2 * 0.35;
+  return 31 * fall * (0.42 + 0.9 * crest) + 13 * sh * (0.45 + 0.75 * crest) + 15 * eh * (0.4 + 0.8 * crest);
+};
+
+/** Dry canal running north-south at x=20, filled to causeways at the five bridge crossings. */
+export const CANAL_X = 20;
+const BRIDGE_Z = [-95, -40, 10, 95, 175];
+const canalCut = (x: number, z: number) => {
+  const depth = 4.2 * (1 - smoothstep(4.5, 11, Math.abs(x - CANAL_X)));
+  if (depth <= 0) return 0;
+  let bd = 1e9;
+  for (const bz of BRIDGE_Z) bd = Math.min(bd, Math.hypot(x - CANAL_X, z - bz));
+  return depth * smoothstep(9, 20, bd);
+};
+
+/** Bank height at a bridge crossing (natural terrain just west of the cut), cached. */
+const bridgeBankCache = new Map<number, number>();
+const bridgeBankH = (zb: number) => {
+  let v = bridgeBankCache.get(zb);
+  if (v === undefined) bridgeBankCache.set(zb, (v = (fbm((CANAL_X - 13) * 0.026 + 11.3, zb * 0.026 + 4.7, 4) - 0.5) * 9 + 0.9 + ridgeHeight(CANAL_X - 13, zb)));
+  return v;
+};
+
+const baseHeight = (x: number, z: number) =>
+  (fbm(x * 0.026 + 11.3, z * 0.026 + 4.7, 4) - 0.5) * 9 + 0.9 + ridgeHeight(x, z);
 
 const tmpColor = new THREE.Color();
 
@@ -84,6 +165,11 @@ export class World {
   readonly group = new THREE.Group();
   readonly colliders: Collider[] = [];
   readonly doors: Door[] = [];
+  /** stair endpoints for bot floor routing: bottom and top of every flight, in build order */
+  readonly stairNodes: { x: number; y: number; z: number }[] = [];
+  private readonly grid = new Map<number, Collider[]>();
+  private gridReady = false;
+  private readonly querySet = new Set<Collider>();
   readonly pois: Poi[];
   readonly lootSpots: THREE.Vector3[] = [];
   readonly mapCanvas: HTMLCanvasElement;
@@ -101,7 +187,7 @@ export class World {
   private readonly sun = new THREE.DirectionalLight(0xffffff, 2.5);
   private readonly hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 1);
   private readonly sunDir = new THREE.Vector3(0.4, 0.8, 0.3).normalize();
-  private readonly fog = new THREE.Fog(0xbbccdd, 60, 230);
+  private readonly fog = new THREE.Fog(0xbbccdd, 170, 640);
   private readonly skyUniforms = {
     top: { value: new THREE.Color(0x3d7ccc) },
     horizon: { value: new THREE.Color(0xbdd6ea) },
@@ -109,13 +195,13 @@ export class World {
     sunDir: { value: new THREE.Vector3(0, 1, 0) },
   };
   private time = 0;
-  private fogNear = 60;
+  private fogNear = 170;
   private fogFar = 230;
   /** active smoke clouds: they block line of sight */
   readonly smokes: { x: number; y: number; z: number; r: number; until: number }[] = [];
 
   constructor(scene: THREE.Scene) {
-    this.pois = POI_DEFS.map((p) => ({ ...p, h: clamp(baseHeight(p.x, p.z), 0.4, 1.8) }));
+    this.pois = POI_DEFS.map((p) => ({ ...p, h: p.h ?? clamp(baseHeight(p.x, p.z), 0.4, 1.8) }));
     this.buildHeights();
     this.buildTerrain();
     this.buildStructures();
@@ -125,6 +211,7 @@ export class World {
     this.buildGrass();
     this.buildBackdrop();
     this.buildLights();
+    this.finalizeColliders();
     this.mapCanvas = this.buildMap();
     scene.add(this.group);
     scene.fog = this.fog;
@@ -134,13 +221,42 @@ export class World {
 
   private rawHeight(x: number, z: number) {
     let h = baseHeight(x, z);
+    // canal profile: sunken bed with raised levee banks, faded out at crossings
+    const cdx = Math.abs(x - CANAL_X);
+    if (cdx < 16) {
+      let bd = 1e9;
+      for (const bz of BRIDGE_Z) bd = Math.min(bd, Math.abs(z - bz));
+      const fade = smoothstep(9, 18, bd);
+      if (fade > 0) {
+        const bed = -3.8 * (1 - smoothstep(4.5, 7.5, cdx));
+        const levee = 1.9 * Math.exp(-((cdx - 8) * (cdx - 8)) / 8) * smoothstep(3.5, 6, cdx);
+        h += (bed + levee) * fade;
+      }
+    }
     for (const p of this.pois) {
       const w = 1 - smoothstep(p.r * 0.92, p.r + 11, Math.hypot(x - p.x, z - p.z));
       if (w > 0) h = lerp(h, p.h, w);
     }
     const s = 1 - smoothstep(4, 14, Math.hypot(x - SHOWCASE.x, z - SHOWCASE.z));
-    if (s > 0) h = lerp(h, this.pois[4].h, s);
-    return lerp(h, -4.5, smoothstep(97, 114, Math.hypot(x, z)));
+    if (s > 0) h = lerp(h, this.pois.find((p) => p.name === "CROSSROADS")!.h, s);
+    // bridge causeways: a level shelf at bank height carries each road/deck
+    // across the canal, so approaches and decks always meet flush
+    for (const bz of BRIDGE_Z) {
+      const dzb = Math.abs(z - bz);
+      if (dzb < 10) {
+        const w = (1 - smoothstep(5, 11, dzb)) * (1 - smoothstep(12, 22, Math.abs(x - CANAL_X)));
+        if (w > 0) h = lerp(h, bridgeBankH(bz), w);
+      }
+    }
+    const r0 = Math.hypot(x, z);
+    const shoreT = smoothstep(PLAY_RADIUS + 14, HALF - 6, r0);
+    // keep the playable island dry: soft-clamp terrain above the water plane
+    // (the canal bed sits a little lower so it still reads as a sunken channel)
+    const cut = canalCut(x, z);
+    const floorY = lerp(lerp(-0.72, -1.05, clamp(cut / 4.2, 0, 1)), -6, shoreT);
+    h = floorY + 0.4 * Math.log1p(Math.exp((h - floorY) / 0.4));
+    // beach ring stays dry to just past the play radius, then drops to the seabed
+    return lerp(h, -4.5, smoothstep(PLAY_RADIUS + 16, HALF - 6, r0));
   }
 
   private buildHeights() {
@@ -170,7 +286,7 @@ export class World {
     return h11 + (1 - u) * (h01 - h11) + (1 - v) * (h10 - h11);
   }
 
-  private groundColor(x: number, z: number, h: number, out: THREE.Color) {
+  private groundColor(x: number, z: number, h: number, out: THREE.Color, slope = 0) {
     const n1 = fbm(x * 0.07, z * 0.07, 3);
     const n2 = fbm(x * 0.018 + 31, z * 0.018 - 12, 3);
     out.setHex(0x546d2e).lerp(tmpColor.setHex(0x7c9142), smoothstep(0.35, 0.65, n1));
@@ -182,6 +298,12 @@ export class World {
     const rd = roadDistance(x, z) + (n1 - 0.5) * 2.8;
     out.lerp(tmpColor.setHex(0x9c805c), 1 - smoothstep(1.4, 3.0, rd));
     out.lerp(tmpColor.setHex(0xc6b17c), 1 - smoothstep(-1.0, -0.35, h));
+    // exposed rock on steep faces (ridge spurs, canal walls) and high scree
+    const rockAmt = clamp(smoothstep(0.4, 0.95, slope) + smoothstep(23, 38, h) * 0.5, 0, 1);
+    if (rockAmt > 0) out.lerp(tmpColor.setHex(0x7e7668), rockAmt * 0.85);
+    // dry concrete canal bed and walls
+    const cut = canalCut(x, z);
+    if (cut > 0.3) out.lerp(tmpColor.setHex(0x8f8b82), clamp(cut / 3, 0, 1) * 0.8);
     return out;
   }
 
@@ -199,7 +321,15 @@ export class World {
         const h = this.heights[k];
         pos.set([x, h, z], k * 3);
         uv.set([x / 7, z / 7], k * 2);
-        this.groundColor(x, z, h, c).multiplyScalar(0.92 + hash2(i, j) * 0.18);
+        const i0 = Math.max(0, i - 1);
+        const i1 = Math.min(N, i + 1);
+        const j0 = Math.max(0, j - 1);
+        const j1 = Math.min(N, j + 1);
+        const slope = Math.hypot(
+          (this.heights[j * (N + 1) + i1] - this.heights[j * (N + 1) + i0]) / ((i1 - i0) * CELL),
+          (this.heights[j1 * (N + 1) + i] - this.heights[j0 * (N + 1) + i]) / ((j1 - j0) * CELL),
+        );
+        this.groundColor(x, z, h, c, slope).multiplyScalar(0.92 + hash2(i, j) * 0.18);
         col.set([c.r, c.g, c.b], k * 3);
       }
     }
@@ -255,6 +385,119 @@ export class World {
         t: "box", minX: cx - w / 2, maxX: cx + w / 2, minY: cy - h / 2, maxY: cy + h / 2, minZ: cz - d / 2, maxZ: cz + d / 2,
       });
     }
+  }
+
+  /** Register a sloped walkable solid (stairs, gangplanks); mesh comes from buildStairs/block calls. */
+  private addRamp(minX: number, maxX: number, minZ: number, maxZ: number, y0: number, y1: number, along: "x" | "z") {
+    this.colliders.push({ t: "ramp", minX, maxX, minZ, maxZ, minY: Math.min(y0, y1) - 0.4, maxY: Math.max(y0, y1) + 0.05, y0, y1, along });
+  }
+
+  /**
+   * Straight staircase: stacked tread boxes (visual + step colliders that only bite
+   * below foot level) over one smooth ramp collider, so feet follow a clean slope
+   * and bullets see the flight. Endpoints register in stairNodes for bot routing.
+   * (x, z) is the bottom-centre of the flight; it climbs along `along` in `sign`.
+   */
+  buildStairs(x: number, z: number, width: number, along: "x" | "z", sign: 1 | -1, yBottom: number, yTop: number, mat: string, color: number) {
+    const rise = yTop - yBottom;
+    if (rise <= 0.05) return;
+    const run = rise * 1.45; // ~34.5 degree slope, walkable
+    const n = Math.max(2, Math.round(rise / 0.19));
+    const tread = run / n;
+    const stepH = rise / n;
+    for (let i = 0; i < n; i++) {
+      const top = yBottom + stepH * (i + 1);
+      const off = sign * tread * (i + 0.5);
+      if (along === "x") this.block(mat, x + off, top - stepH / 2, z, tread + 0.02, stepH, width, color);
+      else this.block(mat, x, top - stepH / 2, z + off, width, stepH, tread + 0.02, color);
+    }
+    const endX = along === "x" ? x + sign * run : x;
+    const endZ = along === "z" ? z + sign * run : z;
+    const lo = along === "x" ? Math.min(x, endX) : Math.min(z, endZ);
+    const hi = along === "x" ? Math.max(x, endX) : Math.max(z, endZ);
+    const yLo = sign > 0 ? yBottom : yTop;
+    const yHi = sign > 0 ? yTop : yBottom;
+    if (along === "x") this.addRamp(lo, hi, z - width / 2, z + width / 2, yLo, yHi, "x");
+    else this.addRamp(x - width / 2, x + width / 2, lo, hi, yLo, yHi, "z");
+    this.stairNodes.push({ x, y: yBottom, z }, { x: endX, y: yTop, z: endZ });
+  }
+
+  /**
+   * Straight wall run with real punched openings: every solid piece gets a mesh
+   * and its exact collider from the same block() call — doorways/windows are
+   * genuinely open for movement and bullets, never painted on.
+   * Runs along X (side walls S/N) or Z (E/W); openings are offset from centre.
+   */
+  private wallRun(cx: number, cz: number, yB: number, yT: number, along: "x" | "z", length: number, thick: number, mat: string, color: number, openings: WallOp[] = []) {
+    const ops = [...openings].sort((a, b) => a.at - b.at);
+    const piece = (a: number, b: number, ya: number, yb: number) => {
+      if (b - a < 0.02 || yb - ya < 0.02) return;
+      const mid = (a + b) / 2;
+      const my = (ya + yb) / 2;
+      if (along === "x") this.block(mat, cx + mid, my, cz, b - a, yb - ya, thick, color);
+      else this.block(mat, cx, my, cz + mid, thick, yb - ya, b - a, color);
+    };
+    let cur = -length / 2;
+    for (const o of ops) {
+      const a = o.at - o.w / 2;
+      const b = o.at + o.w / 2;
+      piece(cur, a, yB, yT);
+      piece(a, b, yB, o.y0); // sill
+      piece(a, b, o.y1, yT); // header
+      cur = b;
+    }
+    piece(cur, length / 2, yB, yT);
+  }
+
+  /** Four-sided building shell with flush outer faces; S/N walls span the full width. */
+  private outerWalls(cx: number, cz: number, yB: number, yT: number, W: number, D: number, T: number, mat: string, color: number, sides: Partial<Record<Side, WallOp[]>> = {}) {
+    this.wallRun(cx, cz - (D / 2 - T / 2), yB, yT, "x", W, T, mat, color, sides.S);
+    this.wallRun(cx, cz + (D / 2 - T / 2), yB, yT, "x", W, T, mat, color, sides.N);
+    this.wallRun(cx - (W / 2 - T / 2), cz, yB, yT, "z", D - 2 * T, T, mat, color, sides.W);
+    this.wallRun(cx + (W / 2 - T / 2), cz, yB, yT, "z", D - 2 * T, T, mat, color, sides.E);
+  }
+
+  /** Floor/roof slab (0.25m thick) with rectangular stairwell cutouts. */
+  private slab(cx: number, cz: number, topY: number, W: number, D: number, mat: string, color: number, holes: { x0: number; x1: number; z0: number; z1: number }[] = []) {
+    let rects = [{ x0: -W / 2, x1: W / 2, z0: -D / 2, z1: D / 2 }];
+    for (const h of holes) {
+      const out: typeof rects = [];
+      for (const r of rects) {
+        if (h.x1 <= r.x0 || h.x0 >= r.x1 || h.z1 <= r.z0 || h.z0 >= r.z1) { out.push(r); continue; }
+        if (h.x0 > r.x0) out.push({ x0: r.x0, x1: h.x0, z0: r.z0, z1: r.z1 });
+        if (h.x1 < r.x1) out.push({ x0: h.x1, x1: r.x1, z0: r.z0, z1: r.z1 });
+        if (h.z0 > r.z0) out.push({ x0: Math.max(r.x0, h.x0), x1: Math.min(r.x1, h.x1), z0: r.z0, z1: h.z0 });
+        if (h.z1 < r.z1) out.push({ x0: Math.max(r.x0, h.x0), x1: Math.min(r.x1, h.x1), z0: h.z1, z1: r.z1 });
+      }
+      rects = out;
+    }
+    for (const r of rects) {
+      const sw = r.x1 - r.x0;
+      const sd = r.z1 - r.z0;
+      if (sw < 0.02 || sd < 0.02) continue;
+      this.block(mat, cx + (r.x0 + r.x1) / 2, topY - 0.125, cz + (r.z0 + r.z1) / 2, sw, 0.25, sd, color);
+    }
+  }
+
+  /** Low perimeter wall on a slab edge: rooftop parapet / balcony rail base (half cover). */
+  private parapet(cx: number, cz: number, topY: number, W: number, D: number, h: number, mat: string, color: number) {
+    const t = 0.25;
+    const y = topY + h / 2;
+    this.block(mat, cx, y, cz - D / 2 + t / 2, W, h, t, color);
+    this.block(mat, cx, y, cz + D / 2 - t / 2, W, h, t, color);
+    this.block(mat, cx - W / 2 + t / 2, y, cz, t, h, D - 2 * t, color);
+    this.block(mat, cx + W / 2 - t / 2, y, cz, t, h, D - 2 * t, color);
+  }
+
+  /** Straight railing / half-cover wall segment. */
+  private railing(cx: number, cz: number, y: number, along: "x" | "z", length: number, mat: string, color: number, h = 1.05) {
+    if (along === "x") this.block(mat, cx, y + h / 2, cz, length, h, 0.12, color);
+    else this.block(mat, cx, y + h / 2, cz, 0.12, h, length, color);
+  }
+
+  /** Loot socket on a floor: exactly floorY + 0.15 per the loot spec. */
+  private dropLoot(x: number, floorY: number, z: number) {
+    this.lootSpots.push(new THREE.Vector3(x, floorY + 0.15, z));
   }
 
   private polygon(points: [number, number, number][], color: number) {
@@ -486,12 +729,13 @@ export class World {
       }
     }
     this.block("wood", x, base + 4.4, z, 3.4, 0.2, 3.4, wood);
-    for (const s of [-1.6, 1.6]) {
-      this.block("wood", x, base + 5.35, z + s, 3.3, 0.14, 0.12, wood, false);
-      this.block("wood", x + s, base + 5.35, z, 0.12, 0.14, 3.3, wood, false);
-      this.block("wood", x, base + 4.75, z + s, 3.3, 0.5, 0.06, wood, false);
-      this.block("wood", x + s, base + 4.75, z, 0.06, 0.5, 3.3, wood, false);
-    }
+    // solid rails, with a gap on the +x side where the stair flight arrives
+    this.railing(x, z - 1.6, base + 4.5, "x", 3.3, "wood", wood, 0.9);
+    this.railing(x, z + 1.6, base + 4.5, "x", 3.3, "wood", wood, 0.9);
+    this.railing(x - 1.6, z, base + 4.5, "z", 3.3, "wood", wood, 0.9);
+    this.railing(x + 1.6, z - 1.2, base + 4.5, "z", 0.9, "wood", wood, 0.9);
+    this.railing(x + 1.6, z + 1.2, base + 4.5, "z", 0.9, "wood", wood, 0.9);
+    this.buildStairs(x + 1.7 + 4.5 * 1.45, z, 1.3, "x", -1, base, base + 4.5, "wood", wood);
     const cone = new THREE.ConeGeometry(2.8, 1.4, 4);
     cone.rotateY(Math.PI / 4);
     cone.translate(x, base + 7.8, z);
@@ -500,80 +744,655 @@ export class World {
     this.lootSpots.push(new THREE.Vector3(x, base, z));
   }
 
+  /* ---------------------------------------------------------- POI builders */
+
+  private buildSchool(p: { x: number; z: number }) {
+    const cx = p.x;
+    const cz = p.z;
+    const W = 44;
+    const D = 30;
+    const T = 0.35;
+    const base = this.getHeight(cx, cz);
+    const fy = (i: number) => base + 0.15 + i * 3.4;
+    const roofTop = fy(2) + 0.25;
+    this.slab(cx, cz, fy(0), W + 0.6, D + 0.6, "concrete", 0x8f8a7e);
+    const winRow = (y: number, half: number, step: number, skip?: (at: number) => boolean) => {
+      const ops: WallOp[] = [];
+      for (let at = -half; at <= half + 0.01; at += step) if (!skip || !skip(at)) ops.push(winOp(at, y));
+      return ops;
+    };
+    // stairwell cutouts shared by the floor-1 slab and the roof slab (dog-leg shafts)
+    const holes = [
+      { x0: -20.9, x1: -15.2, z0: -14.3, z1: -12.3 },
+      { x0: -20.9, x1: -15.2, z0: -12.2, z1: -10.2 },
+      { x0: 15.2, x1: 20.9, z0: 12.3, z1: 14.3 },
+      { x0: 15.2, x1: 20.9, z0: 10.2, z1: 12.2 },
+    ];
+    for (let i = 0; i < 2; i++) {
+      const yB = fy(i);
+      const yT = yB + 3.4;
+      const entrance = i === 0 ? [{ at: 0, w: 2.6, y0: yB, y1: yB + 2.6 }] : [];
+      this.outerWalls(cx, cz, yB, yT, W, D, T, "brick", 0xc9977a, {
+        S: [...entrance, ...winRow(yB, 18.5, 5.3, (at) => Math.abs(at) < 3.2)],
+        N: winRow(yB, 18.5, 5.3),
+        W: winRow(yB, 12, 6),
+        E: [...(i === 0 ? [doorOp(2, yB)] : []), ...winRow(yB, 10, 6, (at) => Math.abs(at - 2) < 2)],
+      });
+      // corridor walls + classroom doors (3.2m central hall)
+      const roomDoors = [-16.15, -5.3, 5.3, 16.15].map((at) => doorOp(at, yB));
+      this.wallRun(cx, cz - 1.6, yB, yT, "x", W - 2 * T, 0.15, "plaster", 0xd6cfbe, roomDoors);
+      this.wallRun(cx, cz + 1.6, yB, yT, "x", W - 2 * T, 0.15, "plaster", 0xd6cfbe, roomDoors);
+      // cross walls dividing classrooms
+      for (const wx of [-10.65, 0, 10.65]) {
+        this.wallRun(cx + wx, cz - 8.1, yB, yT, "z", 12.9, 0.15, "plaster", 0xcfc6b2);
+        this.wallRun(cx + wx, cz + 8.1, yB, yT, "z", 12.9, 0.15, "plaster", 0xcfc6b2);
+      }
+      if (i === 0) this.slab(cx, cz, fy(1), W - 0.2, D - 0.2, "linoleum", 0xb9b2a4, holes);
+    }
+    this.slab(cx, cz, roofTop, W - 0.2, D - 0.2, "roof", 0x6e6a62, holes);
+    this.parapet(cx, cz, roofTop, W, D, 1.1, "brick", 0xb98a6c);
+    // dual dog-leg stairwells in the SW / NE end rooms: two side-by-side lanes
+    this.buildStairs(cx - 20.3, cz - 13.3, 1.9, "x", 1, fy(0), fy(1), "concrete", 0x9a958a);
+    this.buildStairs(cx - 15.37, cz - 11.2, 1.9, "x", -1, fy(1), roofTop, "concrete", 0x9a958a);
+    this.buildStairs(cx + 20.3, cz + 13.3, 1.9, "x", -1, fy(0), fy(1), "concrete", 0x9a958a);
+    this.buildStairs(cx + 15.37, cz + 11.2, 1.9, "x", 1, fy(1), roofTop, "concrete", 0x9a958a);
+    // classroom desks (ground south rooms, first-floor north rooms)
+    const desks = (roomCx: number, roomCz: number, y: number) => {
+      for (let r = 0; r < 2; r++)
+        for (let c = 0; c < 3; c++)
+          this.block("wood", roomCx - 2.6 + c * 2.6, y + 0.38, roomCz - 1.8 + r * 3.4, 1.4, 0.75, 0.9, 0xb08a5a, false);
+    };
+    desks(cx - 5.3, cz - 8.2, fy(0));
+    desks(cx + 5.3, cz - 8.2, fy(0));
+    desks(cx - 5.3, cz + 8.2, fy(1));
+    desks(cx + 5.3, cz + 8.2, fy(1));
+    for (const [lx, lz, ly] of [[cx - 5.3, cz - 8, fy(0)], [cx + 8, cz - 6, fy(0)], [cx - 8, cz + 7, fy(1)], [cx + 5.3, cz + 8, fy(1)], [cx, cz - 12, fy(0)]] as const)
+      this.dropLoot(lx, ly, lz); // classrooms/lobby — standard
+    this.dropLoot(cx - 8, roofTop, cz + 6); // school roof — high tier
+    this.dropLoot(cx + 10, roofTop, cz - 8); // school roof — high tier
+    // roof hatch curbs + vents
+    this.block("concrete", cx - 18, roofTop + 0.4, cz - 12.8, 3.4, 0.8, 2.6, 0x8f8a7e);
+    this.block("metal", cx + 6, roofTop + 0.5, cz + 4, 2.2, 1.0, 1.6, 0x77828b);
+    this.block("metal", cx - 4, roofTop + 0.4, cz - 6, 1.6, 0.8, 1.4, 0x77828b);
+    // entrance canopy, steps, path, flagpole, courtyard hedges
+    this.slab(cx, cz - D / 2 - 1.3, fy(0) + 3.05, 9, 2.6, "concrete", 0xa8a294);
+    for (const sx of [-4.2, 4.2]) this.block("steel", cx + sx, fy(0) + 1.5, cz - D / 2 - 2.4, 0.22, 3.0, 0.22, 0x8a959e);
+    this.block("concrete", cx, fy(0) - 0.06, cz - D / 2 - 1.8, 7, 0.18, 2.4, 0x9a958a);
+    this.slab(cx, cz - D / 2 - 8, fy(0) - 0.02, 4.5, 12, "asphalt", 0x75726c);
+    const pole = new THREE.CylinderGeometry(0.07, 0.1, 9, 8);
+    pole.translate(cx + 7, fy(0) + 4.5, cz - D / 2 - 7);
+    this.add("metal", paint(pole, 0xb9bfc4));
+    this.block("metal", cx + 7.75, fy(0) + 8.2, cz - D / 2 - 7, 1.5, 0.9, 0.05, 0x8c4a34, false);
+    for (const hx of [-14, -9.5, 10, 14.5]) this.block("concrete", cx + hx, fy(0) + 0.45, cz - D / 2 - 5, 3.6, 0.9, 0.7, 0x5d7a3e);
+
+    // gym annex on the east side, stage at the far end
+    const gx = cx + W / 2 + 8;
+    const gz = cz + 2;
+    const gTop = fy(0) + 7.3;
+    const bigWin = (at: number): WallOp => ({ at, w: 2.6, y0: fy(0) + 4.4, y1: fy(0) + 6.4 });
+    this.outerWalls(gx, gz, fy(0), gTop, 16, 12, 0.3, "brick", 0xbd8a68, {
+      W: [doorOp(0, fy(0))],
+      E: [bigWin(-3.4), bigWin(3.4)],
+      S: [bigWin(-4), bigWin(4)],
+      N: [bigWin(-4), bigWin(4)],
+    });
+    this.slab(gx, gz, gTop + 0.25, 16.3, 12.3, "roof", 0x6e6a62);
+    this.parapet(gx, gz, gTop + 0.25, 16.3, 12.3, 0.5, "brick", 0xbd8a68);
+    this.block("wood", gx + 5.6, fy(0) + 0.28, gz, 4.6, 0.55, 9, 0xa87f52); // stage (step-up height)
+    this.block("wood", gx + 7.6, fy(0) + 2.6, gz, 0.25, 1.4, 2.2, 0x8a6a48, false); // backboard
+    this.dropLoot(gx + 5.6, fy(0) + 0.55, gz); // gym stage — high tier
+    this.dropLoot(gx - 3, fy(0), gz + 3);
+    this.sandbags(cx - 10, cz - D / 2 - 10, true, 4);
+    this.crate(cx + 12, cz - D / 2 - 6);
+  }
+
+  private apartBlock(cx: number, cz: number, W: number, D: number, floors: number, mat: string, tint: number, facade: Side, bridgeDoor?: { side: Side; floor: number }) {
+    const base = this.getHeight(cx, cz);
+    const fy = (i: number) => base + 0.15 + i * 3.4;
+    const T = 0.3;
+    const sign = facade === "N" ? 1 : -1; // +1: street facade faces +z
+    const partX = -W / 2 + 7.2; // stairwell partition (local x)
+    const span = W - 7.2 - T;
+    const unitC = [0, 1, 2].map((u) => partX + (span * (u + 0.5)) / 3);
+    const hole = { x0: -W / 2 + 0.65, x1: -W / 2 + 6.0, z0: -D / 2 + 0.3, z1: -D / 2 + 4.3 };
+    const run = 3.4 * 1.45;
+    this.slab(cx, cz, fy(0), W + 0.5, D + 0.5, "concrete", 0x8f8a7e);
+    for (let i = 0; i < floors; i++) {
+      const yB = fy(i);
+      const yT = yB + 3.4;
+      const narrow = (at: number): WallOp => ({ at, w: 0.9, y0: yB + 1.05, y1: yB + 2.25 });
+      const facadeOps: WallOp[] = [];
+      for (const uc of unitC) {
+        if (i === 0) facadeOps.push(doorOp(uc, yB));
+        else facadeOps.push({ at: uc, w: 1.5, y0: yB, y1: yB + 2.25 });
+        facadeOps.push(narrow(uc - span / 6 - 0.35), narrow(uc + span / 6 + 0.35));
+      }
+      const backOps = unitC.map((uc) => winOp(uc, yB));
+      const endOps = (side: Side): WallOp[] => {
+        const ops = [winOp(-D * 0.25, yB), winOp(D * 0.25, yB)];
+        if (bridgeDoor && bridgeDoor.side === side && bridgeDoor.floor === i) ops.push(doorOp(0, yB));
+        return ops;
+      };
+      const sides: Partial<Record<Side, WallOp[]>> = facade === "N"
+        ? { N: facadeOps, S: backOps, E: endOps("E"), W: endOps("W") }
+        : { S: facadeOps, N: backOps, E: endOps("E"), W: endOps("W") };
+      this.outerWalls(cx, cz, yB, yT, W, D, T, mat, tint, sides);
+      // interior: stairwell partition, corridor walls, unit cross walls
+      this.wallRun(cx + partX, cz, yB, yT, "z", D - 2 * T, 0.15, "plaster", 0xd8d0c0, [doorOp(0, yB), doorOp(-D / 2 + 1.05, yB), doorOp(-D / 2 + 3.15, yB)]);
+      const corrLen = cx + W / 2 - T - (cx + partX);
+      const corrC = cx + partX + corrLen / 2;
+      const corrDoors = unitC.map((uc) => doorOp(uc - (corrC - cx), yB));
+      this.wallRun(corrC, cz - 1.1, yB, yT, "x", corrLen, 0.15, "plaster", 0xdcd4c4, corrDoors);
+      this.wallRun(corrC, cz + 1.1, yB, yT, "x", corrLen, 0.15, "plaster", 0xdcd4c4, corrDoors);
+      for (const ux of [partX + span / 3, partX + (2 * span) / 3]) {
+        this.wallRun(cx + ux, cz - (1.1 + (D - 2 * T - 2.2) / 4), yB, yT, "z", (D - 2 * T - 2.2) / 2, 0.15, "plaster", 0xd0c8b4);
+        this.wallRun(cx + ux, cz + (1.1 + (D - 2 * T - 2.2) / 4), yB, yT, "z", (D - 2 * T - 2.2) / 2, 0.15, "plaster", 0xd0c8b4);
+      }
+      // kitchen counters + tables in the units
+      for (const uc of unitC) {
+        this.block("concrete", cx + uc - span / 6 + 0.5, yB + 0.45, cz + sign * (D / 2 - T - 0.45) * -1 * -1, 1.9, 0.9, 0.7, 0xb9b4a8, false);
+        this.block("wood", cx + uc + 0.6, yB + 0.4, cz - sign * (D / 2 - T - 1.6), 1.7, 0.8, 1.1, 0xa87f52, false);
+      }
+      if (i === 0) for (const uc of unitC) this.dropLoot(cx + uc, yB, cz + sign * 2.6);
+      else if (i % 2 === 0) for (const uc of unitC) this.dropLoot(cx + uc, yB, cz - sign * 2.8);
+      // balconies on the street facade (floors 1+)
+      if (i >= 1) {
+        for (const uc of unitC) {
+          const bz = cz + sign * (D / 2 + 0.75);
+          this.block("concrete", cx + uc, yB - 0.07, bz, 3.2, 0.18, 1.5, 0xa8a294);
+          this.railing(cx + uc, bz + sign * 0.68, yB + 0.02, "x", 3.2, "metal", 0x8a959e);
+          this.railing(cx + uc - 1.54, bz - sign * 0.1, yB + 0.02, "z", 1.3, "metal", 0x8a959e);
+          this.railing(cx + uc + 1.54, bz - sign * 0.1, yB + 0.02, "z", 1.3, "metal", 0x8a959e);
+        }
+      }
+      if (i < floors) this.slab(cx, cz, fy(i + 1) === fy(floors) ? fy(i + 1) + 0.25 : fy(i + 1), W - 0.2, D - 0.2, i === 0 ? "linoleum" : "concrete", 0xb3aa9c, [hole]);
+    }
+    // two-lane dog-leg in the west stairwell: lane A (+x) on even flights, lane B (-x) on odd
+    for (let i = 0; i < floors; i++) {
+      const sgn: 1 | -1 = i % 2 === 0 ? 1 : -1;
+      const bx = sgn > 0 ? cx - W / 2 + 0.8 : cx - W / 2 + 0.8 + run;
+      const laneZ = cz - D / 2 + (i % 2 === 0 ? 1.05 : 3.15);
+      const yTop = i + 1 < floors ? fy(i + 1) : fy(floors) + 0.25;
+      this.buildStairs(bx, laneZ, 1.9, "x", sgn, fy(i), yTop, "concrete", 0x9a958a);
+    }
+    const roofY = fy(floors) + 0.25;
+    this.parapet(cx, cz, roofY, W, D, 1.1, mat, tint);
+    this.block("metal", cx + W * 0.22, roofY + 0.5, cz - D * 0.2, 2.4, 1.0, 1.8, 0x77828b);
+    this.block("concrete", cx - W * 0.2, roofY + 0.35, cz + D * 0.25, 1.8, 0.7, 1.5, 0x9a958a);
+    this.dropLoot(cx + W * 0.1, roofY, cz); // rooftop — high tier
+    this.footprints.push({ x: cx, z: cz, w: W, d: D, color: tint, house: false });
+  }
+
+  private buildDowntown(p: { x: number; z: number }) {
+    const base = this.getHeight(p.x, p.z);
+    // street along X with sidewalks, lights, wrecks, bus stop, checkpoint
+    this.slab(p.x + 1, p.z + 2, base + 0.08, 72, 7, "asphalt", 0x6b6b6d);
+    this.slab(p.x + 1, p.z - 3.4, base + 0.1, 72, 3.4, "concrete", 0xa39c8e);
+    this.slab(p.x + 1, p.z + 7.4, base + 0.1, 72, 3.4, "concrete", 0xa39c8e);
+    this.apartBlock(p.x - 16, p.z - 11, 20, 12, 4, "brick", 0xc08a68, "N", { side: "E", floor: 2 });
+    this.apartBlock(p.x + 8.5, p.z - 11, 17, 12, 4, "plaster", 0xd8cdb4, "N", { side: "W", floor: 2 });
+    this.apartBlock(p.x + 2, p.z + 13, 22, 12, 3, "brick", 0xa87a5c, "S");
+    // skybridge between A and B at floor 2 (both buildings door onto it)
+    const bridgeY = base + 0.15 + 2 * 3.4;
+    const bx0 = p.x - 6;
+    const bx1 = p.x + 0.0;
+    this.block("concrete", (bx0 + bx1) / 2, bridgeY - 0.1, p.z - 11, bx1 - bx0, 0.2, 2.2, 0xa8a294);
+    this.railing((bx0 + bx1) / 2, p.z - 11 - 1.05, bridgeY, "x", bx1 - bx0, "metal", 0x8a959e);
+    this.railing((bx0 + bx1) / 2, p.z - 11 + 1.05, bridgeY, "x", bx1 - bx0, "metal", 0x8a959e);
+    this.dropLoot((bx0 + bx1) / 2, bridgeY, p.z - 11);
+    // streetlights + wrecks + bus stop + dumpsters
+    for (const lx of [-30, -16, -2, 12, 26]) {
+      this.block("steel", p.x + lx, base + 2.6, p.z + 5.6, 0.16, 5.2, 0.16, 0x707b84);
+      this.block("metal", p.x + lx, base + 5.3, p.z + 4.9, 0.5, 0.18, 1.6, 0xffe9b0, false);
+    }
+    const wreck = (x: number, z: number, turned: boolean, col: number) => {
+      const y = this.getHeight(x, z);
+      const w = turned ? 1.8 : 4.2;
+      const d = turned ? 4.2 : 1.8;
+      this.block("metal", x, y + 0.65, z, w, 0.85, d, col);
+      this.block("metal", x - (turned ? 0 : 0.3), y + 1.3, z + (turned ? -0.3 : 0), turned ? 1.6 : 2.1, 0.6, turned ? 2.1 : 1.6, 0x394048);
+      for (const sx of [-1, 1]) for (const sz of [-1, 1])
+        this.block("metal", x + sx * (turned ? 0.8 : 1.5), y + 0.35, z + sz * (turned ? 1.5 : 0.8), 0.55, 0.7, 0.55, 0x22242a, false);
+    };
+    wreck(p.x - 20, p.z + 3, false, 0x7a3a30);
+    wreck(p.x + 6, p.z + 1, true, 0x44606e);
+    wreck(p.x + 24, p.z + 4, false, 0x8c7a3a);
+    this.sandbags(p.x + 32, p.z + 2, false, 5);
+    this.sandbags(p.x - 31, p.z + 2, false, 4);
+    for (const bx of [-24, 18]) this.block("concrete", p.x + bx, base + 0.5, p.z + 4.5, 2.2, 1.0, 0.6, 0xa8a294);
+    // bus stop on the south sidewalk
+    const ux = p.x - 8;
+    for (const sx of [-1.8, 1.8]) this.block("steel", ux + sx, base + 1.3, p.z + 7.6, 0.14, 2.6, 0.14, 0x8a959e);
+    this.block("steel", ux, base + 2.7, p.z + 7.6, 4.4, 0.15, 1.6, 0x707b84);
+    this.block("wood", ux, base + 0.55, p.z + 7.9, 3.4, 0.12, 0.5, 0xa87f52);
+    // dumpsters behind the north blocks
+    for (const [dx, dz] of [[-20, -19], [4, -19], [12, 20]] as const) {
+      this.block("metal", p.x + dx, base + 0.7, p.z + dz, 2.2, 1.4, 1.2, 0x3e5a44);
+      this.block("metal", p.x + dx, base + 1.45, p.z + dz, 2.3, 0.1, 1.3, 0x33493a, false);
+    }
+    this.crate(p.x - 4, p.z - 4);
+    this.crate(p.x + 16, p.z + 6);
+  }
+
+  private buildRuins(p: { x: number; z: number }) {
+    const base = this.getHeight(p.x, p.z);
+    // jagged broken wall: sub-runs of differing heights [from, to, height] in wall fractions
+    const jag = (cx0: number, cz0: number, along: "x" | "z", total: number, segs: [number, number, number][], yB: number, mat: string, color: number) => {
+      for (const [a, b, h] of segs) {
+        const mid = ((a + b) / 2) * total;
+        const len = (b - a) * total;
+        if (along === "x") this.wallRun(cx0 + mid, cz0, yB, yB + h, "x", len, 0.3, mat, color);
+        else this.wallRun(cx0, cz0 + mid, yB, yB + h, "z", len, 0.3, mat, color);
+      }
+    };
+    const rubble = (cx0: number, cz0: number, n: number, spread: number) => {
+      const rng = mulberry32(Math.round(cx0 * 7 + cz0 * 13));
+      for (let i = 0; i < n; i++) {
+        const x = cx0 + (rng() - 0.5) * spread;
+        const z = cz0 + (rng() - 0.5) * spread;
+        const sz = 0.5 + rng() * 1.1;
+        this.block("concrete", x, base + sz / 2 + rng() * 0.25, z, sz, sz * (0.6 + rng() * 0.6), sz * (0.7 + rng() * 0.6), 0x9a958a, false);
+      }
+    };
+
+    // Shell A — roofless, walls broken to varied heights, breach in the south wall
+    const ax = p.x - 12;
+    const az = p.z - 4;
+    const aFloor = base + 0.15;
+    this.slab(ax, az, aFloor, 14, 10, "concrete", 0x8f8a7e);
+    jag(ax, az + 5 - 0.15, "x", 14, [[-0.5, -0.16, 2.0], [-0.16, 0.2, 3.3], [0.2, 0.5, 1.45]], aFloor, "brick", 0xa8553d);
+    this.wallRun(ax, az - 5 + 0.15, aFloor, aFloor + 2.1, "x", 14, 0.3, "brick", 0xa8553d, [{ at: -2, w: 1.9, y0: aFloor, y1: aFloor + 2.1 }]);
+    jag(ax - 7 + 0.15, az, "z", 10, [[-0.5, 0.1, 1.15], [0.1, 0.5, 2.2]], aFloor, "brick", 0x9e5040);
+    jag(ax + 7 - 0.15, az, "z", 10, [[-0.5, 0.05, 2.4], [0.05, 0.5, 1.15]], aFloor, "brick", 0xa8553d);
+    rubble(ax, az, 5, 9);
+    this.crate(ax + 4, az + 2);
+    this.dropLoot(ax, aFloor, az); // shell A — standard
+
+    // Shell B — north/east walls stand two floors; floor slab half-blown; collapsed ramp to the ledge
+    const bx2 = p.x + 8;
+    const bz2 = p.z - 10;
+    const bFloor = base + 0.15;
+    this.slab(bx2, bz2, bFloor, 16, 12, "concrete", 0x8f8a7e);
+    this.wallRun(bx2, bz2 + 6 - 0.15, bFloor, bFloor + 6.8, "x", 16, 0.3, "brick", 0xb05a3e, [winOp(-4.5, bFloor), winOp(0.5, bFloor), winOp(4.5, bFloor), winOp(-4.5, bFloor + 3.4), winOp(0.5, bFloor + 3.4), winOp(4.5, bFloor + 3.4)]);
+    jag(bx2 + 8 - 0.15, bz2, "z", 12, [[-0.5, 0.15, 6.8], [0.15, 0.5, 2.0]], bFloor, "brick", 0xa8553d);
+    jag(bx2, bz2 - 6 + 0.15, "x", 16, [[-0.5, -0.1, 1.15], [-0.1, 0.3, 1.9], [0.3, 0.5, 1.15]], bFloor, "brick", 0x9e5040);
+    jag(bx2 - 8 + 0.15, bz2, "z", 12, [[-0.5, 0.2, 1.7], [0.2, 0.5, 1.15]], bFloor, "brick", 0xa8553d);
+    // surviving half of the floor-2 slab along the north wall
+    this.slab(bx2, bz2 + 3.4, bFloor + 3.4, 15.4, 5.2, "concrete", 0x97917f);
+    this.block("concrete", bx2 - 8 + 0.4, bFloor + 3.4 - 1.7, bz2 + 1.2, 0.5, 3.4, 0.5, 0x8f8a7e); // snapped support stub
+    // collapsed access ramp climbing from the breach to the ledge
+    this.buildStairs(bx2 + 2, bz2 - 3.4, 2.0, "z", 1, bFloor, bFloor + 3.4, "concrete", 0x9a958a);
+    rubble(bx2 - 3, bz2 - 1, 6, 8);
+    this.block("concrete", bx2 - 5, bFloor + 0.45, bz2 + 4.6, 2.6, 0.9, 1.8, 0x97917f); // fallen slab chunk
+    this.dropLoot(bx2 - 4, bFloor + 3.4, bz2 + 4); // ledge — standard
+    this.dropLoot(bx2 + 5, bFloor, bz2 - 3); // ground floor — standard
+
+    // freestanding jagged panels with blown-out windows
+    for (const [dx, dz, along] of [[-4, 10, "x"], [16, -4, "z"], [-16, 8, "z"]] as const) {
+      const wx = p.x + dx;
+      const wz = p.z + dz;
+      const gy = this.getHeight(wx, wz);
+      if (along === "x") this.wallRun(wx, wz, gy, gy + 2.9, "x", 5, 0.3, "brick", 0xa8553d, [winOp(-1.2, gy)]);
+      else this.wallRun(wx, wz, gy, gy + 2.9, "z", 5, 0.3, "brick", 0xa8553d, [winOp(0.8, gy)]);
+    }
+    // the intact 3-floor ruin — a scorched apartment tower locals use as a sniper nest
+    this.apartBlock(p.x + 14, p.z + 16, 18, 11, 3, "brick", 0x96755a, "N");
+    this.sandbags(p.x - 2, p.z + 12, true, 4.2);
+    rubble(p.x - 10, p.z + 16, 5, 10);
+  }
+
+  private buildFarm(p: { x: number; z: number }) {
+    this.house(p.x - 6, p.z, 9, 7, "E", 0xb9553d, 0x494540, "wood");
+    this.house(p.x + 11, p.z + 7, 6, 6, "S", 0xe2dac8, 0x74482f);
+    // barn with loft
+    const bx = p.x + 9;
+    const bz = p.z - 9;
+    const bb = this.getHeight(bx, bz);
+    const floor = bb + 0.15;
+    this.slab(bx, bz, floor, 12.4, 8.4, "concrete", 0x8f8a7e);
+    this.outerWalls(bx, bz, floor, bb + 4.2, 12, 8, 0.25, "wood", 0x9a7a52, {
+      S: [{ at: 0, w: 3.6, y0: floor, y1: floor + 3.6 }, { at: -4.2, w: 1.1, y0: floor + 2.6, y1: floor + 3.5 }],
+      N: [{ at: 3.5, w: 1.1, y0: floor + 2.6, y1: floor + 3.5 }],
+    });
+    const rise = 1.9;
+    const span = 4 + 0.5;
+    const ang = Math.atan2(rise, span);
+    const slope = Math.hypot(span, rise) + 0.1;
+    for (const dir of [-1, 1]) {
+      const g = this.boxGeo(12.8, 0.14, slope, 2.2);
+      g.rotateX(dir * ang);
+      g.translate(bx, bb + 4.2 + rise / 2, bz + (dir * span) / 2);
+      this.add("roof", paint(g, 0x6e3a2a));
+    }
+    this.block("roof", bx, bb + 4.2 + rise + 0.06, bz, 12.8, 0.16, 0.3, 0x6e3a2a, false);
+    // loft over the west half, reached by a stair flight along the north wall
+    this.slab(bx - 3.4, bz, bb + 2.7, 5.2, 7.4, "wood", 0xa8895e);
+    this.buildStairs(bx + 3.6, bz + 2.9, 1.4, "x", -1, floor, bb + 2.7, "wood", 0xa8895e);
+    this.railing(bx - 0.9, bz, bb + 2.7, "z", 7.4, "wood", 0xa8895e, 0.95);
+    this.hayBale(bx + 2.5, bz - 1.5);
+    this.hayBale(bx + 1.2, bz + 1.8, true);
+    this.hayBale(bx - 4.2, bz - 2, false, 2.7);
+    this.crate(bx - 2, bz + 3);
+    this.dropLoot(bx - 4, bb + 2.7, bz); // barn loft — standard
+    // silo
+    const sx = p.x - 14;
+    const sz = p.z - 9;
+    const sy = this.getHeight(sx, sz);
+    const silo = new THREE.CylinderGeometry(1.7, 1.7, 8.2, 14);
+    silo.translate(sx, sy + 4.1, sz);
+    this.add("steel", paint(silo, 0xaab0b4));
+    this.colliders.push({ t: "cyl", x: sx, z: sz, r: 1.7, minY: sy, maxY: sy + 8.2 });
+    const cap = new THREE.ConeGeometry(1.95, 1.2, 14);
+    cap.translate(sx, sy + 8.8, sz);
+    this.add("steel", paint(cap, 0x7d8894));
+    this.fence(p.x - 18, p.z + 12, p.x - 2, p.z + 12);
+    this.fence(p.x + 4, p.z + 12, p.x + 17, p.z + 12);
+    this.hayBale(p.x - 3, p.z - 13);
+    this.hayBale(p.x + 16, p.z + 3, true);
+  }
+
+  private buildVillas(p: { x: number; z: number }) {
+    this.house(p.x - 9, p.z - 3, 7.5, 6, "W", 0xe3c382, 0x8c3526);
+    this.house(p.x + 10, p.z - 6, 6.5, 6, "E", 0xd8a989, 0x55606e, "brick");
+    this.house(p.x + 2, p.z + 12, 6, 5.5, "N", 0xdccdb2, 0x4a6a5a);
+    const gy = this.getHeight(p.x, p.z);
+    // garden walls + pool + patio
+    this.wallRun(p.x - 9, p.z + 3.5, gy, gy + 1.15, "x", 12, 0.25, "concrete", 0xb0a890);
+    this.wallRun(p.x + 12.5, p.z - 1, gy, gy + 1.15, "z", 9, 0.25, "concrete", 0xb0a890);
+    this.block("concrete", p.x + 1, gy + 0.12, p.z + 5, 8, 0.24, 5, 0xbfb49c);
+    this.block("concrete", p.x - 10, gy + 0.3, p.z + 9, 7.5, 0.6, 4, 0xcac0aa);
+    this.block("concrete", p.x - 10, gy + 0.55, p.z + 9, 6.4, 0.12, 3.1, 0x3f8aa8);
+    this.watchtower(p.x + 17, p.z + 10);
+    this.crate(p.x - 3, p.z - 9);
+    this.sandbags(p.x + 6, p.z + 3, true, 3.2);
+  }
+
+  private buildCrossroads(p: { x: number; z: number }) {
+    this.house(p.x - 7, p.z - 6, 5.5, 5, "E", 0xcabfa2, 0x6e5a44, "wood");
+    this.watchtower(p.x + 10, p.z - 7);
+    this.sandbags(p.x - 5, p.z + 8, true, 3.6);
+    this.sandbags(p.x + 8, p.z + 9, false, 3.2);
+    this.container(p.x - 11, p.z - 4, true, 0x2f6a8a);
+    this.crate(p.x + 3, p.z + 4);
+    // checkpoint barriers with a gap in the middle
+    const gy = this.getHeight(p.x, p.z);
+    for (const bx of [-6.5, -4.2, 4.2, 6.5]) this.block("concrete", p.x + bx, gy + 0.5, p.z + 11, 2.0, 1.0, 0.6, 0xa8a294);
+    // fuel barrels
+    for (const [dx, dz] of [[6, 1], [6.9, 0.4], [6.4, 2.0]] as const) {
+      const barrel = new THREE.CylinderGeometry(0.32, 0.32, 0.95, 10);
+      barrel.translate(p.x + dx, gy + 0.48, p.z + dz);
+      this.add("rust", paint(barrel, 0x8a4a30));
+      this.colliders.push({ t: "cyl", x: p.x + dx, z: p.z + dz, r: 0.34, minY: gy, maxY: gy + 0.95 });
+    }
+  }
+
+  private buildRidge(p: { x: number; z: number }) {
+    const base = this.getHeight(p.x, p.z); // summit pad (~31m)
+    const floor = base + 0.15;
+    // comms bunker
+    const bx = p.x - 8;
+    const bz = p.z + 6;
+    this.slab(bx, bz, floor, 10, 7, "concrete", 0x8f8a7e);
+    this.outerWalls(bx, bz, floor, base + 3.4, 10, 7, 0.3, "concrete", 0xa3a08f, {
+      S: [doorOp(0, floor), { at: -3.2, w: 1.2, y0: floor + 1.9, y1: floor + 2.7 }, { at: 3.2, w: 1.2, y0: floor + 1.9, y1: floor + 2.7 }],
+      N: [{ at: 0, w: 1.2, y0: floor + 1.9, y1: floor + 2.7 }],
+    });
+    this.wallRun(bx, bz, floor, floor + 3.1, "x", 9.4, 0.15, "plaster", 0xbdb5a4, [doorOp(2.2, floor)]);
+    this.slab(bx, bz, base + 3.65, 10.4, 7.4, "concrete", 0x9a958a);
+    this.parapet(bx, bz, base + 3.65, 10.4, 7.4, 0.45, "concrete", 0xa8a294);
+    // radio bench + gear inside
+    this.block("wood", bx - 2.5, floor + 0.45, bz - 2.4, 2.4, 0.9, 0.8, 0x8a6a48);
+    this.block("metal", bx - 2.5, floor + 1.15, bz - 2.5, 1.6, 0.5, 0.5, 0x4a5258);
+    this.crate(bx + 3.4, bz + 2.2);
+    this.dropLoot(bx - 1, floor, bz - 1.6); // bunker — high tier
+    this.dropLoot(bx + 3, floor, bz + 1.8); // bunker — high tier
+    this.dropLoot(bx + 2, base + 3.65, bz - 2); // bunker roof — high tier
+    // antenna mast + dish on the roof
+    const mast = new THREE.CylinderGeometry(0.09, 0.13, 5.6, 8);
+    mast.translate(bx - 3.6, base + 3.65 + 2.8, bz + 2.2);
+    this.add("metal", paint(mast, 0x777f86));
+    this.colliders.push({ t: "cyl", x: bx - 3.6, z: bz + 2.2, r: 0.16, minY: base + 3.65, maxY: base + 9.2 });
+    this.block("metal", bx - 3.6, base + 8.2, bz + 2.2, 2.2, 0.1, 0.1, 0x6c757d, false);
+    const dish = new THREE.ConeGeometry(1.15, 0.45, 14, 1, true);
+    dish.rotateX(Math.PI / 2.6);
+    dish.translate(bx + 3.8, base + 4.6, bz + 2);
+    this.add("metal", paint(dish, 0xb9bfc4));
+
+    // summit lookout platform with stairs
+    const tx = p.x + 15;
+    const tz = p.z - 9;
+    for (const sx of [-2.3, 2.3]) for (const sz of [-2.3, 2.3])
+      this.block("wood", tx + sx, base + 3.5, tz + sz, 0.32, 7, 0.32, 0xb59a72);
+    this.block("wood", tx, base + 6.875, tz, 6, 0.25, 6, 0xa8895e);
+    this.railing(tx, tz - 2.9, base + 7, "x", 6, "wood", 0xb59a72);
+    this.railing(tx, tz + 2.9, base + 7, "x", 6, "wood", 0xb59a72);
+    this.railing(tx + 2.9, tz, base + 7, "z", 6, "wood", 0xb59a72);
+    this.railing(tx - 2.9, tz - 1.9, base + 7, "z", 2, "wood", 0xb59a72);
+    this.railing(tx - 2.9, tz + 1.9, base + 7, "z", 2, "wood", 0xb59a72);
+    this.buildStairs(tx - 3 - 7 * 1.45, tz, 1.5, "x", 1, base, base + 7, "wood", 0xb59a72);
+    this.sandbags(tx + 1.9, tz + 2.1, true, 2.6);
+    this.dropLoot(tx + 1, base + 7, tz - 1); // lookout platform — high tier
+
+    this.watchtower(p.x - 19, p.z - 13);
+    this.sandbags(p.x - 1, p.z + 17, true, 5);
+    this.sandbags(p.x + 12, p.z + 9, false, 3.6);
+    this.crate(p.x + 4, p.z + 15);
+    this.crate(p.x + 5.2, p.z + 15.2, 0.9);
+    this.crate(bx + 6.5, bz - 2);
+  }
+
+  private warehouse(cx: number, cz: number, W: number, D: number, tint: number) {
+    const base = this.getHeight(cx, cz);
+    const floor = base + 0.15;
+    const top = base + 8.5;
+    this.slab(cx, cz, floor, W, D, "concrete", 0x8b8d89);
+    const hiWin = (at: number): WallOp => ({ at, w: 1.8, y0: base + 5.8, y1: base + 7.0 });
+    const bay = (at: number): WallOp => ({ at, w: 4.4, y0: floor, y1: floor + 4.3 });
+    this.outerWalls(cx, cz, floor, top, W, D, 0.3, "steel", tint, {
+      S: [bay(-W * 0.27), bay(W * 0.27), hiWin(0), hiWin(-W * 0.42), hiWin(W * 0.42)],
+      N: [bay(0), hiWin(-W * 0.3), hiWin(W * 0.3)],
+      E: [hiWin(-D * 0.22), hiWin(D * 0.22)],
+      W: [hiWin(-D * 0.22), hiWin(D * 0.22)],
+    });
+    this.slab(cx, cz, top + 0.25, W + 0.3, D + 0.3, "steel", 0x76828c);
+    this.parapet(cx, cz, top + 0.25, W + 0.3, D + 0.3, 0.5, "steel", tint);
+
+    // mezzanine along the north wall at +3.8m, stairs at both ends, railed front
+    const mezY = base + 3.8;
+    const mezzDepth = 5;
+    const mezzZ = cz + D / 2 - 0.3 - mezzDepth / 2;
+    this.slab(cx, mezzZ, mezY, W - 0.6, mezzDepth, "metal", 0x7d8894);
+    for (const px of [-W / 2 + 1.2, 0, W / 2 - 1.2])
+      this.block("steel", cx + px, floor + (mezY - floor) / 2 - 0.1, mezzZ - mezzDepth / 2 + 0.3, 0.28, mezY - floor - 0.2, 0.28, 0x5f6a72);
+    const stairZ = mezzZ - mezzDepth / 2 - 0.95;
+    this.buildStairs(cx - W / 2 + 2.2, stairZ, 1.8, "x", 1, floor, mezY, "metal", 0x8a959e);
+    this.buildStairs(cx + W / 2 - 2.2, stairZ, 1.8, "x", -1, floor, mezY, "metal", 0x8a959e);
+    const frontZ = mezzZ - mezzDepth / 2 + 0.06;
+    this.railing(cx, frontZ, mezY, "x", W - 0.6 - 12.4, "steel", 0x9aa4ac);
+    this.railing(cx - W / 2 + 1.15, frontZ, mezY, "x", 1.7, "steel", 0x9aa4ac);
+    this.railing(cx + W / 2 - 1.15, frontZ, mezY, "x", 1.7, "steel", 0x9aa4ac);
+    // shelving rows + forklift + crates
+    for (const sx of [-W * 0.32, -W * 0.1, W * 0.12, W * 0.34]) {
+      this.block("metal", cx + sx, floor + 1.1, cz - D / 2 + 1.1, 3.4, 2.2, 1.1, 0x6f7b85);
+      this.block("wood", cx + sx, floor + 2.45, cz - D / 2 + 1.1, 1.1, 0.5, 0.9, 0xd8c49a);
+    }
+    for (const sx of [-W * 0.2, W * 0.05])
+      this.block("metal", cx + sx, floor + 0.8, cz + 1.5, 4, 1.6, 1.1, 0x77828b);
+    const fx = cx + W * 0.18;
+    const fz = cz - D * 0.18;
+    this.block("metal", fx, floor + 0.55, fz, 2.2, 1.1, 1.1, 0xc7a23a);
+    this.block("metal", fx - 1.25, floor + 1.3, fz, 0.12, 2.6, 1.0, 0x3c4147);
+    this.block("metal", fx - 1.6, floor + 0.12, fz, 0.8, 0.08, 0.9, 0x3c4147);
+    this.crate(cx - W * 0.3, cz + D * 0.2);
+    this.crate(cx + W * 0.28, cz + D * 0.24);
+    this.dropLoot(cx - W * 0.24, mezY, mezzZ); // mezzanine — high tier
+    this.dropLoot(cx + W * 0.24, mezY, mezzZ); // mezzanine — high tier
+    this.dropLoot(cx, floor, cz); // warehouse floor — standard
+    this.dropLoot(cx - W * 0.36, floor, cz - D * 0.28);
+  }
+
+  private buildIronworks(p: { x: number; z: number }) {
+    this.warehouse(p.x - 6, p.z - 4, 28, 16, 0x8fa3ad);
+    this.warehouse(p.x + 20, p.z + 18, 20, 13, 0xa87a5a);
+    // container yard maze between the warehouses
+    const yard: [number, number, boolean, number, number][] = [
+      [-18, 12, false, 0, 0xa83c2e], [-10.5, 12, false, 0, 0x2f6696], [-16, 19, true, 0, 0x3e7d4b],
+      [-16, 19, true, 1, 0xc7822e], [-7, 21, false, 0, 0x506578], [2, 13, false, 0, 0xa83c2e],
+      [9, 19, true, 0, 0x2f6696], [0, 28, false, 0, 0x3e7d4b], [8, 28, false, 1, 0xc7822e],
+      [-22, 26, false, 0, 0x8b939c],
+    ];
+    for (const [dx, dz, turned, lvl, col] of yard) this.container(p.x + dx, p.z + dz, turned, col, lvl);
+    this.dropLoot(p.x - 13, this.getHeight(p.x - 13, p.z + 16), p.z + 16);
+    this.dropLoot(p.x + 4, this.getHeight(p.x + 4, p.z + 24), p.z + 24);
+    // water tower west of the main warehouse
+    const wx = p.x - 27;
+    const wz = p.z - 8;
+    const wb = this.getHeight(wx, wz);
+    for (const sx of [-1.7, 1.7]) for (const sz of [-1.7, 1.7])
+      this.block("steel", wx + sx, wb + 4.5, wz + sz, 0.3, 9, 0.3, 0x7c8894);
+    const tank = new THREE.CylinderGeometry(2.3, 2.3, 3.2, 16);
+    tank.translate(wx, wb + 10.6, wz);
+    this.add("rust", paint(tank, 0xa88a72));
+    this.colliders.push({ t: "cyl", x: wx, z: wz, r: 2.3, minY: wb + 9, maxY: wb + 12.2 });
+    const cap = new THREE.ConeGeometry(2.7, 1.1, 16);
+    cap.translate(wx, wb + 12.75, wz);
+    this.add("steel", paint(cap, 0x6d7880));
+    this.block("steel", wx, wb + 9.1, wz, 4.4, 0.25, 4.4, 0x707b84);
+    // gantry crane over the yard
+    const gx = p.x - 10;
+    const gz = p.z + 16;
+    const gb = this.getHeight(gx, gz);
+    this.block("rust", gx - 7, gb + 4.5, gz, 0.45, 9, 0.45, 0xb06a32);
+    this.block("rust", gx + 7, gb + 4.5, gz, 0.45, 9, 0.45, 0xb06a32);
+    this.block("rust", gx, gb + 9.2, gz, 15.5, 0.55, 0.55, 0xb06a32);
+    this.block("rust", gx + 2, gb + 8.8, gz, 1.2, 0.5, 0.9, 0x8a5226);
+    this.block("metal", gx + 2, gb + 6.9, gz, 0.08, 3.4, 0.08, 0x3c4147, false);
+    this.crate(p.x - 2, p.z + 8);
+    this.sandbags(p.x + 16, p.z + 2, true, 3.6);
+  }
+
+  private buildFuelStop(p: { x: number; z: number }) {
+    const base = this.getHeight(p.x, p.z);
+    const pad = base + 0.12;
+    this.slab(p.x, p.z + 2, pad, 18, 13, "asphalt", 0x6e6e70);
+    // canopy over the pumps
+    const cx = p.x - 2;
+    const cz = p.z + 2;
+    for (const sx of [-5, 5]) for (const sz of [-3.2, 3.2])
+      this.block("steel", cx + sx, pad + 2.2, cz + sz, 0.35, 4.4, 0.35, 0x9aa4ac);
+    this.block("steel", cx, pad + 4.55, cz, 12.5, 0.3, 8.6, 0xb4babf);
+    this.block("metal", cx, pad + 4.25, cz - 4.2, 12.5, 0.35, 0.12, 0xb03a2a, false);
+    // pump island
+    this.block("concrete", cx, pad + 0.12, cz, 4.4, 0.24, 1.1, 0xa8a294);
+    for (const px of [-1.3, 1.3]) {
+      this.block("metal", cx + px, pad + 0.85, cz, 0.62, 1.3, 0.45, 0xb03a2a);
+      this.block("metal", cx + px, pad + 1.35, cz, 0.5, 0.35, 0.4, 0xe2ddd2, false);
+    }
+    // kiosk shop
+    const kx = p.x + 7;
+    const kz = p.z - 3;
+    const kFloor = base + 0.15;
+    this.slab(kx, kz, kFloor, 7, 5, "concrete", 0x9a958a);
+    this.outerWalls(kx, kz, kFloor, base + 3.3, 7, 5, 0.25, "plaster", 0xd8cfb8, {
+      W: [{ at: 0, w: 3, y0: kFloor, y1: kFloor + 2.5 }, doorOp(1.8, kFloor)],
+      S: [winOp(0, kFloor)],
+    });
+    this.slab(kx, kz, base + 3.55, 7.4, 5.4, "roof", 0x707578);
+    this.parapet(kx, kz, base + 3.55, 7.4, 5.4, 0.5, "plaster", 0xcabfa2);
+    this.block("wood", kx + 2.6, kFloor + 0.5, kz, 0.7, 1.0, 3.2, 0x8a6a48);
+    this.block("metal", kx - 1, kFloor + 0.8, kz + 1.6, 2.2, 1.6, 0.6, 0x77828b);
+    this.dropLoot(kx + 1, kFloor, kz); // kiosk — standard
+    this.dropLoot(kx - 2, kFloor, kz - 1);
+    // horizontal storage tank behind the kiosk
+    const tx = p.x + 8;
+    const tz = p.z + 7;
+    const tank = new THREE.CylinderGeometry(1.15, 1.15, 5.2, 14);
+    tank.rotateZ(Math.PI / 2);
+    tank.translate(tx, base + 1.55, tz);
+    this.add("rust", paint(tank, 0x9c6a4a));
+    this.colliders.push({ t: "box", minX: tx - 2.6, maxX: tx + 2.6, minY: base + 0.35, maxY: base + 2.7, minZ: tz - 1.15, maxZ: tz + 1.15 });
+    this.block("concrete", tx - 1.8, base + 0.3, tz, 0.5, 0.6, 1.9, 0x8f8a7e);
+    this.block("concrete", tx + 1.8, base + 0.3, tz, 0.5, 0.6, 1.9, 0x8f8a7e);
+    // price sign + clutter
+    this.block("steel", p.x - 9, base + 3.5, p.z + 8, 0.25, 7, 0.25, 0x8a959e);
+    this.block("metal", p.x - 9, base + 6.4, p.z + 8, 3.2, 1.5, 0.16, 0xb03a2a, false);
+    this.crate(p.x + 5, p.z + 5);
+    this.sandbags(p.x - 6, p.z - 6, true, 3.4);
+  }
+
+  /**
+   * Canal crossings: the terrain itself is levelled into a causeway shelf at
+   * bank height, and each deck is an asphalt wearing slab laid flush on it —
+   * approaches, deck and parapets always meet at the same level.
+   */
+  private buildBridges() {
+    for (const z of BRIDGE_Z) {
+      const top = bridgeBankH(z) + 0.1;
+      this.block("asphalt", CANAL_X, top - 0.125, z, 21, 0.25, 6.4, 0x6f6f72);
+      this.railing(CANAL_X, z - 3.05, top, "x", 21, "concrete", 0x9a958a);
+      this.railing(CANAL_X, z + 3.05, top, "x", 21, "concrete", 0x9a958a);
+      // approach aprons blending the deck into the banks
+      for (const sx of [-1, 1]) {
+        this.block("asphalt", CANAL_X + sx * 13.5, top - 0.16, z, 6.5, 0.18, 6.4, 0x6f6f72);
+        // wing walls tying the causeway into the canal walls
+        this.block("concrete", CANAL_X + sx * 10.2, top - 1.1, z - 3.5, 1.4, 2.2, 0.8, 0x9a958a);
+        this.block("concrete", CANAL_X + sx * 10.2, top - 1.1, z + 3.5, 1.4, 2.2, 0.8, 0x9a958a);
+      }
+      // streetlights at opposite corners
+      for (const [sx, sz] of [[-11.8, -3.7], [11.8, 3.7]] as const) {
+        const lx = CANAL_X + sx;
+        this.block("steel", lx, top + 2.4, z + sz, 0.16, 4.8, 0.16, 0x707b84);
+        this.block("metal", lx, top + 4.85, z + sz, 0.55, 0.16, 0.5, 0xffe9b0, false);
+      }
+    }
+  }
+
   private buildStructures() {
-    // Pochin Village
-    this.house(-47, -23, 7, 6, "E", 0xdccfb3, 0x9c4532);
-    this.house(-31, -25, 6, 7, "N", 0xc98f66, 0x565c66, "brick");
-    this.house(-46, -7, 6, 6, "S", 0xb6c6ab, 0x7c4330);
-    this.house(-29, -7, 8, 6, "W", 0xe3c382, 0x8c3526);
-    this.sandbags(-38.5, -22, true, 3.2);
-    this.crate(-38, -6.5);
-    this.crate(-36.8, -6.4, 0.9);
-    this.fence(-55, -30, -55, -18);
-    this.fence(-55, -30, -45, -30);
+    // NOTE: detailed POI architecture lands in the POI-builder pass; this pass
+    // seeds cover/loot at the new 600m layout so the island is playable at scale.
+    const poi = (name: string) => this.pois.find((p) => p.name === name)!;
 
-    // Supply Depot
-    this.container(27, -42, false, 0xa83c2e);
-    this.container(27, -33, false, 0x2f6696);
-    this.container(42, -37, true, 0x3e7d4b);
-    this.container(42, -37, true, 0xc7822e, 1);
-    this.container(35, -26, false, 0x8b939c);
-    this.sandbags(33, -31, true, 3.2);
-    this.sandbags(21.5, -37, false, 3.8);
-    this.crate(36, -44);
-    this.crate(37.25, -43.9);
-    this.crate(36.6, -44, 1.0, 1.15);
-    this.crate(31, -38);
-    this.lootSpots.push(new THREE.Vector3(34, this.getHeight(34, -40), -40), new THREE.Vector3(39, this.getHeight(39, -30), -30));
+    const ridge = poi("OVERLOOK RIDGE");
+    this.buildRidge(ridge);
 
-    // The School
-    this.house(39, 34, 14, 9, "S", 0xd8a989, 0x55606e, "brick");
-    const sb = this.getHeight(39, 34);
-    this.block("plaster", 40, sb + 1.6, 36.2, 0.25, 3.2, 4.4, 0xd8d0c0);
-    this.lootSpots.push(new THREE.Vector3(43.5, sb, 33));
-    this.house(25, 25, 5.5, 5.5, "E", 0xd6d2c4, 0x3f6a7a);
-    this.sandbags(35, 23, true, 4.2);
-    this.crate(46, 23);
-    this.crate(31, 42);
-    this.crate(32.2, 42.1, 0.9);
+    const iron = poi("IRONWORKS");
+    this.buildIronworks(iron);
 
-    // Old Farm
-    this.house(-39, 45, 9, 7, "E", 0xb9553d, 0x494540, "wood");
-    this.house(-23, 47, 6, 6, "S", 0xe2dac8, 0x74482f);
-    this.hayBale(-30, 34);
-    this.hayBale(-28.6, 34.2);
-    this.hayBale(-29.3, 34.1, false, 1.15);
-    this.hayBale(-22, 36, true);
-    this.hayBale(-36, 33, true);
-    this.fence(-47, 31, -37, 31);
-    this.fence(-26, 29, -17, 29);
-    this.fence(-17, 29, -17, 41);
+    const acad = poi("THE ACADEMY");
+    this.buildSchool(acad);
 
-    // Crossroads
-    this.watchtower(9, -6);
-    this.sandbags(-3, 8, true, 3.6);
-    this.sandbags(9, 6, false, 3.2);
-    this.container(-13, -2, true, 0x2f6a8a);
-    this.crate(5, 11);
-    this.crate(6.3, 11.2);
-    this.lootSpots.push(new THREE.Vector3(1, this.getHeight(1, 6), 6));
+    const down = poi("DOWNTOWN");
+    this.buildDowntown(down);
 
-    // scattered cover in the wild
-    this.container(-12, 24, false, 0x9a5b2a);
-    this.container(15, -18, true, 0x3c6b45);
-    this.container(-17, -44, false, 0x7a2f2a);
-    this.container(58, -4, true, 0x506578);
-    this.container(-60, 16, false, 0x77733f);
-    this.container(9, 52, true, 0x8a3a30);
-    this.container(5, -62, false, 0x46566a);
-    this.sandbags(20, 9, false, 3.6);
-    this.sandbags(-20, 8, true, 3.6);
-    this.sandbags(12, -48, true, 3);
-    this.crate(20, -8);
-    this.crate(-22, -30);
-    this.crate(-6, 40);
-    this.crate(48, 10);
-    this.crate(-50, 22);
+    const ruins = poi("THE RUINS");
+    this.buildRuins(ruins);
+
+    const fuel = poi("FUEL STOP");
+    this.buildFuelStop(fuel);
+    this.buildBridges();
+
+    const farm = poi("OLD FARM");
+    this.buildFarm(farm);
+
+    const villas = poi("EAST VILLAS");
+    this.buildVillas(villas);
+
+    const cross = poi("CROSSROADS");
+    this.buildCrossroads(cross);
+
+    // scattered cover across the island (kept off the canal cutting)
+    const rng = mulberry32(4711);
+    for (let i = 0; i < 16; i++) {
+      const a = rng() * Math.PI * 2;
+      const r = 95 + rng() * 135;
+      const x = Math.cos(a) * r;
+      const z = Math.sin(a) * r;
+      if (Math.abs(x - CANAL_X) < 14) continue;
+      const roll = rng();
+      if (roll < 0.4) this.container(x, z, rng() > 0.5, pick([0xa83c2e, 0x2f6696, 0x3e7d4b, 0xc7822e, 0x506578]));
+      else if (roll < 0.7) this.sandbags(x, z, rng() > 0.5, 3 + rng() * 1.4);
+      else this.crate(x, z);
+    }
   }
 
   private flushStructures() {
@@ -583,8 +1402,14 @@ export class World {
       roof: Tex.roofTexture(),
       wood: Tex.woodTexture(),
       metal: Tex.metalTexture(),
+      concrete: Tex.concreteTexture(),
+      asphalt: Tex.asphaltTexture(),
+      steel: Tex.steelTexture(),
+      tile: Tex.tileTexture(),
+      linoleum: Tex.linoleumTexture(),
+      rock: Tex.rockTexture(),
+      rust: Tex.rustTexture(),
     };
-    maps.concrete = maps.plaster;
     for (const [name, list] of this.buckets) {
       const mesh = new THREE.Mesh(merge(list), new THREE.MeshLambertMaterial({ vertexColors: true, map: maps[name] }));
       mesh.castShadow = true;
@@ -605,9 +1430,9 @@ export class World {
     const scatter = (count: number, accept: (x: number, z: number) => boolean) => {
       const out: { x: number; y: number; z: number; s: number; r: number; k: number }[] = [];
       for (let t = 0; t < count * 40 && out.length < count; t++) {
-        const x = (rng() * 2 - 1) * 104;
-        const z = (rng() * 2 - 1) * 104;
-        if (Math.hypot(x, z) > 104) continue;
+        const x = (rng() * 2 - 1) * (PLAY_RADIUS + 4);
+        const z = (rng() * 2 - 1) * (PLAY_RADIUS + 4);
+        if (Math.hypot(x, z) > PLAY_RADIUS + 4) continue;
         const y = this.getHeight(x, z);
         if (y < -0.75 || !accept(x, z)) continue;
         out.push({ x, y, z, s: rng(), r: rng() * TAU, k: rng() });
@@ -706,8 +1531,8 @@ export class World {
         this.treeDots.push([p.x, p.z]);
       });
     };
-    addTrees(pine, scatter(230, treeSpot));
-    addTrees(oak, scatter(80, treeSpot));
+    addTrees(pine, scatter(620, treeSpot));
+    addTrees(oak, scatter(220, treeSpot));
 
     // rocks
     const rockGeo = new THREE.IcosahedronGeometry(1, 1);
@@ -717,7 +1542,7 @@ export class World {
       rp.setXYZ(i, rp.getX(i) * f, rp.getY(i) * f, rp.getZ(i) * f);
     }
     rockGeo.computeVertexNormals();
-    const rocks = scatter(95, (x, z) => roadDistance(x, z) > 3 && clearOfShowcase(x, z) && !this.isBlocked(x, z, 2));
+    const rocks = scatter(260, (x, z) => roadDistance(x, z) > 3 && clearOfShowcase(x, z) && !this.isBlocked(x, z, 2));
     instance(paint(rockGeo, 0x8b877d), new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true }), rocks, (p) => {
       const s = 0.45 + p.s * p.s * 1.5;
       dummy.scale.set(s, s * 0.8, s * 1.05);
@@ -732,7 +1557,7 @@ export class World {
       blob(0.48, -0.45, 0.28, -0.1, 0x3d5f24),
       blob(0.35, 0.05, 0.7, 0.1, 0x5f8633),
     ]);
-    const bushes = scatter(300, (x, z) => roadDistance(x, z) > 2.6 && Math.hypot(x - SHOWCASE.x, z - SHOWCASE.z) > 6 && !this.isBlocked(x, z, 1));
+    const bushes = scatter(800, (x, z) => roadDistance(x, z) > 2.6 && Math.hypot(x - SHOWCASE.x, z - SHOWCASE.z) > 6 && !this.isBlocked(x, z, 1));
     instance(bush, leafMat, bushes, (p) => dummy.scale.setScalar(0.65 + p.s * 0.7), false);
   }
 
@@ -748,6 +1573,8 @@ export class World {
     for (const c of this.colliders) {
       if (c.t === "box") {
         if (c.minY > this.getHeight((c.minX + c.maxX) / 2, (c.minZ + c.maxZ) / 2) + 1) continue;
+        this.fillMask(c.minX, c.maxX, c.minZ, c.maxZ);
+      } else if (c.t === "ramp") {
         this.fillMask(c.minX, c.maxX, c.minZ, c.maxZ);
       } else {
         this.fillMask(c.x - c.r * 0.5, c.x + c.r * 0.5, c.z - c.r * 0.5, c.z + c.r * 0.5);
@@ -824,7 +1651,7 @@ export class World {
 
   private buildBackdrop() {
     const water = new THREE.Mesh(
-      new THREE.PlaneGeometry(1000, 1000),
+      new THREE.PlaneGeometry(1800, 1800),
       new THREE.MeshLambertMaterial({ color: 0x2c6680, transparent: true, opacity: 0.9 }),
     );
     water.rotation.x = -Math.PI / 2;
@@ -832,16 +1659,27 @@ export class World {
     this.water = water;
     this.group.add(water);
 
+    // distant island silhouettes across the sea (well beyond the play area;
+    // scene fog hazes them like real headlands)
     const rng = mulberry32(77);
     const peaks: THREE.BufferGeometry[] = [];
-    for (let i = 0; i < 30; i++) {
-      const a = (i / 30) * TAU + rng() * 0.2;
-      const r = 180 + rng() * 40;
-      const h = 22 + rng() * 38;
-      const g = new THREE.ConeGeometry(28 + rng() * 30, h, 6 + Math.floor(rng() * 3));
+    for (let i = 0; i < 16; i++) {
+      const a = (i / 16) * TAU + rng() * 0.35;
+      const r = 430 + rng() * 130;
+      const h = 45 + rng() * 75;
+      const rad = 60 + rng() * 90;
+      const px = Math.cos(a) * r;
+      const pz = Math.sin(a) * r;
+      const g = new THREE.ConeGeometry(rad, h, 7 + Math.floor(rng() * 3));
       g.rotateY(rng() * TAU);
-      g.translate(Math.cos(a) * r, h / 2 - 5, Math.sin(a) * r);
-      peaks.push(paint(g, rng() > 0.5 ? 0x5b6d55 : 0x6a7564));
+      g.translate(px, h / 2 - 14, pz);
+      peaks.push(paint(g, 0x6e7f88));
+      if (rng() > 0.45) {
+        const g2 = new THREE.ConeGeometry(rad * 0.55, h * 0.62, 6);
+        g2.rotateY(rng() * TAU);
+        g2.translate(px + (rng() - 0.5) * rad * 1.2, h * 0.31 - 14, pz + (rng() - 0.5) * rad * 1.2);
+        peaks.push(paint(g2, 0x64767f));
+      }
     }
     this.group.add(new THREE.Mesh(merge(peaks), new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true })));
 
@@ -872,7 +1710,7 @@ export class World {
           #include <colorspace_fragment>
         }`,
     });
-    this.sky = new THREE.Mesh(new THREE.SphereGeometry(600, 32, 16), skyMat);
+    this.sky = new THREE.Mesh(new THREE.SphereGeometry(1600, 32, 16), skyMat);
     this.sky.renderOrder = -10;
     this.sky.frustumCulled = false;
     this.group.add(this.sky);
@@ -967,8 +1805,11 @@ export class World {
   moveCircle(pos: THREE.Vector3, dx: number, dz: number, radius: number, height: number) {
     pos.x += dx;
     pos.z += dz;
-    for (const c of this.colliders) {
-      if (pos.y + 0.35 >= c.maxY || pos.y + height <= c.minY) continue;
+    for (const c of this.queryColliders(pos.x - radius - 0.15, pos.z - radius - 0.15, pos.x + radius + 0.15, pos.z + radius + 0.15)) {
+      if (c.t === "ramp") continue; // walkable slope — floor following handles the climb
+      // step-up: tops within the support window (+0.6m) don't block horizontally,
+      // the ground snap lifts the feet onto them (stairs, curbs, low ledges)
+      if (pos.y + 0.6 >= c.maxY || pos.y + height <= c.minY) continue;
       if (c.t === "box") {
         if (pos.x < c.minX - radius || pos.x > c.maxX + radius || pos.z < c.minZ - radius || pos.z > c.maxZ + radius) continue;
         const nx = clamp(pos.x, c.minX, c.maxX);
@@ -1060,22 +1901,160 @@ export class World {
     return best;
   }
 
-  /** Highest standable surface under (x, z) near height y: terrain, or a crate / container top. */
+  /* ------------------------------------------------- spatial hash broadphase */
+
+  private cellRange(min: number, max: number): [number, number] {
+    const cells = Math.ceil((HALF * 2) / GRID_CELL);
+    return [
+      clamp(Math.floor((min + HALF) / GRID_CELL), 0, cells - 1),
+      clamp(Math.floor((max + HALF) / GRID_CELL), 0, cells - 1),
+    ];
+  }
+
+  private colliderBounds(c: Collider): [number, number, number, number] {
+    if (c.t === "cyl") return [c.x - c.r, c.z - c.r, c.x + c.r, c.z + c.r];
+    return [c.minX, c.minZ, c.maxX, c.maxZ];
+  }
+
+  /** Bucket every collider into the 24m spatial hash. Call once after building. */
+  finalizeColliders() {
+    this.grid.clear();
+    for (const c of this.colliders) this.addToGrid(c);
+    this.gridReady = true;
+  }
+
+  private addToGrid(c: Collider) {
+    const [x0, z0, x1, z1] = this.colliderBounds(c);
+    const [cx0, cx1] = this.cellRange(x0, x1);
+    const [cz0, cz1] = this.cellRange(z0, z1);
+    for (let cx = cx0; cx <= cx1; cx++) {
+      for (let cz = cz0; cz <= cz1; cz++) {
+        const key = cx * 1000 + cz;
+        let bucket = this.grid.get(key);
+        if (!bucket) this.grid.set(key, (bucket = []));
+        if (!bucket.includes(c)) bucket.push(c);
+      }
+    }
+  }
+
+  /** Colliders overlapping an XZ rectangle (broadphase; narrow checks still apply). */
+  private queryColliders(x0: number, z0: number, x1: number, z1: number): Set<Collider> {
+    const out = this.querySet;
+    out.clear();
+    if (!this.gridReady) {
+      for (const c of this.colliders) out.add(c);
+      return out;
+    }
+    const [cx0, cx1] = this.cellRange(x0, x1);
+    const [cz0, cz1] = this.cellRange(z0, z1);
+    for (let cx = cx0; cx <= cx1; cx++) {
+      for (let cz = cz0; cz <= cz1; cz++) {
+        const bucket = this.grid.get(cx * 1000 + cz);
+        if (bucket) for (const c of bucket) out.add(c);
+      }
+    }
+    return out;
+  }
+
+  /** Highest standable surface under (x, z) near height y: terrain, slabs, crate tops, ramps. */
   supportHeight(x: number, z: number, y: number) {
     let best = this.getHeight(x, z);
-    for (const c of this.colliders) {
-      if (c.t !== "box" || c.maxY > y + 0.6 || c.maxY < y - 1.2) continue;
-      if (x > c.minX - 0.3 && x < c.maxX + 0.3 && z > c.minZ - 0.3 && z < c.maxZ + 0.3 && c.maxY > best) best = c.maxY;
+    for (const c of this.queryColliders(x - 0.3, z - 0.3, x + 0.3, z + 0.3)) {
+      if (c.t === "box") {
+        if (c.maxY > y + 0.6 || c.maxY < y - 1.2) continue;
+        if (x > c.minX - 0.3 && x < c.maxX + 0.3 && z > c.minZ - 0.3 && z < c.maxZ + 0.3 && c.maxY > best) best = c.maxY;
+      } else if (c.t === "ramp") {
+        if (x < c.minX - 0.3 || x > c.maxX + 0.3 || z < c.minZ - 0.3 || z > c.maxZ + 0.3) continue;
+        const hAt = rampHeight(c, clamp(x, c.minX, c.maxX), clamp(z, c.minZ, c.maxZ));
+        if (hAt <= y + 0.6 && hAt >= y - 1.2 && hAt > best) best = hAt;
+      }
     }
     return best;
   }
 
+  /**
+   * Multi-floor sampling: the highest walkable surface at or below footY + stepUp
+   * (stepping up onto slabs/ramps) and the lowest ceiling overhead — so a caller can
+   * walk under a balcony and on top of a roof in the same building.
+   */
+  sampleFloorAndCeiling(x: number, z: number, footY: number, radius = 0.42, stepUp = 0.65) {
+    const floor = this.supportHeight(x, z, footY + stepUp - 0.6);
+    let ceiling = Infinity;
+    for (const c of this.queryColliders(x - radius, z - radius, x + radius, z + radius)) {
+      if (c.t === "box") {
+        if (c.minY > footY + 0.5 && x > c.minX - radius && x < c.maxX + radius && z > c.minZ - radius && z < c.maxZ + radius)
+          ceiling = Math.min(ceiling, c.minY);
+      } else if (c.t === "ramp") {
+        if (x < c.minX - radius || x > c.maxX + radius || z < c.minZ - radius || z > c.maxZ + radius) continue;
+        const hAt = rampHeight(c, clamp(x, c.minX, c.maxX), clamp(z, c.minZ, c.maxZ));
+        if (hAt > footY + 0.5) ceiling = Math.min(ceiling, hAt);
+      }
+    }
+    return { floor, ceiling };
+  }
+
+  /**
+   * Floor-aware routing over the registered stair flights. Nodes are flight
+   * endpoints (bottom/top pairs in build order); edges connect each flight and
+   * any two endpoints sharing a floor within 7m (landings). Returns the node
+   * list to walk through, or null when no level change is needed / no path.
+   */
+  routeViaStairs(from: { x: number; y: number; z: number }, to: { x: number; y: number; z: number }) {
+    if (Math.abs(from.y - to.y) <= 0.7) return null;
+    const nodes = this.stairNodes;
+    const N = nodes.length;
+    if (N < 2) return null;
+    const S = N;
+    const E = N + 1;
+    const dist = new Float64Array(N + 2).fill(Infinity);
+    const prev = new Int32Array(N + 2).fill(-1);
+    const done = new Uint8Array(N + 2);
+    const xz = (ax: number, az: number, bx: number, bz: number) => Math.hypot(ax - bx, az - bz);
+    const relax = (u: number, v: number, w: number) => {
+      if (!done[v] && dist[u] + w < dist[v]) {
+        dist[v] = dist[u] + w;
+        prev[v] = u;
+      }
+    };
+    dist[S] = 0;
+    for (;;) {
+      let u = -1;
+      let best = Infinity;
+      for (let i = 0; i < N + 2; i++) if (!done[i] && dist[i] < best) { best = dist[i]; u = i; }
+      if (u < 0 || u === E) break;
+      done[u] = 1;
+      const up = u === S ? from : nodes[u];
+      for (let v = 0; v < N; v++) {
+        if (v === u) continue;
+        const np = nodes[v];
+        if (u === S) {
+          if (Math.abs(np.y - from.y) <= 0.7) relax(u, v, xz(from.x, from.z, np.x, np.z));
+        } else if (v === (u ^ 1)) {
+          relax(u, v, Math.hypot(up.x - np.x, up.y - np.y, up.z - np.z));
+        } else if (Math.abs(np.y - up.y) <= 0.7) {
+          const d = xz(up.x, up.z, np.x, np.z);
+          if (d <= 7) relax(u, v, d);
+        }
+      }
+      if (u !== S && Math.abs(to.y - up.y) <= 0.7) relax(u, E, xz(up.x, up.z, to.x, to.z));
+    }
+    if (!Number.isFinite(dist[E])) return null;
+    const path: { x: number; y: number; z: number }[] = [];
+    for (let cur = prev[E]; cur >= 0 && cur !== S; cur = prev[cur]) path.push(nodes[cur]);
+    path.reverse();
+    return path.length ? path : null;
+  }
+
   /** Is there room to stand at (x, z) with the feet at height y? */
   hasHeadroom(x: number, z: number, y: number) {
-    for (const c of this.colliders) {
+    for (const c of this.queryColliders(x - 0.35, z - 0.35, x + 0.35, z + 0.35)) {
       if (c.maxY <= y || c.minY >= y + 1.8) continue;
       if (c.t === "box") {
         if (x > c.minX - 0.35 && x < c.maxX + 0.35 && z > c.minZ - 0.35 && z < c.maxZ + 0.35) return false;
+      } else if (c.t === "ramp") {
+        if (x < c.minX - 0.35 || x > c.maxX + 0.35 || z < c.minZ - 0.35 || z > c.maxZ + 0.35) continue;
+        const hAt = rampHeight(c, clamp(x, c.minX, c.maxX), clamp(z, c.minZ, c.maxZ));
+        if (hAt > y + 0.05 && c.minY < y + 1.8) return false;
       } else if ((x - c.x) ** 2 + (z - c.z) ** 2 < (c.r + 0.35) ** 2) return false;
     }
     return true;
@@ -1126,12 +2105,37 @@ export class World {
    * First hit along a ray, with how thick it is (Infinity for terrain) and the
    * height of its top — enough for wallbangs and mantling.
    */
+  /** Ray vs sloped stair/ramp solid: march the ramp AABB span in small steps. */
+  private rayRampSpan(o: THREE.Vector3, d: THREE.Vector3, c: RampCollider): [number, number] | null {
+    const box: Extract<Collider, { t: "box" }> = { t: "box", minX: c.minX, maxX: c.maxX, minY: c.minY, maxY: c.maxY, minZ: c.minZ, maxZ: c.maxZ };
+    const outer = this.rayBoxSpan(o, d, box);
+    if (!outer) return null;
+    const [t0, t1] = outer;
+    const step = 0.35;
+    for (let t = Math.max(0, t0); t <= t1; t += step) {
+      const x = o.x + d.x * t;
+      const y = o.y + d.y * t;
+      const z = o.z + d.z * t;
+      if (y < rampHeight(c, x, z) - 0.02) return [Math.max(0, t - step), t];
+    }
+    return null;
+  }
+
   raycastHit(origin: THREE.Vector3, dir: THREE.Vector3, max: number, thinnest = 0, forBullet = false) {
     let best: { t: number; thickness: number; top: number } | null = null;
-    for (const c of this.colliders) {
+    // sweep the spatial hash along the ray so long shots stay cheap on a 600m island
+    const rayColliders = new Set<Collider>();
+    const samples = Math.max(1, Math.ceil(max / (GRID_CELL * 0.5)));
+    for (let i = 0; i <= samples; i++) {
+      const t = (i / samples) * max;
+      const sx = origin.x + dir.x * t;
+      const sz = origin.z + dir.z * t;
+      for (const c of this.queryColliders(sx - GRID_CELL / 2, sz - GRID_CELL / 2, sx + GRID_CELL / 2, sz + GRID_CELL / 2)) rayColliders.add(c);
+    }
+    for (const c of rayColliders) {
       if (forBullet && c.bullet === false) continue;
       if (c.t === "cyl" && c.r < thinnest) continue;
-      const span = c.t === "box" ? this.rayBoxSpan(origin, dir, c) : this.rayCylSpan(origin, dir, c);
+      const span = c.t === "box" ? this.rayBoxSpan(origin, dir, c) : c.t === "ramp" ? this.rayRampSpan(origin, dir, c) : this.rayCylSpan(origin, dir, c);
       if (!span) continue;
       const [t0, t1] = span;
       if (t1 < 0 || t0 > max) continue;
@@ -1185,10 +2189,14 @@ export class World {
   isBlocked(x: number, z: number, r: number, outdoorsOnly = false) {
     const h = this.getHeight(x, z);
     if (outdoorsOnly && this.footprints.some((f) => f.house && Math.abs(x - f.x) < f.w / 2 + r && Math.abs(z - f.z) < f.d / 2 + r)) return true;
-    for (const c of this.colliders) {
+    for (const c of this.queryColliders(x - r, z - r, x + r, z + r)) {
       if (c.minY > h + 1.6) continue;
       if (c.t === "box") {
         if (x > c.minX - r && x < c.maxX + r && z > c.minZ - r && z < c.maxZ + r) return true;
+      } else if (c.t === "ramp") {
+        if (x < c.minX - r || x > c.maxX + r || z < c.minZ - r || z > c.maxZ + r) continue;
+        const hAt = rampHeight(c, clamp(x, c.minX, c.maxX), clamp(z, c.minZ, c.maxZ));
+        if (hAt > h + 0.65 && hAt < h + 1.6) return true;
       } else if ((x - c.x) ** 2 + (z - c.z) ** 2 < (c.r + r) ** 2) return true;
     }
     return false;
@@ -1210,9 +2218,13 @@ export class World {
 
   /* ----------------------------------------------------------------- map */
 
-  /** North-up overview used by the minimap: 2 px per metre, +Z at the top, +X at the left. */
+  /**
+   * North-up overview used by the minimap/big map: 1 px per metre over the full
+   * island (canvas pixel (0,0) is world (+HALF,+HALF); +Z up, +X left, matching
+   * the sx/sy projection in hudDraw).
+   */
   private buildMap() {
-    const S = HALF * 4;
+    const S = HALF * 2;
     const canvas = document.createElement("canvas");
     canvas.width = canvas.height = S;
     const g = canvas.getContext("2d")!;
@@ -1220,10 +2232,10 @@ export class World {
     const c = new THREE.Color();
     for (let v = 0; v < S; v += 2) {
       for (let u = 0; u < S; u += 2) {
-        const x = HALF - (u + 1) / 2;
-        const z = HALF - (v + 1) / 2;
+        const x = HALF - u - 1;
+        const z = HALF - v - 1;
         const h = this.getHeight(x, z);
-        if (h < WATER_Y) c.setHex(0x2b5f7a);
+        if (h < WATER_Y) c.setHex(0x2b5f7a).multiplyScalar(clamp(1 + (h - WATER_Y) * 0.05, 0.55, 1));
         else this.groundColor(x, z, h, c).multiplyScalar(clamp(1 + (h - this.getHeight(x + 1.5, z + 1.5)) * 0.3, 0.7, 1.35));
         const hex = c.getHex();
         for (const [du, dv] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
@@ -1236,23 +2248,49 @@ export class World {
       }
     }
     g.putImageData(img, 0, 0);
+    const px = (wx: number) => HALF - wx;
+    const pz = (wz: number) => HALF - wz;
+    // canal line, then roads over the top (bridges cross it)
+    g.strokeStyle = "rgba(140,136,128,0.9)";
+    g.lineWidth = 9;
+    g.beginPath();
+    g.moveTo(px(CANAL_X), 0);
+    g.lineTo(px(CANAL_X), S);
+    g.stroke();
+    g.strokeStyle = "rgba(158,132,94,0.85)";
+    g.lineWidth = 4;
+    g.beginPath();
+    for (const [ax, az, bx, bz] of ROADS) {
+      g.moveTo(px(ax), pz(az));
+      g.lineTo(px(bx), pz(bz));
+    }
+    g.stroke();
     g.fillStyle = "rgba(30,62,28,0.75)";
     for (const [x, z] of this.treeDots) {
       g.beginPath();
-      g.arc((HALF - x) * 2, (HALF - z) * 2, 2.6, 0, TAU);
+      g.arc(px(x), pz(z), 1.6, 0, TAU);
       g.fill();
     }
-    g.strokeStyle = "rgba(20,20,20,0.8)";
     g.lineWidth = 1;
     for (const f of this.footprints) {
       g.fillStyle = f.house ? "#ddd3bf" : `#${new THREE.Color(f.color).getHexString()}`;
-      const u = (HALF - (f.x + f.w / 2)) * 2;
-      const v = (HALF - (f.z + f.d / 2)) * 2;
-      g.fillRect(u, v, f.w * 2, f.d * 2);
-      g.strokeRect(u, v, f.w * 2, f.d * 2);
+      const u = px(f.x + f.w / 2);
+      const v = pz(f.z + f.d / 2);
+      g.fillRect(u, v, f.w, f.d);
+      g.strokeStyle = "rgba(20,20,20,0.8)";
+      g.strokeRect(u, v, f.w, f.d);
+    }
+    // POI centre dots (labels are drawn by the HUD in big-map mode)
+    for (const p of this.pois) {
+      g.beginPath();
+      g.arc(px(p.x), pz(p.z), 3, 0, TAU);
+      g.fillStyle = "#fff";
+      g.fill();
+      g.strokeStyle = "#111";
+      g.stroke();
     }
     g.strokeStyle = "rgba(255,255,255,0.13)";
-    for (let k = 0; k <= S; k += 80) {
+    for (let k = 0; k <= S; k += 100) {
       g.beginPath();
       g.moveTo(k, 0);
       g.lineTo(k, S);

@@ -156,9 +156,12 @@ export class Vehicle {
 }
 
 export const VEHICLE_SPOTS: [number, number, number][] = [
-  [-20, -15, 1.3],
-  [24, -30, 0.2],
-  [22, 24, 2.2],
-  [-24, 27, -1.9],
-  [6, 14, -0.6],
+  [6, 14, -0.6], // Crossroads
+  [-43, 153, 1.57], // Downtown street
+  [150, -84, 0.1], // Academy front path
+  [-188, 86, 2.2], // Ironworks yard
+  [4, 224, -0.4], // Fuel Stop forecourt
+  [172, 146, 1.0], // Ruins clearing
+  [-156, -144, 2.8], // Overlook Ridge summit
+  [214, 38, -1.2], // East Villas lane
 ];

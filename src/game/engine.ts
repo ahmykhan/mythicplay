@@ -80,7 +80,7 @@ export class Game {
   private readonly audio = new AudioEngine();
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene = new THREE.Scene();
-  private readonly camera = new THREE.PerspectiveCamera(62, 1, 0.1, 900);
+  private readonly camera = new THREE.PerspectiveCamera(62, 1, 0.1, 2200);
   private readonly world: World;
   private readonly effects: Effects;
   private readonly zone: Zone;
@@ -1319,6 +1319,24 @@ export class Game {
     for (const a of this.actors) a.animate(dt, this.wall, this.camera.position);
     local?.updateCamera(dt, frame);
     for (const v of this.vehicles) v.sync();
+    // the nearest other driven buggy gets a distance/pan engine voice
+    if (local && local.me.veh < 0) {
+      let bestD = 130;
+      let bestV: Vehicle | null = null;
+      for (const v of this.vehicles) {
+        if (v.driver < 0 || Math.abs(v.speed) < 0.5) continue;
+        const d = v.pos.distanceTo(local.me.pos);
+        if (d < bestD) {
+          bestD = d;
+          bestV = v;
+        }
+      }
+      if (bestV) {
+        const rel = wrapAngle(Math.atan2(bestV.pos.x - local.me.pos.x, bestV.pos.z - local.me.pos.z) - local.me.yaw);
+        const rpm = 0.15 + Math.min(1, Math.abs(bestV.speed) / 19) * 0.7;
+        this.audio.engine(rpm, (1 - bestD / 130) * 0.9, Math.sin(rel), 1);
+      } else this.audio.engine(0, 0, 0, 1);
+    } else if (local) this.audio.engine(0, 0, 0, 1);
     this.grenades.update(dt, this.mt);
     this.pickups.update(dt);
     this.effects.update(dt);

@@ -11,6 +11,14 @@ interface Burst {
   delay?: number;
 }
 
+interface EngineVoice {
+  osc: OscillatorNode;
+  sub: OscillatorNode;
+  filter: BiquadFilterNode;
+  gain: GainNode;
+  pan: StereoPannerNode;
+}
+
 interface Tone {
   freq: number;
   to?: number;
@@ -27,6 +35,8 @@ export class AudioEngine {
   private master: GainNode | null = null;
   private noise: AudioBuffer | null = null;
   private enabled = true;
+  private engOwn: EngineVoice | null = null;
+  private engFar: EngineVoice | null = null;
 
   /** Must be called from a user gesture. */
   unlock() {
@@ -57,6 +67,8 @@ export class AudioEngine {
   }
 
   dispose() {
+    this.engOwn = null;
+    this.engFar = null;
     void this.ctx?.close();
     this.ctx = null;
   }
@@ -249,5 +261,62 @@ export class AudioEngine {
       this.tone({ freq, to: freq * 0.82, dur: 6, gain: freq > 100 ? 0.035 : 0.09, type: "sawtooth" });
     }
     this.burst({ dur: 6, gain: 0.06, freq: 320 });
+  }
+
+  private makeEngineVoice(): EngineVoice {
+    const ctx = this.ctx!;
+    const osc = ctx.createOscillator();
+    osc.type = "sawtooth";
+    osc.frequency.value = 55;
+    const sub = ctx.createOscillator();
+    sub.type = "square";
+    sub.frequency.value = 28;
+    const subGain = ctx.createGain();
+    subGain.gain.value = 0.55;
+    const filter = ctx.createBiquadFilter();
+    filter.type = "lowpass";
+    filter.frequency.value = 420;
+    filter.Q.value = 1.1;
+    const gain = ctx.createGain();
+    gain.gain.value = 0;
+    const pan = ctx.createStereoPanner();
+    osc.connect(filter);
+    sub.connect(subGain);
+    subGain.connect(filter);
+    filter.connect(gain);
+    gain.connect(pan);
+    pan.connect(this.master!);
+    osc.start();
+    sub.start();
+    return { osc, sub, filter, gain, pan };
+  }
+
+  /**
+   * Continuous buggy engine: rpm 0..1 drives pitch/filter brightness.
+   * voice 0 = the player's own vehicle, voice 1 = nearest heard vehicle.
+   */
+  engine(rpm: number, vol: number, pan = 0, voice = 0) {
+    if (!this.ctx || !this.master) return;
+    let v = voice === 0 ? this.engOwn : this.engFar;
+    if (!v) {
+      v = this.makeEngineVoice();
+      if (voice === 0) this.engOwn = v;
+      else this.engFar = v;
+    }
+    const r = Math.max(0, Math.min(1, rpm));
+    const t = this.ctx.currentTime;
+    const f = 42 + r * 165;
+    v.osc.frequency.setTargetAtTime(f, t, 0.06);
+    v.sub.frequency.setTargetAtTime(f * 0.5 + 1.5, t, 0.06);
+    v.filter.frequency.setTargetAtTime(320 + r * 1100, t, 0.08);
+    v.gain.gain.setTargetAtTime(Math.max(0, vol) * (0.1 + r * 0.17), t, 0.09);
+    v.pan.pan.setTargetAtTime(Math.max(-1, Math.min(1, pan)), t, 0.1);
+  }
+
+  /** Starter motor cranking, then the engine catches. */
+  ignition() {
+    this.tone({ freq: 70, to: 150, dur: 0.35, gain: 0.1, type: "sawtooth" });
+    this.burst({ dur: 0.3, gain: 0.1, freq: 900, sweep: 300, type: "bandpass", q: 1.2 });
+    this.tone({ freq: 55, to: 98, dur: 0.5, gain: 0.15, type: "square", delay: 0.32 });
   }
 }
