@@ -498,10 +498,10 @@ export class LocalPlayer {
     const fz = Math.cos(this.yaw);
     const origin = this.v1.set(me.pos.x, me.pos.y + 0.6, me.pos.z);
     const dir = this.v2.set(fx, 0, fz);
-    const hit = this.d.world.raycastHit(origin, dir, 1.5);
+    const hit = this.d.world.raycastHit(origin, dir, 1.8);
     if (!hit || hit.thickness === Infinity) return false;
     const rise = hit.top - me.pos.y;
-    if (rise < 0.35 || rise > 1.5) return false;
+    if (rise < 0.35 || rise > 1.7) return false;
     // land just inside the face of whatever you grabbed
     const reach = hit.t + 0.35;
     const lx = me.pos.x + fx * reach;
@@ -528,7 +528,9 @@ export class LocalPlayer {
     let jump = input.consume("jump") && !f.blocked;
 
     // sprinting builds into a tac-sprint; once cancelled it stays off until the weapon is raised
-    if (!move.sprint || move.y < 0.4 || this.sprintOut <= 0) this.sprintCancel = false;
+    // the cancel must also survive while aim/fire stays held — otherwise sprint re-engages
+    // the instant sprint-out expires (before ADS can rise) and the two loop forever
+    if (!move.sprint || move.y < 0.4 || (this.sprintOut <= 0 && !input.aiming() && !input.firing())) this.sprintCancel = false;
     this.sprinting = !this.sprintCancel && move.sprint && move.y > 0.4 && this.aimT < 0.5 && this.heal < 0 && !this.firing && me.stance === 0 && this.slideT <= 0;
     this.sprintTime = this.sprinting ? this.sprintTime + dt : 0;
     this.tacSprint = this.sprintTime > 1.0;
@@ -614,6 +616,9 @@ export class LocalPlayer {
         this.vy = 6.8;
         this.grounded = false;
       }
+    } else if (jump && !this.grounded && this.vy > -3 && this.mantleT <= 0) {
+      // grab a ledge mid-jump instead of sailing past it
+      this.tryMantle();
     }
     this.vy -= 20 * dt;
     me.pos.y += this.vy * dt;
