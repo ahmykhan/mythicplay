@@ -38,6 +38,13 @@ function raySphere(o: THREE.Vector3, d: THREE.Vector3, c: THREE.Vector3, r: numb
 
 const tmp = new THREE.Vector3();
 
+/** Shared dive-trail cone: apex at the actor, widening/fading up the slipstream. */
+const TRAIL_GEO = (() => {
+  const g = new THREE.CylinderGeometry(0.5, 0.06, 9, 6, 1, true);
+  g.translate(0, 4.5, 0);
+  return g;
+})();
+
 export type LifeState = "alive" | "downed" | "eliminated";
 
 /** Any combatant on the island: you, another human, or a bot. */
@@ -52,6 +59,8 @@ export class Actor {
   readonly bot: boolean;
   readonly soldier: Soldier;
   readonly chute: THREE.Group;
+  /** faint wind-dive trail rendered while freefalling */
+  readonly trail: THREE.Mesh;
   readonly pos = new THREE.Vector3();
   yaw = 0;
   pitch = 0;
@@ -128,6 +137,11 @@ export class Actor {
     }
     this.chute = seed.bot ? createParachute(0x8a3a2a, 0x3a3f46) : createParachute();
     this.chute.visible = false;
+    this.trail = new THREE.Mesh(TRAIL_GEO, new THREE.MeshBasicMaterial({
+      color: seed.bot ? 0xff9a66 : 0x86d8ff, transparent: true, opacity: 0.2,
+      blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+    }));
+    this.trail.visible = false;
   }
 
   /** Position of hit sphere `i` (0 = head), following stance and lean. */
@@ -171,6 +185,11 @@ export class Actor {
     if (this.shownWeapon !== this.weapon) {
       this.shownWeapon = this.weapon;
       s.setWeapon(this.weapon);
+    }
+    this.trail.visible = this.alive && this.air === FALL;
+    if (this.trail.visible) {
+      this.trail.position.set(this.pos.x, this.pos.y + 0.5, this.pos.z);
+      this.trail.rotation.set(0, this.yaw, 0);
     }
     this.chute.visible = this.alive && this.air === CHUTE;
     if (this.chute.visible) {
@@ -255,11 +274,36 @@ export class Actor {
  * Shared skydive physics for humans and bots. `dx/dz` is the steering direction,
  * `dive` 0..1 trades glide for speed. Returns true on touchdown.
  */
-export function descend(a: Actor, world: World, dt: number, dx: number, dz: number, dive: number, noAutoChute = false) {
+export interface DescendOpts {
+  /** height above the surface below at which the canopy auto-deploys (default CHUTE_HEIGHT) */
+  autoHeight?: number;
+  /** momentum velocity (m/s, mutated): eases toward the steering target instead of snapping */
+  vel?: { x: number; z: number };
+}
+
+/**
+ * One physics substep of `descend`. `dive` 0..1 trades glide for sink:
+ * freefall glides at ~21 m/s sinking 14 m/s, full dive sinks ~38 m/s with
+ * little forward drive; under canopy it's a gentle 13 m/s glide at −6.2 m/s.
+ */
+function descendStep(a: Actor, world: World, dt: number, dx: number, dz: number, dive: number, noAutoChute: boolean, opts?: DescendOpts) {
   const falling = a.air === FALL;
-  const glide = falling ? 19 - dive * 8 : 11;
-  a.pos.x += dx * glide * dt;
-  a.pos.z += dz * glide * dt;
+  const speed = falling ? 21 - dive * 13 : 13;
+  const dl = Math.hypot(dx, dz);
+  const ux = dl > 0.001 ? dx / dl : 0;
+  const uz = dl > 0.001 ? dz / dl : 0;
+  if (opts?.vel) {
+    // momentum: the ejection carries the plane's speed, then eases into the steering target
+    const rate = falling ? 2.2 : 3.5;
+    const k = 1 - Math.exp(-rate * dt);
+    opts.vel.x += (ux * speed - opts.vel.x) * k;
+    opts.vel.z += (uz * speed - opts.vel.z) * k;
+    a.pos.x += opts.vel.x * dt;
+    a.pos.z += opts.vel.z * dt;
+  } else {
+    a.pos.x += ux * speed * dt;
+    a.pos.z += uz * speed * dt;
+  }
   const r = Math.hypot(a.pos.x, a.pos.z);
   const limit = PLAY_RADIUS - 6;
   if (r > limit) {
@@ -268,13 +312,23 @@ export function descend(a: Actor, world: World, dt: number, dx: number, dz: numb
     a.pos.x *= k;
     a.pos.z *= k;
   }
-  a.pos.y -= (falling ? 24 + dive * 20 : 8.5) * dt;
+  a.pos.y -= (falling ? 14 + dive * 24 : 6.2) * dt;
   const ground = Math.max(world.supportHeight(a.pos.x, a.pos.z, a.pos.y), WATER_Y - 1.15); // never sink under the sea
-  if (falling && !noAutoChute && a.pos.y - ground < CHUTE_HEIGHT) a.air = CHUTE;
+  if (falling && !noAutoChute && a.pos.y - ground < (opts?.autoHeight ?? CHUTE_HEIGHT)) a.air = CHUTE;
   if (a.pos.y > ground) return false;
   a.pos.y = ground;
   world.moveCircle(a.pos, 0, 0, 0.55, 1.8);
   a.pos.y = Math.max(world.supportHeight(a.pos.x, a.pos.z, a.pos.y), WATER_Y - 1.15);
   a.air = GROUND;
   return true;
+}
+
+export function descend(a: Actor, world: World, dt: number, dx: number, dz: number, dive: number, noAutoChute = false, opts?: DescendOpts) {
+  // substep fast falls so a thin roof slab can't be tunneled in one frame
+  const steps = Math.max(1, Math.min(8, Math.ceil(dt / (1 / 120))));
+  const sdt = dt / steps;
+  for (let s = 0; s < steps; s++) {
+    if (descendStep(a, world, sdt, dx, dz, dive, noAutoChute, opts)) return true;
+  }
+  return false;
 }

@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { BUY_MENU, BUY_PRICES, OPTICS, WEAPONS, type BuyItemId } from "../game/config";
 import type { Game } from "../game/engine";
 import type { HudState } from "../game/store";
@@ -44,6 +44,26 @@ const POP_COLORS: Record<string, string> = {
 };
 
 export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
+  // Opening mission stamp: typewriter reveal during the infil, fades out after ~4.5 s
+  const STAMP = "DEPLOYMENT // OPERATION MYTHIC|ISLAND SECTOR 04 — COMBAT DROP|ELIMINATE ALL HOSTILES // SURVIVE THE GAS";
+  const [stampChars, setStampChars] = useState(0);
+  const [stampGone, setStampGone] = useState(false);
+  const stampOn = hud.infilStage === 1 || hud.infilStage === 2;
+  useEffect(() => {
+    if (!stampOn) {
+      setStampChars(0);
+      setStampGone(false);
+      return;
+    }
+    const iv = setInterval(() => setStampChars((c) => (c >= STAMP.length ? c : c + 1)), 13);
+    const to = setTimeout(() => setStampGone(true), 4500);
+    return () => {
+      clearInterval(iv);
+      clearTimeout(to);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stampOn]);
+  const stampLines = STAMP.slice(0, stampChars).split("|");
   const { touch, weapon, phase } = hud;
   const def = WEAPONS[weapon];
   const ammo = hud.arsenal.find((a) => a.id === weapon) ?? { mag: 0, reserve: 0 };
@@ -172,6 +192,19 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
 
       {hud.flash > 0.01 && (
         <div className="pointer-events-none absolute inset-0 bg-white" style={{ opacity: Math.min(0.97, hud.flash) }} />
+      )}
+
+      {/* infil: dive wind streaks at the screen edges */}
+      {hud.infilStage === 3 && hud.airDive > 0.04 && (
+        <div
+          className="pointer-events-none absolute inset-0"
+          style={{
+            opacity: hud.airDive * 0.8,
+            background: "repeating-conic-gradient(from 0deg at 50% 50%, transparent 0deg 7deg, rgba(255,255,255,0.05) 7deg 8deg)",
+            WebkitMaskImage: "radial-gradient(circle at 50% 50%, transparent 34%, black 78%)",
+            maskImage: "radial-gradient(circle at 50% 50%, transparent 34%, black 78%)",
+          }}
+        />
       )}
 
       {hud.scopeK > 0.02 && (
@@ -525,6 +558,16 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
         </div>
       )}
 
+      {(hud.infilStage === 1 || hud.infilStage === 2) && (
+        <div
+          className={`pointer-events-none absolute bottom-[24%] left-4 font-cond transition-opacity duration-700 sm:left-6 ${stampGone ? "opacity-0" : "opacity-100"}`}
+        >
+          <div className="text-sm font-bold tracking-[0.25em] text-[#ffb84d]">{stampLines[0] ?? ""}</div>
+          <div className="text-base font-semibold tracking-[0.18em] text-white">{stampLines[1] ?? ""}</div>
+          <div className="text-xs tracking-[0.14em] text-white/55">{stampLines[2] ?? ""}</div>
+        </div>
+      )}
+
       {playing && (hud.air !== 0) && (
         <div className="absolute bottom-[23%] left-1/2 flex -translate-x-1/2 flex-col items-center gap-2 portrait:bottom-[42%]">
           {hud.air !== 1 && <span className="text-shadow font-display text-3xl">{hud.altitude} m</span>}
@@ -535,10 +578,53 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
                 ? touch ? "PUSH STICK TO GLIDE · LOOK DOWN TO DIVE" : "WASD TO GLIDE · LOOK DOWN TO DIVE · SPACE OPENS CHUTE"
                 : touch ? "STEER TO LAND · CUT CHUTE TO DIVE FAST" : "STEER TO LAND · C CUTS CHUTE — SPACE REOPENS"}
           </span>
+          {hud.air === 1 && (
+            <div className="flex items-center gap-2">
+              {hud.canJump && (
+                <span className="rounded-full bg-[#3fae4a] px-3 py-0.5 font-cond text-sm font-bold tracking-widest text-white shadow-[0_0_14px_rgba(63,174,74,0.7)]">
+                  JUMP READY
+                </span>
+              )}
+              <span className="rounded-sm bg-black/55 px-2 py-0.5 font-cond text-xs font-semibold tracking-wider text-white/80">
+                IN PLANE: <span className="tabular-nums text-[#ffb84d]">{hud.inPlane}</span>
+              </span>
+              {!touch && <span className="rounded-sm bg-black/55 px-2 py-0.5 font-cond text-xs font-semibold tracking-wider text-white/80">[M] TACTICAL MAP</span>}
+              {!touch && <span className="rounded-sm bg-black/55 px-2 py-0.5 font-cond text-xs font-semibold tracking-wider text-white/80">[ALT] PING DROP</span>}
+            </div>
+          )}
           {touch && ((hud.air === 1 && hud.canJump) || hud.air === 2 || hud.air === 3) && (
             <button type="button" onClick={() => game.input.press("jump")} className="pointer-events-auto rounded-sm bg-pubg px-6 py-1.5 font-display text-2xl text-black">
               {hud.air === 1 ? "JUMP" : hud.air === 2 ? "OPEN CHUTE" : "CUT CHUTE"}
             </button>
+          )}
+        </div>
+      )}
+
+      {(hud.infilStage === 3 || hud.infilStage === 4) && (
+        <div className="pointer-events-none absolute right-[6%] top-1/2 flex -translate-y-1/2 flex-col items-center gap-1.5">
+          <div className="font-cond text-base font-bold tabular-nums text-white">
+            {hud.altitude}
+            <span className="text-xs text-white/60"> m</span>
+          </div>
+          <div className="relative h-56 w-1.5 rounded-full bg-white/15">
+            <div
+              className="absolute bottom-0 w-full rounded-full bg-gradient-to-t from-[#ffb84d] to-white"
+              style={{ height: `${Math.min(100, (hud.altitude / 170) * 100)}%` }}
+            />
+            <div className="absolute -left-[5px] h-[2px] w-4 bg-[#ff7a2a]" style={{ bottom: `${(18 / 170) * 100}%` }} />
+          </div>
+          <div className="font-cond text-base font-bold tabular-nums text-[#ffb84d]">
+            {hud.fallSpeed}
+            <span className="text-xs text-white/60"> m/s</span>
+          </div>
+          {hud.infilStage === 3 ? (
+            <div className="mt-1 whitespace-nowrap rounded-sm bg-black/55 px-2 py-1 font-cond text-xs font-semibold tracking-wider text-white/85">
+              [SPACE] DEPLOY PARACHUTE
+            </div>
+          ) : (
+            <div className="mt-1 whitespace-nowrap rounded-sm bg-black/55 px-2 py-1 font-cond text-xs font-semibold tracking-wider text-white/85">
+              [C] CUT PARACHUTE
+            </div>
           )}
         </div>
       )}

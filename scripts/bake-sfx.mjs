@@ -411,6 +411,99 @@ function crateHumLoop(name) {
   return normalize(out, -12);
 }
 
+/* ------------------------------------------------------------ infil loops
+ * Transport-aircraft beds: prop-blur amplitude beats over bandpassed-noise
+ * airframe resonance (no tuned oscillators), flight-line wind, and the
+ * canvas flutter of an open ram-air canopy. All wrapped seamless. */
+function planeInteriorLoop(name) {
+  const r = mulberry(hashStr(name));
+  const dur = 6;
+  const xf = 0.4;
+  const N = secs(dur + xf);
+  const out = new Float32Array(N);
+  const br = brown(r, N);
+  const pk = pink(r, N);
+  const w = white(r, N);
+  seg(out, flat(lp(br, 190), 0.1), 0, 0.95);          // deep airframe rumble
+  seg(out, flat(bp(pk, 92, 5), 0.1), 0, 0.5);         // fuselage breathing resonance
+  seg(out, flat(bp(pk, 235, 4), 0.1), 0, 0.28);
+  seg(out, flat(bp(pk, 640, 1.2), 0.1), 0, 0.12);     // cabin hiss under the drone
+  seg(out, flat(bp(w, 3400, 0.6), 0.1), 0, 0.045);
+  // four-prop beat + slow load wander (11 Hz = 66 cycles over the loop)
+  const am = lp(white(r, N), 3);
+  for (let i = 0; i < N; i++) {
+    const t = i / SR;
+    const beat = 0.82 + 0.18 * Math.sin(TAU * 11 * t);
+    const wander = 0.85 + 0.3 * Math.max(-1, Math.min(1, am[i] * 2.4));
+    out[i] *= beat * wander;
+  }
+  return normalize(loopXfade(out, dur, xf), -6);
+}
+
+function planeExteriorLoop(name) {
+  const r = mulberry(hashStr(name));
+  const dur = 6;
+  const xf = 0.4;
+  const N = secs(dur + xf);
+  const out = new Float32Array(N);
+  const br = brown(r, N);
+  const pk = pink(r, N);
+  const w = white(r, N);
+  seg(out, flat(lp(br, 170), 0.1), 0, 0.7);           // turboprop wash sub
+  seg(out, flat(bp(pk, 850, 0.45), 0.1), 0, 0.55);    // broad prop roar
+  seg(out, flat(bp(pk, 180, 1.6), 0.1), 0, 0.3);
+  seg(out, flat(hp(w, 2600), 0.1), 0, 0.16);          // high-altitude air rush
+  const am = lp(white(r, N), 2);
+  for (let i = 0; i < N; i++) {
+    const t = i / SR;
+    const beat = 0.88 + 0.12 * Math.sin(TAU * 13 * t); // 78 cycles per loop
+    const wander = 0.85 + 0.3 * Math.max(-1, Math.min(1, am[i] * 2.4));
+    out[i] *= beat * wander;
+  }
+  return normalize(loopXfade(out, dur, xf), -6);
+}
+
+function skydiveWindLoop(name) {
+  const r = mulberry(hashStr(name));
+  const dur = 6;
+  const xf = 0.5;
+  const N = secs(dur + xf);
+  const out = new Float32Array(N);
+  const pk = pink(r, N);
+  const w = white(r, N);
+  seg(out, flat(bp(pk, 1100, 0.35), 0.1), 0, 0.8);    // broadband rush core
+  seg(out, flat(lp(pk, 400), 0.1), 0, 0.35);          // low body the chest feels
+  seg(out, flat(hp(w, 2000), 0.1), 0, 0.22);          // tearing edge hiss
+  seg(out, flat(bp(pk, 260, 1.2), 0.1), 0, 0.2);
+  const am = lp(white(r, N), 1.5);
+  for (let i = 0; i < N; i++) {
+    const t = i / SR;
+    const swell = 0.78 + 0.22 * Math.sin(TAU * 0.5 * t); // 3 swells per loop
+    const wander = 0.85 + 0.3 * Math.max(-1, Math.min(1, am[i] * 2.2));
+    out[i] *= swell * wander;
+  }
+  return normalize(loopXfade(out, dur, xf), -7);
+}
+
+function chuteFlutterLoop(name) {
+  const r = mulberry(hashStr(name));
+  const dur = 4;
+  const xf = 0.3;
+  const N = secs(dur + xf);
+  const out = new Float32Array(N);
+  const pk = pink(r, N);
+  seg(out, flat(bp(pk, 520, 1.1), 0.08), 0, 0.7);     // canvas belly band
+  seg(out, flat(bp(pk, 980, 1.6), 0.08), 0, 0.3);     // cell flutter edge
+  seg(out, flat(bp(pk, 240, 1.4), 0.08), 0, 0.22);
+  for (let i = 0; i < N; i++) {
+    const t = i / SR;
+    // ripstop flapping: 6.5 Hz primary (26 cycles/loop) + 13 Hz shimmer
+    const flap = 0.55 + 0.45 * Math.sin(TAU * 6.5 * t) * (0.8 + 0.2 * Math.sin(TAU * 13 * t));
+    out[i] *= flap;
+  }
+  return normalize(loopXfade(out, dur, xf), -8);
+}
+
 /* --------------------------------------------------------------- one-shots */
 
 function oneShot(name, dur, render) {
@@ -557,6 +650,62 @@ const RENDERERS = {
     slideNoise(o, r, { at: 0.03, f: 750, q: 0.9, dur: 0.7, g: 0.6, tau: 0.3 });
   }),
   fire_loop: () => fireLoop("fire_loop"),
+  plane_interior_loop: () => planeInteriorLoop("plane_interior_loop"),
+  plane_exterior_loop: () => planeExteriorLoop("plane_exterior_loop"),
+  skydive_wind_loop: () => skydiveWindLoop("skydive_wind_loop"),
+  chute_flutter_loop: () => chuteFlutterLoop("chute_flutter_loop"),
+  ramp_hydraulic: () => oneShot("ramp_hydraulic", 1.6, (o, r) => {
+    const w = white(r, secs(1.6));
+    // electric servo whine climbing in stages as the ramp drives down
+    seg(o, env(bp(w, 620, 7), { attack: 0.12, tau: 0.5 }), 0.02, 0.32);
+    seg(o, env(bp(w, 880, 7), { attack: 0.05, tau: 0.35 }), 0.14, 0.28);
+    seg(o, env(bp(w, 1180, 6), { attack: 0.05, tau: 0.3 }), 0.36, 0.24);
+    seg(o, env(bp(w, 1240, 5), { attack: 0.04, tau: 1.1 }), 0.58, 0.18);
+    grains(o, r, { at: 0.15, count: 22, fMin: 2400, fMax: 4200, dur: 0.9, g: 0.15, q: 5 }); // gear chatter
+    tick(o, r, { at: 0.02, f: 1500, q: 2, dur: 0.03, g: 0.5 });                               // latch release
+    // end-of-travel steel clunk + ring
+    thud(o, r, { at: 1.32, f: 240, dur: 0.16, g: 0.9 });
+    tick(o, r, { at: 1.32, f: 850, q: 1.5, dur: 0.05, g: 0.7 });
+    seg(o, env(comb(bp(w, 2100, 2), 4.5, 0.5), { attack: 0.001, tau: 0.09 }), 1.34, 0.35);
+  }),
+  jump_horn: () => oneShot("jump_horn", 0.85, (o, r) => {
+    const w = white(r, secs(0.85));
+    // harsh klaxon: saturated resonant noise bands, hard attack, choked tail
+    seg(o, env(drive(bp(w, 430, 1.6), 2.6), { attack: 0.008, tau: 0.5 }), 0, 0.8);
+    seg(o, env(drive(bp(w, 860, 1.2), 2.2), { attack: 0.008, tau: 0.42 }), 0, 0.55);
+    seg(o, env(bp(w, 1750, 3), { attack: 0.005, tau: 0.3 }), 0, 0.35);
+    seg(o, env(bp(w, 215, 1.4), { attack: 0.008, tau: 0.45 }), 0, 0.4);
+    for (let i = 0; i < o.length; i++) {
+      const t = i / SR;
+      o[i] *= 0.72 + 0.28 * Math.sin(TAU * 28 * t); // diaphragm roughness
+    }
+  }),
+  chute_open: () => oneShot("chute_open", 0.65, (o, r) => {
+    const w = white(r, secs(0.65));
+    const pk = pink(r, secs(0.65));
+    seg(o, env(bp(w, 1500, 0.9), { attack: 0.006, tau: 0.16 }), 0, 1.0);   // fabric snap crack
+    seg(o, env(bp(w, 640, 0.8), { attack: 0.03, tau: 0.24 }), 0.02, 0.8);  // canopy fill whoosh
+    seg(o, env(lp(pk, 900), { attack: 0.1, tau: 0.3 }), 0.03, 0.5);        // low inflation rush
+    tick(o, r, { at: 0.01, f: 2400, q: 2, dur: 0.03, g: 0.5 });             // harness slap
+    tick(o, r, { at: 0.08, f: 1900, q: 2, dur: 0.03, g: 0.35 });
+  }),
+  chute_cut: () => oneShot("chute_cut", 0.28, (o, r) => {
+    const w = white(r, secs(0.28));
+    tick(o, r, { at: 0, f: 2600, q: 3, dur: 0.025, g: 0.9 });               // release click
+    seg(o, env(hp(w, 3200), { attack: 0.0005, tau: 0.018 }), 0, 0.7);      // strap snap
+    seg(o, env(bp(w, 5200, 9), { attack: 0.001, tau: 0.07 }), 0.004, 0.5); // buckle ping
+    seg(o, env(comb(bp(w, 3000, 2), 2.2, 0.45), { attack: 0.001, tau: 0.05 }), 0.01, 0.4);
+    thud(o, r, { at: 0.01, f: 600, dur: 0.06, g: 0.3 });                    // strap slap
+  }),
+  land_heavy: () => oneShot("land_heavy", 0.4, (o, r) => {
+    const br = brown(r, secs(0.4));
+    thud(o, r, { at: 0, f: 150, dur: 0.28, g: 1.0 });                       // boots meet ground
+    seg(o, env(lp(br, 320), { attack: 0.002, tau: 0.1 }), 0, 0.8);
+    seg(o, sineConst(54, 0.3, { tau: 0.09 }), 0, 0.55);                    // chest-thump body
+    grains(o, r, { at: 0.02, count: 7, fMin: 2400, fMax: 5200, dur: 0.22, g: 0.4, q: 3 }); // gear rattle
+    tick(o, r, { at: 0.05, f: 480, q: 2, dur: 0.04, g: 0.5 });             // buckle knock
+    tick(o, r, { at: 0.14, f: 3100, q: 3, dur: 0.02, g: 0.3 });
+  }),
   smoke_hiss: () => oneShot("smoke_hiss", 1.7, (o, r) => {
     const w = white(r, secs(1.65));
     seg(o, env(bp(w, 4200, 0.8), { attack: 0.3, tau: 1.4 }), 0, 0.5);
@@ -617,7 +766,7 @@ const RENDERERS = {
   }),
 };
 
-const LOOPS = new Set(["suv_idle", "suv_rev", "atv_loop", "tire_skid", "fire_loop", "crate_hum"]);
+const LOOPS = new Set(["suv_idle", "suv_rev", "atv_loop", "tire_skid", "fire_loop", "crate_hum", "plane_interior_loop", "plane_exterior_loop", "skydive_wind_loop", "chute_flutter_loop"]);
 const SLOTS = Object.keys(RENDERERS).sort();
 
 /* ------------------------------------------------------------------ output */
@@ -708,7 +857,7 @@ recordings are used.
 
 Build note: outbound access to public CC0 hosts (kenney.nl, freesound.org)
 was unavailable from the build environment, so no downloaded CC0 packs were
-used; all 46 slots are original bakes.
+used; all ${manifest.length} slots are original bakes.
 
 ## Assets
 

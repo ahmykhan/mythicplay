@@ -47,6 +47,7 @@ export type Ev =
   | { k: "lootAdd"; items: [number, LootType, number, number, (boolean | undefined)?, (number | undefined)?][] }
   | { k: "lootDel"; id: number }
   | { k: "crateOpen"; id: number; by: number }
+  | { k: "infilLand"; id: number }
   | { k: "airdrop"; x: number; z: number; a: number }
   | { k: "airdropTaken"; id: number }
   | { k: "nade"; id: number; kind: Nade; p: V3; v: V3 }
@@ -73,6 +74,7 @@ export type Req =
   | { k: "shot"; w: number; m: V3; ends: V3[] }
   | { k: "nade"; kind: Nade; p: V3; v: V3 }
   | { k: "heal" }
+  | { k: "land" }
   | { k: "door"; i: number; loud?: boolean; ajar?: boolean }
   | { k: "doorHit"; i: number; dmg: number; x: number; y: number; z: number; dx: number; dy: number; dz: number; lock?: boolean }
   | { k: "glass"; i: number; u?: number; v?: number; heavy?: boolean; body?: boolean; dir?: V3 }

@@ -11,7 +11,7 @@ recordings are used.
 
 Build note: outbound access to public CC0 hosts (kenney.nl, freesound.org)
 was unavailable from the build environment, so no downloaded CC0 packs were
-used; all 46 slots are original bakes.
+used; all 55 slots are original bakes.
 
 ## Assets
 
@@ -20,6 +20,9 @@ used; all 46 slots are original bakes.
 - `bolt_click` — Original Procedural Acoustic Bake
 - `car_crash` — Original Procedural Acoustic Bake
 - `car_door` — Original Procedural Acoustic Bake
+- `chute_cut` — Original Procedural Acoustic Bake
+- `chute_flutter_loop` (loop) — Original Procedural Acoustic Bake
+- `chute_open` — Original Procedural Acoustic Bake
 - `crate_hum` (loop) — Original Procedural Acoustic Bake
 - `crate_open` — Original Procedural Acoustic Bake
 - `door_bash` — Original Procedural Acoustic Bake
@@ -42,17 +45,23 @@ used; all 46 slots are original bakes.
 - `hit_armor` — Original Procedural Acoustic Bake
 - `hit_flesh` — Original Procedural Acoustic Bake
 - `hit_headshot` — Original Procedural Acoustic Bake
+- `jump_horn` — Original Procedural Acoustic Bake
 - `kill_confirm` — Original Procedural Acoustic Bake
+- `land_heavy` — Original Procedural Acoustic Bake
 - `molotov_shatter` — Original Procedural Acoustic Bake
 - `ping_enemy` — Original Procedural Acoustic Bake
 - `ping_normal` — Original Procedural Acoustic Bake
+- `plane_exterior_loop` (loop) — Original Procedural Acoustic Bake
+- `plane_interior_loop` (loop) — Original Procedural Acoustic Bake
 - `plate_lock` — Original Procedural Acoustic Bake
 - `plate_pull` — Original Procedural Acoustic Bake
 - `plate_shove` — Original Procedural Acoustic Bake
+- `ramp_hydraulic` — Original Procedural Acoustic Bake
 - `reload_bolt` — Original Procedural Acoustic Bake
 - `reload_mag_in` — Original Procedural Acoustic Bake
 - `reload_mag_out` — Original Procedural Acoustic Bake
 - `shell_drop` — Original Procedural Acoustic Bake
+- `skydive_wind_loop` (loop) — Original Procedural Acoustic Bake
 - `smoke_hiss` — Original Procedural Acoustic Bake
 - `squad_wipe` — Original Procedural Acoustic Bake
 - `stim_inject` — Original Procedural Acoustic Bake
@@ -62,4 +71,4 @@ used; all 46 slots are original bakes.
 - `uav_ping` — Original Procedural Acoustic Bake
 - `weapon_swap` — Original Procedural Acoustic Bake
 
-Total payload: 589 KB across 46 slots.
+Total payload: 1126 KB across 55 slots.

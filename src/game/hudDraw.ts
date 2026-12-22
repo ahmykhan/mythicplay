@@ -79,6 +79,8 @@ export interface MapData {
   vehicles: { x: number; z: number }[];
   /** flight path, shown while in the plane or skydiving */
   path: Flight | null;
+  /** live transport position for the flight-line icon (while it is airborne) */
+  plane?: { x: number; z: number; yaw: number };
   /** recent nearby gunfire, for red blips */
   shots: { x: number; z: number; a: number; dy?: number }[];
   /** live counters for the full-map corner readout */
@@ -199,6 +201,35 @@ export function drawMinimap(canvas: HTMLCanvasElement, d: MapData, full: boolean
     g.lineTo(sx(d.path.bx), sy(d.path.bz));
     g.stroke();
     g.setLineDash([]);
+  }
+
+  if (d.plane) {
+    const px = sx(d.plane.x);
+    const py = sy(d.plane.z);
+    if (px > -16 && px < w + 16 && py > -16 && py < h + 16) {
+      g.save();
+      g.translate(px, py);
+      g.rotate(-d.plane.yaw); // screen x/z are mirrored vs the world; nose-up silhouette
+      g.fillStyle = "#ffffff";
+      g.strokeStyle = "rgba(0,0,0,0.7)";
+      g.lineWidth = 1;
+      g.beginPath();
+      g.moveTo(0, -8);
+      g.lineTo(1.8, -2);
+      g.lineTo(8, 2.5);
+      g.lineTo(8, 4.5);
+      g.lineTo(1.8, 3.4);
+      g.lineTo(1.8, 7);
+      g.lineTo(-1.8, 7);
+      g.lineTo(-1.8, 3.4);
+      g.lineTo(-8, 4.5);
+      g.lineTo(-8, 2.5);
+      g.lineTo(-1.8, -2);
+      g.closePath();
+      g.fill();
+      g.stroke();
+      g.restore();
+    }
   }
 
   g.lineWidth = 1;

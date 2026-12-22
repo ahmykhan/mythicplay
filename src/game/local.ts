@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { Actor, CHUTE, FALL, GROUND, PLANE, bodyHeight, descend, eyeHeight } from "./actor";
+import { PLANE_SPEED } from "./flight";
 import { PlateAnimation } from "./plateAnim";
 import type { AudioEngine } from "./audio";
 import { MAX_ARMOR, MOVE, OPTICS, PLATE_ARMOR, WEAPONS, ATTACHMENT_OPTIC, OPTIC_ATTACHMENT, damageAt, effectiveDef, opticLegal, WEAPON_ORDER, type BuyItemId, type LevelConfig, type OpticId, type OpticSlot, type WeaponDef, type WeaponId } from "./config";
@@ -53,6 +54,8 @@ export interface LocalFrame {
   blocked: boolean;
   autoFire: boolean;
   sensitivity: number;
+  /** stage-1 cargo-bay cinematic camera pose (null = normal camera rig) */
+  infilCam: { pos: THREE.Vector3; look: THREE.Vector3 } | null;
 }
 
 /** Contextual ping: static point, or a danger mark tracking an enemy for 4s. */
@@ -227,6 +230,14 @@ export class LocalPlayer {
   private readonly plateAnim = new PlateAnimation();
   aimT = 0;
   canJump = false;
+  /** infil HUD readouts (altitude over the surface below, sink speed, dive 0..1) */
+  airAlt = 0;
+  airSink = 0;
+  airDive = 0;
+  private airVel = { x: 0, z: 0 };
+  private ejectRollT = 0;
+  private chuteJoltT = 0;
+  private wasInfilCam = false;
   nearVehicle = -1;
   nearAirdrop = false;
   onTarget = false;
@@ -745,8 +756,17 @@ export class LocalPlayer {
       this.canJump = f.mt > Math.max(1, f.window[0]) && f.mt <= f.window[1];
       const jump = input.consume("jump");
       if ((this.canJump && jump && !f.blocked) || f.mt > f.window[1]) {
+        // step out of the rear ramp mouth carrying most of the plane's speed;
+        // skydive momentum eases it into your steering over ~half a second
+        const sy = Math.sin(f.planeYaw);
+        const cy = Math.cos(f.planeYaw);
+        me.pos.x -= 11 * sy;
+        me.pos.z -= 11 * cy;
+        me.pos.y -= 1;
+        this.airVel.x = sy * PLANE_SPEED * 0.85;
+        this.airVel.z = cy * PLANE_SPEED * 0.85;
         me.air = FALL;
-        this.d.audio.swap();
+        this.ejectRollT = 0.35;
       }
       this.state = "fall";
       return;
@@ -816,28 +836,40 @@ export class LocalPlayer {
     me.speed = 0;
     this.chuteLock = Math.max(0, this.chuteLock - dt);
     if (this.d.input.consume("jump") && !f.blocked && me.air === FALL) {
-      // Space deploys (and re-deploys after a cut)
+      // Space deploys (and re-deploys after a cut); the snap plays on transition
       me.air = CHUTE;
       this.chuteLock = 0;
-      this.d.audio.swap();
     }
     if (this.d.input.consume("crouch") && !f.blocked && me.air === CHUTE) {
       // C cuts the chute away and freefalls; Space reopens (Battle-royale-style)
       me.air = FALL;
       this.chuteLock = 0.9;
-      this.d.audio.swap();
+      this.d.audio.chuteCut();
     }
-    const dive = me.air === FALL && move.y > 0 ? clamp(-this.pitch / 1.1, 0, 1) : 0;
+    // pitch-driven dive/glide: near horizon = flat track, steep down = terminal dive
+    const dive = me.air === FALL ? clamp((-this.pitch - 0.35) / 0.45, 0, 1) : 0;
     const wasFalling = me.air === FALL;
     // sink speed entering this frame (the landing frame itself is truncated by the ground)
     const sinkNow = Number.isNaN(this.fallY) || dt <= 0 ? 0 : Math.max(0, (this.fallY - me.pos.y) / dt);
     this.fallY = me.pos.y;
-    const landed = descend(me, this.d.world, dt, fx * move.y - fz * move.x, fz * move.y + fx * move.x, dive, this.chuteLock > 0);
+    const landed = descend(
+      me, this.d.world, dt, fx * move.y - fz * move.x, fz * move.y + fx * move.x, dive,
+      this.chuteLock > 0, { autoHeight: 18, vel: this.airVel },
+    );
     this.checkBodyGlass(this.prevBodyPos, dt); // falling through a window shatters it on the way down
-    if (wasFalling && me.air === CHUTE) this.d.audio.land();
+    this.airSink = sinkNow;
+    this.airDive = dive;
+    this.airAlt = landed ? 0 : Math.max(0, me.pos.y - this.d.world.supportHeight(me.pos.x, me.pos.z, me.pos.y));
+    if (wasFalling && me.air === CHUTE) {
+      // manual pull or the 18 m auto-deploy safety caught us: canopy snap + camera jolt
+      this.chuteJoltT = 0.3;
+      this.d.audio.chuteOpen();
+    }
     if (landed) {
       me.landedAt = f.mt;
       this.fallY = Number.NaN;
+      this.airVel.x = 0;
+      this.airVel.z = 0;
       // touching down from a dive staggers you briefly; a chute landing barely does
       this.stagger = clamp((sinkNow - 4) / 10, 0, 0.85);
       this.grounded = true;
@@ -846,7 +878,8 @@ export class LocalPlayer {
       this.adsBlockT = 0.4;
       this.landDip = 1;
       this.d.effects.burst(me.pos, 0xb29d78, 18, 3, 0.1);
-      this.d.audio.land();
+      this.d.audio.landHeavy();
+      this.d.req({ k: "land" }); // host-authoritative infilLand fan-out (optimistic local FX above)
       this.d.input.consume("jump");
     }
   }
@@ -2448,7 +2481,15 @@ export class LocalPlayer {
     const scoped = onFoot && this.scoped;
     const eyeAim = me.alive && me.air === GROUND && me.veh < 0;
     // third person only while dropping in; ease back to first person after touchdown
-    this.landBlend = damp(this.landBlend, eyeAim ? 0 : 1, 7, dt);
+    this.landBlend = damp(this.landBlend, eyeAim ? 0 : 1, eyeAim ? 11 : 7, dt);
+    // stage-1 cargo-bay cinematic owns the camera while it runs
+    const infilDrive = !!f.infilCam && me.alive && me.air === PLANE;
+    if (infilDrive) this.wasInfilCam = true;
+    else if (this.wasInfilCam) {
+      this.wasInfilCam = false;
+      this.yaw = f.planeYaw;
+      this.pitch = -0.12;
+    }
     this.aimBasis();
     const lean = me.alive ? me.leanT : 0;
     this.slideK = damp(this.slideK, this.slideT > 0 ? 1 : 0, 12, dt);
@@ -2504,6 +2545,10 @@ export class LocalPlayer {
       }
       this.view.visible = this.leanAlpha > 0.55 || !Number.isFinite(sd.arcHalf);
       me.soldier.root.visible = false;
+    } else if (infilDrive) {
+      cam.copy(f.infilCam!.pos);
+      this.view.visible = false;
+      me.soldier.root.visible = false;
     } else {
       const offset = this.v2.copy(this.forward);
       if (!me.alive) {
@@ -2552,9 +2597,23 @@ export class LocalPlayer {
       camera.lookAt(sp.x, sp.y + 0.9, sp.z);
     }
     else {
-      camera.lookAt(this.v2.copy(cam).add(this.forward));
-      camera.rotateX(this.plateAnim.cameraPitchKick - this.diveK * 0.4); // chest-shove nod + dolphin-dive arc
-      camera.rotateZ(this.plateAnim.cameraRollKick);
+      camera.lookAt(infilDrive ? this.v2.copy(f.infilCam!.look) : this.v2.copy(cam).add(this.forward));
+      if (!infilDrive) {
+        camera.rotateX(this.plateAnim.cameraPitchKick - this.diveK * 0.4); // chest-shove nod + dolphin-dive arc
+        camera.rotateZ(this.plateAnim.cameraRollKick);
+      }
+      if (this.ejectRollT > 0) {
+        // 0.35 s roll-stabilize as you clear the ramp
+        this.ejectRollT = Math.max(0, this.ejectRollT - dt);
+        const ek = clamp(this.ejectRollT / 0.35, 0, 1);
+        camera.rotateZ(ek * ek * 0.5 * Math.sin((1 - ek) * 7));
+      }
+      if (this.chuteJoltT > 0) {
+        // canopy inflation throws the camera up for a beat
+        this.chuteJoltT = Math.max(0, this.chuteJoltT - dt);
+        const jk = clamp(this.chuteJoltT / 0.3, 0, 1);
+        camera.rotateX(0.22 * jk * jk);
+      }
       if (onFoot) camera.rotateZ(-lean * 0.085 - this.strafeK * 0.026 + this.slideK * 0.055 * this.slideRollDir);
       // scoped breathing sway; hold Shift to hold your breath
       if (scoped) {
@@ -2581,6 +2640,7 @@ export class LocalPlayer {
       const kick = this.slideT > 0 ? 15 : this.tacSprint ? 11 : this.sprinting ? 5 : 0;
       fov += (kick + (this.stimT > 0 ? 6 : 0)) * (1 - this.aimT); // stim cyan FOV surge
     }
+    if (me.alive && me.air === FALL) fov += this.airDive * 17; // dive-speed FOV kick
     const next = damp(camera.fov, fov, 16, dt);
     if (Math.abs(next - camera.fov) > 0.01) {
       camera.fov = next;

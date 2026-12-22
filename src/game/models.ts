@@ -966,7 +966,7 @@ function colorCells(geo: Geo, colors: [number, number], cellOf: (x: number, z: n
  * Parachute for a jumper: a steerable ram-air wing with lines running down to
  * the pilot's hands (pass wing=false for the round cargo canopy).
  */
-export function createParachute(color = 0xf2a900, alt = 0x3c4a32, wing = true) {
+export function createParachute(color = 0x77804f, alt = 0x3c4a32, wing = true) {
   const key = `${wing ? "wing" : "round"}-${color}-${alt}`;
   let parts = chuteCache.get(key);
   if (!parts) {
@@ -1021,31 +1021,78 @@ export function createParachute(color = 0xf2a900, alt = 0x3c4a32, wing = true) {
 export function createPlane() {
   const x90: V3 = [Math.PI / 2, 0, 0];
   const body = 0x5c6358;
+  const dark = 0x3f443c;
   const geo = merge([
     cyl(1.8, 1.8, 15, body, [0, 0, 0], x90, 12),
     cyl(0.5, 1.8, 3, body, [0, 0, 9], x90, 12),
-    cyl(1.8, 0.6, 5, body, [0, 0.2, -10], x90, 12),
-    box(1.6, 0.6, 0.4, 0x1b2733, [0, 0.9, 9]),
-    box(24, 0.35, 3.2, body, [0, 1.6, 0.5]),
-    box(9, 0.25, 1.8, body, [0, 0.8, -11.5]),
-    box(0.3, 4, 2.6, body, [0, 2.6, -11.5], [-0.35, 0, 0]),
-    ...[-8, -4.5, 4.5, 8].map((x) => cyl(0.6, 0.6, 2.4, 0x3f443c, [x, 1.1, 1.6], x90, 10)),
+    // tail upsweep ending in the open ramp mouth (radius 1.72 at z = -10.8)
+    cyl(1.8, 1.35, 2.2, body, [0, 0.1, -8.6], x90, 12),
+    cyl(1.35, 1.72, 1.1, body, [0, 0.05, -10.25], x90, 12),
+    // cockpit hump + windshield
+    box(1.5, 0.55, 2.4, body, [0, 1.62, 7.1]),
+    box(1.5, 0.5, 0.6, 0x1b2733, [0, 1.45, 8.35], [0.5, 0, 0]),
+    // swept high wings
+    box(11.5, 0.32, 2.9, body, [-6.2, 1.55, 0.2], [0, -0.22, 0]),
+    box(11.5, 0.32, 2.9, body, [6.2, 1.55, 0.2], [0, 0.22, 0]),
+    // horizontal stabilizer + twin canted fins
+    box(8.6, 0.25, 1.7, body, [0, 1.15, -11.2]),
+    box(0.26, 3.4, 2.3, body, [-1.55, 2.3, -10.9], [0, 0, 0.42]),
+    box(0.26, 3.4, 2.3, body, [1.55, 2.3, -10.9], [0, 0, -0.42]),
+    ...[-8, -4.5, 4.5, 8].map((x) => cyl(0.6, 0.6, 2.4, dark, [x, 1.1, 1.6], x90, 10)),
   ]);
   const mat = new THREE.MeshLambertMaterial({ vertexColors: true });
+  const group = new THREE.Group();
+  group.add(new THREE.Mesh(geo, mat));
+  // ramp-mouth lip ring
+  const lip = new THREE.Mesh(new THREE.TorusGeometry(1.72, 0.09, 6, 28), new THREE.MeshLambertMaterial({ color: 0x2c2f2a }));
+  lip.position.set(0, 0.05, -10.8);
+  group.add(lip);
+  // spinning props with translucent blur discs
   const propGeo = merge([
     box(2.4, 0.16, 0.06, 0x222222, [0, 0, 0]),
     box(0.16, 2.4, 0.06, 0x222222, [0, 0, 0]),
     cyl(0.1, 0.1, 0.24, 0xf2a900, [0, 0, 0.03], x90, 8),
   ]);
-  const group = new THREE.Group();
-  group.add(new THREE.Mesh(geo, mat));
+  const discGeo = new THREE.CircleGeometry(1.42, 24);
+  const discMat = new THREE.MeshBasicMaterial({ color: 0x141414, transparent: true, opacity: 0.16, side: THREE.DoubleSide, depthWrite: false });
   const props = [-8, -4.5, 4.5, 8].map((x) => {
     const p = new THREE.Mesh(propGeo, mat);
     p.position.set(x, 1.1, 2.95);
+    p.add(new THREE.Mesh(discGeo, discMat));
     group.add(p);
     return p;
   });
-  return { group, spin: (dt: number) => props.forEach((p, i) => (p.rotation.z += dt * (i % 2 ? 36 : -36))) };
+  // wingtip strobes (red port / green starboard, double-flash) + steady tail light
+  const strobe = (color: number, x: number, y: number, z: number) => {
+    const m = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 6), new THREE.MeshBasicMaterial({ color }));
+    m.position.set(x, y, z);
+    group.add(m);
+    return m;
+  };
+  const stL = strobe(0xff2a22, -11.85, 1.62, -1.0);
+  const stR = strobe(0x2aff66, 11.85, 1.62, -1.0);
+  strobe(0xf4f6ff, 0, 1.35, -12.1);
+  // faint engine contrails streaming aft
+  const trailMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.09, depthWrite: false, side: THREE.DoubleSide });
+  const trailGeo = new THREE.CylinderGeometry(0.12, 0.5, 13, 6, 1, true);
+  for (const x of [-8, -4.5, 4.5, 8]) {
+    const t = new THREE.Mesh(trailGeo, trailMat);
+    t.rotation.x = Math.PI / 2;
+    t.position.set(x, 1.1, -6.0);
+    group.add(t);
+  }
+  let tAcc = 0;
+  return {
+    group,
+    spin: (dt: number) => {
+      tAcc += dt;
+      props.forEach((p, i) => (p.rotation.z += dt * (i % 2 ? 36 : -36)));
+      const bl = tAcc % 1.3;
+      const on = bl < 0.06 || (bl > 0.17 && bl < 0.23);
+      stL.visible = on;
+      stR.visible = on;
+    },
+  };
 }
 
 export function createAirdropCrate() {

@@ -94,6 +94,8 @@ export interface Settings {
   audioPreset: "boost_high" | "balanced";
   /** quick mute (key 0), independent of the Sound switch */
   muted: boolean;
+  /** skip the cargo-bay intro and drop straight into the flight chase */
+  quickDrop: boolean;
 }
 
 export type PopKind = "armor" | "elim" | "head" | "long" | "multi" | "info";
@@ -172,6 +174,13 @@ export interface HudState {
   flashes: number;
   /** flashbang whiteout 0..1 (decaying) */
   flash: number;
+  /** infil stage: 0 none, 1 cargo bay, 2 plane flyover, 3 freefall, 4 under canopy */
+  infilStage: number;
+  /** combatants still in the plane (IN PLANE counter) */
+  inPlane: number;
+  fallSpeed: number;
+  /** dive intensity 0..1 (wind streaks overlay) */
+  airDive: number;
   lethal: Nade;
   tactical: Nade;
   weapon: WeaponId;

@@ -5,7 +5,7 @@ import {
   BUY_PRICES, BUY_STATIONS, MAX_ARMOR, PLATE_ARMOR, RESURGENCE_CRATE_BONUS, RESURGENCE_KILL_BONUS,
   RESURGENCE_LAST_PHASE, RESURGENCE_TIME, WEAPONS, WEAPON_ORDER, type BuyItemId, type EnemyKind, type LevelConfig,
 } from "./config";
-import { alongFlight, jumpWindow, planeAt } from "./flight";
+import { alongFlight, flightYaw, jumpWindow, planeAt } from "./flight";
 import type { LootType } from "./models";
 import type { Pickups } from "./pickups";
 import { BURN_TIME, DISABLED_FRAC, raycastVehicles, type Vehicle } from "./vehicles";
@@ -53,6 +53,7 @@ export class Match {
   /** landed molotov burn zones (flat cylinders; damage ticks every 0.25s) */
   private readonly fireZones: { x: number; y: number; hitY: number; z: number; until: number; next: number; owner: number }[] = [];
   private finalCircleSaid = false;
+  private readonly landAnnounced = new Set<number>();
 
   constructor(d: Deps) {
     this.d = d;
@@ -105,6 +106,7 @@ export class Match {
   start() {
     this.fireZones.length = 0;
     this.finalCircleSaid = false;
+    this.landAnnounced.clear();
     const { actors, cfg, setup, world, zone } = this.d;
     for (const a of actors) {
       if (a.bot) {
@@ -323,6 +325,10 @@ export class Match {
       for (const b of this.bots.values()) if (b.actor.pos.distanceTo(a.pos) < range) b.hear(a.pos, 6);
     } else if (r.k === "nade") {
       this.d.emit({ k: "nade", id: from, kind: r.kind, p: r.p, v: r.v });
+    } else if (r.k === "land") {
+      // client-reported touchdown (its own simulation owns the fall); the
+      // host validates it is applying to a live actor and broadcasts infilLand
+      if (a.alive) this.d.emit({ k: "infilLand", id: from });
     } else if (r.k === "heal") {
       a.hp = Math.min(100, a.hp + 75);
     } else if (r.k === "door") {
@@ -578,10 +584,20 @@ export class Match {
     this.time = mt;
     const { world, zone, actors, cfg, pickups, emit } = this.d;
     const ctx: BotContext = {
-      time: mt, mt, world, actors, zone: zone.current, plane: planeAt(this.d.setup.path, mt, this.plane),
+      time: mt, mt, world, actors, zone: zone.current, plane: planeAt(this.d.setup.path, mt, this.plane), planeYaw: flightYaw(this.d.setup.path),
       canAttack: this.canAttack, shoot: this.botShoot,
     };
     for (const bot of this.bots.values()) if (!this.over) bot.update(dt, ctx);
+    // host-authoritative touchdown announcements (bots here, humans via the
+    // "land" request) so every client dusts + thuds remote infills alike
+    for (const bot of this.bots.values()) {
+      const a = bot.actor;
+      if (a.air !== GROUND) this.landAnnounced.delete(a.id);
+      else if (a.alive && a.landedAt < 1e8 && !this.landAnnounced.has(a.id)) {
+        this.landAnnounced.add(a.id);
+        emit({ k: "infilLand", id: a.id });
+      }
+    }
     // swept body-vs-glass for bots (host authoritative): sprinting/jumping/
     // falling through a window shatters the pane along the bot's travel dir
     for (const bot of this.bots.values()) {

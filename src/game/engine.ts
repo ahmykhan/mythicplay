@@ -1,12 +1,13 @@
 import * as THREE from "three";
 import { Accounts, type Profile } from "./accounts";
-import { Actor, FALL, GROUND, PLANE } from "./actor";
+import { Actor, CHUTE, FALL, GROUND, PLANE } from "./actor";
 import { AudioEngine } from "./audio";
 import { pickBotWeapon } from "./bot";
 import { BUY_PRICES, BUY_STATIONS, MAX_ARMOR, TROPHY_RADIUS, WEAPONS, getLevel, getOnlineConfig, WEAPON_ORDER, type BuyItemId, type EnemyKind, type LevelConfig, type WeaponId } from "./config";
 import { gunSkinById, isGunSkinOwned, isOutfitOwned, outfitById } from "./cosmetics";
 import { Effects } from "./effects";
 import { flightYaw, jumpWindow, makeFlight, planeAt } from "./flight";
+import { InfilDirector } from "./infil";
 import { friendKey, friendTag, PresenceService, roomInviteLink, type FriendEntry } from "./friends";
 import { drawCompass, drawGasHaze, drawGasMask, drawMinimap, drawVehicleHud, type MapData } from "./hudDraw";
 import { Input, type Action } from "./input";
@@ -99,6 +100,8 @@ export class Game {
   private readonly plane = createPlane();
   private readonly planeMesh = this.plane.group;
   private readonly planeSpin = this.plane.spin;
+  private readonly infil = new InfilDirector();
+  private bayAttached = false;
   private readonly planePos = new THREE.Vector3();
   private readonly container: HTMLElement;
   private readonly resizer: ResizeObserver;
@@ -184,7 +187,7 @@ export class Game {
   constructor(container: HTMLElement) {
     this.container = container;
     const touch = window.matchMedia?.("(pointer: coarse)").matches ?? false;
-    const settings = loadSettings({ sensitivity: 1, sound: true, autoFire: false, sprintLock: true, autoTac: true, openMic: false, voiceChannel: "all", quality: touch ? "low" : "high", brMode: "solos", resurgence: false, volMaster: 1, volSfx: 1, volVeh: 1, audioPreset: "boost_high", muted: false });
+    const settings = loadSettings({ sensitivity: 1, sound: true, autoFire: false, sprintLock: true, autoTac: true, openMic: false, voiceChannel: "all", quality: touch ? "low" : "high", brMode: "solos", resurgence: false, volMaster: 1, volSfx: 1, volVeh: 1, audioPreset: "boost_high", muted: false, quickDrop: false });
     const profile = this.accounts.restore();
     this.store = createStore<HudState>({
       phase: profile ? "menu" : "auth", touch, settings, profile, persistent: this.accounts.persistent,
@@ -192,7 +195,7 @@ export class Game {
       voiceOn: false, voiceError: null, voiceChannel: "all", voiceTalking: false, voicePeers: [],
       friends: [], friendsBusy: false, friendInvite: null, joinCode: roomCodeFromUrl(),
       mode: "campaign", level: 1, themeName: "", score: 0, kills: 0, alive: 0, teamsAlive: 0, health: 100, armor: 0, armorAbs: 0, plateFlash: 0, uavActive: false, stimActive: false, stims: 0, uavCharges: 0, cash: 0, gasMask: 0, hasSelfRevive: false, counterActive: false, advancedUav: false, uavStack: 0, trophies: 1, buyOpen: false, buyStation: "", duos: false, redeployReady: false, respawnIn: -1, stamina: 1, armorBreakAt: 0, inGas: false, helmet: false,
-      medkits: 0, frags: 0, smokes: 0, molotovs: 0, flashes: 0, flash: 0, lethal: "frag", tactical: "smoke", weapon: "rifle", arsenal: [], reload: -1, heal: -1, scoped: false, optic: "reddot", scopeK: 0, scopeSwayX: 0, scopeSwayY: 0, aimK: 0,
+      medkits: 0, frags: 0, smokes: 0, molotovs: 0, flashes: 0, flash: 0, infilStage: 0, inPlane: 0, fallSpeed: 0, airDive: 0, lethal: "frag", tactical: "smoke", weapon: "rifle", arsenal: [], reload: -1, heal: -1, scoped: false, optic: "reddot", scopeK: 0, scopeSwayX: 0, scopeSwayY: 0, aimK: 0,
       aiming: false, stance: 0, lean: 0, air: GROUND, altitude: 0, canJump: false, vehicle: null, speed: 0,
       sliding: false, sprintLock: false, buyPrompt: false,
       doorPrompt: null, loadout: this.loadout, stateName: "idle",
@@ -677,10 +680,15 @@ export class Game {
     this.hero.root.visible = false;
     this.heardHostAt = performance.now();
 
+    if (!this.bayAttached) {
+      this.infil.attachTo(this.planeMesh);
+      this.bayAttached = true;
+    }
+    this.infil.reset(this.store.get().settings.quickDrop ?? false);
     this.actors = setup.actors.map((seed) => {
       const actor = new Actor(seed, seed.bot ? pickBotWeapon(seed.kind as EnemyKind) : "rifle");
       planeAt(setup.path, 0, actor.pos);
-      this.scene.add(actor.soldier.root, actor.chute);
+      this.scene.add(actor.soldier.root, actor.chute, actor.trail);
       actor.soldier.root.visible = false;
       return actor;
     });
@@ -1313,6 +1321,17 @@ export class Game {
       case "lootDel":
         this.pickups.remove(e.id);
         break;
+      case "infilLand": {
+        const a = this.actors[e.id];
+        if (a && a !== me) {
+          const d = a.pos.distanceTo(this.camera.position);
+          if (d < 60) {
+            this.effects.burst(a.pos, 0xb29d78, 14, 2.6, 0.1);
+            this.audio.landHeavy(clamp(1 - d / 55, 0.1, 1), this.panTo(a.pos.x, a.pos.z), d);
+          }
+        }
+        break;
+      }
       case "crateOpen": {
         this.pickups.openCrate(e.id);
         const crate = this.pickups.crates[e.id];
@@ -1751,6 +1770,7 @@ export class Game {
       blocked: s.menuOpen || s.buyOpen || s.phase !== "playing",
       autoFire: s.settings.autoFire && s.touch,
       sensitivity: s.settings.sensitivity,
+      infilCam: this.infil.stage1 ? this.infil.pose : null,
     };
   }
 
@@ -1782,10 +1802,11 @@ export class Game {
     }
     this.mt += dt;
     planeAt(setup.path, this.mt, this.planePos);
-    this.planeMesh.visible = this.mt < jumpWindow(setup.path)[1] + 5;
+    this.planeMesh.visible = this.mt < jumpWindow(setup.path)[1] + 10;
     this.planeMesh.position.copy(this.planePos);
     this.planeMesh.rotation.y = flightYaw(setup.path);
     this.planeSpin(dt);
+    this.infil.update(dt, this.mt, local?.me ?? null, this.planePos, flightYaw(setup.path), this.audio, local?.airSink ?? 0, this.planeMesh.visible);
 
     if (this.client) {
       // a host that vanished without saying goodbye
@@ -2037,7 +2058,7 @@ export class Game {
         })
       : [];
     const drop = this.pickups.airdrop;
-    const airborne = me.air === PLANE || me.air === FALL;
+    const airborne = me.air === PLANE || me.air === FALL || me.air === CHUTE;
     const data: MapData = {
       map: this.world.mapCanvas,
       x: me.pos.x,
@@ -2048,7 +2069,8 @@ export class Game {
       airdrop: drop && drop.state !== "looted" ? drop.target : null,
       mates: mates.map((a) => a.pos),
       vehicles: this.vehicles.filter((v) => v.driverId < 0).map((v) => v.pos),
-      path: airborne ? this.setup!.path : null,
+      path: airborne || this.mt < jumpWindow(this.setup!.path)[1] + 10 ? this.setup!.path : null,
+      plane: this.mt < jumpWindow(this.setup!.path)[1] + 10 ? { x: this.planePos.x, z: this.planePos.z, yaw: flightYaw(this.setup!.path) } : undefined,
       pois: this.world.pois,
       footprints: this.world.buildingFootprints(),
       crates: this.pickups.crates.filter((c) => !c.open).map((c) => ({ x: c.x, z: c.z, gold: c.gold, open: c.open })),
@@ -2263,8 +2285,12 @@ export class Game {
       stance: me.stance,
       lean: me.lean,
       air: me.air,
-      altitude: Math.max(0, Math.round(me.pos.y - this.world.getHeight(me.pos.x, me.pos.z))),
-      canJump: local.canJump,
+      infilStage: me.air === PLANE ? (this.infil.stage1 ? 1 : 2) : me.air === FALL ? 3 : me.air === CHUTE ? 4 : 0,
+      inPlane: this.actors.reduce((n, a) => n + (a.alive && a.air === PLANE ? 1 : 0), 0),
+      fallSpeed: Math.round(local.airSink),
+      airDive: local.airDive,
+      altitude: me.air === FALL || me.air === CHUTE ? Math.round(local.airAlt) : Math.max(0, Math.round(me.pos.y - this.world.getHeight(me.pos.x, me.pos.z))),
+      canJump: local.canJump && me.air === PLANE,
       vehicle: me.veh >= 0 ? "driving" : local.nearVehicle >= 0 ? "enter" : null,
       speed: Math.round(me.speed * 3.6),
       sprintLock: this.input.sprintLocked,

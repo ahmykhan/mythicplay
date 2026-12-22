@@ -11,6 +11,7 @@ export interface BotContext {
   actors: Actor[];
   zone: { x: number; z: number; r: number };
   plane: THREE.Vector3;
+  planeYaw: number;
   canAttack: (bot: Bot, target: Actor) => boolean;
   shoot: (bot: Bot, target: Actor, hit: boolean, damage: number) => void;
 }
@@ -125,8 +126,11 @@ export class Bot {
       a.pos.copy(ctx.plane);
       if (ctx.mt >= this.jumpAt) {
         a.air = FALL;
-        a.pos.x += rand(-2, 2);
-        a.pos.z += rand(-2, 2);
+        // step out of the rear ramp mouth (plane-local z ≈ -11) with a little spread
+        const lx = rand(-1.4, 1.4);
+        const lz = -11 + rand(-1, 1);
+        a.pos.x += lx * Math.cos(ctx.planeYaw) + lz * Math.sin(ctx.planeYaw);
+        a.pos.z += -lx * Math.sin(ctx.planeYaw) + lz * Math.cos(ctx.planeYaw);
       }
       return;
     }
@@ -163,7 +167,7 @@ export class Bot {
       const d = Math.hypot(dx, dz);
       const k = d > 3 ? 1 / d : 0;
       a.yaw = Math.atan2(dx, dz);
-      if (descend(a, ctx.world, dt, dx * k, dz * k, 0)) a.landedAt = ctx.time;
+      if (descend(a, ctx.world, dt, dx * k, dz * k, 0, false, { autoHeight: 35 })) a.landedAt = ctx.time;
       return;
     }
     this.perceive(dt, ctx);

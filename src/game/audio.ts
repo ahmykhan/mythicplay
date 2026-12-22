@@ -63,7 +63,7 @@ export const WEAPON_LP: Record<WeaponId, number> = {
 };
 export const SUPPRESSED_SAMPLE = "gun_suppressed";
 
-/** All 46 baked slots (public/sfx/<slot>.mp3, loops also .ogg). */
+/** All 55 baked slots (public/sfx/<slot>.mp3, loops also .ogg). */
 const ALL_SLOTS = [
   "armor_break", "atv_loop", "bolt_click", "car_crash", "car_door", "crate_hum", "crate_open",
   "door_bash", "door_open", "explosion_close", "explosion_far", "fire_loop", "flash_bang",
@@ -73,6 +73,8 @@ const ALL_SLOTS = [
   "plate_pull", "plate_shove", "reload_bolt", "reload_mag_in", "reload_mag_out", "shell_drop",
   "smoke_hiss", "squad_wipe", "stim_inject", "suv_idle", "suv_rev", "tire_skid", "uav_ping",
   "weapon_swap",
+  "plane_interior_loop", "plane_exterior_loop", "skydive_wind_loop", "chute_flutter_loop",
+  "ramp_hydraulic", "jump_horn", "chute_open", "chute_cut", "land_heavy",
 ];
 /** Loaded first so combat audio is ready immediately after unlock. */
 const PRIORITY_SLOTS = [
@@ -80,7 +82,7 @@ const PRIORITY_SLOTS = [
   "hit_flesh", "hit_armor", "armor_break", "hit_headshot", "kill_confirm", "squad_wipe",
   "bolt_click", "footstep_concrete", "footstep_dirt", "explosion_close", "explosion_far",
 ];
-const LOOP_SLOTS = new Set(["suv_idle", "suv_rev", "atv_loop", "tire_skid", "fire_loop", "crate_hum"]);
+const LOOP_SLOTS = new Set(["suv_idle", "suv_rev", "atv_loop", "tire_skid", "fire_loop", "crate_hum", "plane_interior_loop", "plane_exterior_loop", "skydive_wind_loop", "chute_flutter_loop"]);
 const COMBAT_SLOTS = new Set([
   "gun_ar", "gun_ump", "gun_smg", "gun_shotgun", "gun_sniper", "gun_pistol", "gun_suppressed",
   "hit_flesh", "hit_armor", "armor_break", "hit_headshot", "kill_confirm", "squad_wipe",
@@ -177,14 +179,10 @@ export class AudioEngine {
   private engFar: EngineVoice | null = null;
   private gasGain: GainNode | null = null;
   private gasLevel = 0;
-  private fireGain: GainNode | null = null;
-  private firePanNode: StereoPannerNode | null = null;
-  private fireLevel = -1;
-  private firePanVal = 99;
-  private crateGain: GainNode | null = null;
-  private cratePanNode: StereoPannerNode | null = null;
-  private crateLevel = -1;
-  private cratePanVal = 99;
+  private beds = new Map<string, { gain: GainNode; pan: StereoPannerNode; level: number; panVal: number; max: number }>();
+  private windGain: GainNode | null = null;
+  private windFilter: BiquadFilterNode | null = null;
+  private windLevel = 0;
   private stepSide = 1;
   private combatVoices = new Map<AudioBufferSourceNode, { dist: number }>();
 
@@ -351,12 +349,10 @@ export class AudioEngine {
     this.engFar = null;
     this.gasGain = null;
     this.gasLevel = 0;
-    this.fireGain = null;
-    this.firePanNode = null;
-    this.fireLevel = -1;
-    this.crateGain = null;
-    this.cratePanNode = null;
-    this.crateLevel = -1;
+    this.beds.clear();
+    this.windGain = null;
+    this.windFilter = null;
+    this.windLevel = 0;
     this.samples.clear();
     this.loadingStarted = false;
     this.combatVoices.clear();
@@ -852,62 +848,131 @@ export class AudioEngine {
     this.gasLevel = v;
   }
 
-  /** Shared persistent-loop plumbing for fire/crate beds. */
-  private loopBed(
-    slot: string,
-    level: number,
-    pan: number,
-    gainRef: "fire" | "crate",
-  ) {
+  /** Shared persistent-loop plumbing: one looping source per named bed, gain/pan-smoothed. */
+  private loopBed(slot: string, level: number, pan: number, key: string, max = 0.5) {
     if (!this.ctx || !this.sfxBus) return;
     const buf = this.samples.get(slot);
     if (!buf) return;
     const ctx = this.ctx;
-    let gain = gainRef === "fire" ? this.fireGain : this.crateGain;
-    if (!gain) {
+    let bed = this.beds.get(key);
+    if (!bed) {
       const src = ctx.createBufferSource();
       src.buffer = buf;
       src.loop = true;
-      gain = ctx.createGain();
+      const gain = ctx.createGain();
       gain.gain.value = 0;
       const p = ctx.createStereoPanner();
       src.connect(gain);
       gain.connect(p);
       p.connect(this.sfxBus);
       src.start();
-      if (gainRef === "fire") {
-        this.fireGain = gain;
-        this.firePanNode = p;
-      } else {
-        this.crateGain = gain;
-        this.cratePanNode = p;
-      }
+      bed = { gain, pan: p, level: 0, panVal: 99, max };
+      this.beds.set(key, bed);
     }
-    const pNode = gainRef === "fire" ? this.firePanNode : this.cratePanNode;
-    const curLevel = gainRef === "fire" ? this.fireLevel : this.crateLevel;
-    const curPan = gainRef === "fire" ? this.firePanVal : this.cratePanVal;
+    bed.max = max;
     const p = Math.max(-1, Math.min(1, pan));
-    const lv = clamp01(level) * (gainRef === "fire" ? 0.5 : 0.35);
-    if (Math.abs(lv - curLevel) < 0.01 && Math.abs(p - curPan) < 0.03) return;
-    gain.gain.setTargetAtTime(lv, ctx.currentTime, 0.25);
-    pNode?.pan.setTargetAtTime(p, ctx.currentTime, 0.2);
-    if (gainRef === "fire") {
-      this.fireLevel = lv;
-      this.firePanVal = p;
-    } else {
-      this.crateLevel = lv;
-      this.cratePanVal = p;
-    }
+    const lv = clamp01(level) * max;
+    if (Math.abs(lv - bed.level) < 0.008 && Math.abs(p - bed.panVal) < 0.03) return;
+    bed.gain.gain.setTargetAtTime(lv, ctx.currentTime, 0.25);
+    bed.pan.pan.setTargetAtTime(p, ctx.currentTime, 0.2);
+    bed.level = lv;
+    bed.panVal = p;
   }
 
   /** Crackling fire bed (nearest burning vehicle wreck), level 0..1. */
   fireLoop(level: number, pan = 0) {
-    this.loopBed("fire_loop", level, pan, "fire");
+    this.loopBed("fire_loop", level, pan, "fire", 0.5);
   }
 
   /** Supply-crate hum bed (nearest unopened crate), level 0..1. */
   crateHum(level: number, pan = 0) {
-    this.loopBed("crate_hum", level, pan, "crate");
+    this.loopBed("crate_hum", level, pan, "crate", 0.35);
+  }
+
+  /* ------------------------------------------------------- infil beds */
+
+  /** Cargo-bay interior drone while the intro cinematic plays. */
+  planeInterior(level: number) {
+    this.loopBed("plane_interior_loop", level, 0, "planeIn", 0.5);
+  }
+
+  /** External turboprop wash; driven by distance to the transport. */
+  planeExterior(level: number) {
+    this.loopBed("plane_exterior_loop", level, 0, "planeOut", 0.55);
+  }
+
+  /** Ram-air canopy canvas flutter while under canopy. */
+  chuteFlutter(level: number) {
+    this.loopBed("chute_flutter_loop", level, 0, "flutter", 0.4);
+  }
+
+  /**
+   * Freefall wind rush: gain + lowpass cutoff both track the real sink
+   * speed, so a dive screams and a glide just breathes.
+   */
+  skydiveWind(level: number, cutoffHz = 900) {
+    if (!this.ctx || !this.sfxBus) return;
+    const buf = this.samples.get("skydive_wind_loop");
+    if (!buf) return;
+    const ctx = this.ctx;
+    if (!this.windGain) {
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+      const f = ctx.createBiquadFilter();
+      f.type = "lowpass";
+      f.frequency.value = cutoffHz;
+      f.Q.value = 0.4;
+      const g = ctx.createGain();
+      g.gain.value = 0;
+      src.connect(f);
+      f.connect(g);
+      g.connect(this.sfxBus);
+      src.start();
+      this.windGain = g;
+      this.windFilter = f;
+    }
+    const lv = clamp01(level) * 0.6;
+    if (Math.abs(lv - this.windLevel) > 0.01) {
+      this.windGain.gain.setTargetAtTime(lv, ctx.currentTime, 0.12);
+      this.windLevel = lv;
+    }
+    this.windFilter?.frequency.setTargetAtTime(Math.max(240, Math.min(4200, cutoffHz)), ctx.currentTime, 0.15);
+  }
+
+  /** Rear ramp hydraulics driving down (intro cinematic). */
+  rampHydraulic() {
+    if (!this.play("ramp_hydraulic", 0.9, 0, {})) {
+      this.burst({ dur: 0.5, gain: 0.16, freq: 900, type: "bandpass", q: 6 });
+    }
+  }
+
+  /** Green-light jump klaxon. */
+  jumpHorn() {
+    if (!this.play("jump_horn", 1, 0, {})) {
+      this.tone({ freq: 430, dur: 0.8, gain: 0.22, type: "square" });
+    }
+  }
+
+  /** Canopy inflation snap-whhoosh on deploy / re-deploy. */
+  chuteOpen() {
+    if (!this.play("chute_open", 0.95, 0, {})) {
+      this.burst({ dur: 0.3, gain: 0.4, freq: 1200, type: "bandpass" });
+    }
+  }
+
+  /** Harness release click-snap when cutting the canopy away (C). */
+  chuteCut() {
+    if (!this.play("chute_cut", 0.9, 0, {})) {
+      this.burst({ dur: 0.05, gain: 0.3, freq: 2600, type: "highpass" });
+    }
+  }
+
+  /** Weighty infil touchdown: boots, dirt/concrete and gear rattle. */
+  landHeavy(vol = 1, pan = 0, dist = 0) {
+    if (!this.play("land_heavy", vol, pan, { dist })) {
+      this.burst({ dur: 0.2, gain: 0.32 * vol, freq: 420, pan });
+    }
   }
 
   /* ---------------------------------------------------------------- doors */
