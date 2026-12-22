@@ -55,6 +55,14 @@ const perWeapon = (fn: (id: WeaponId) => number) =>
 const smooth = (t: number) => t * t * (3 - 2 * t);
 
 /** Everything that belongs to the person at this device: controls, inventory, camera. */
+/** Grip points in gun space (+Z forward), used to place the first-person hands on each weapon. */
+const HAND_RIG: Record<WeaponId, { right: [number, number, number]; left: [number, number, number] }> = {
+  rifle: { right: [0, -0.1, -0.11], left: [0, -0.05, 0.2] },
+  smg: { right: [0, -0.11, -0.09], left: [0, -0.05, 0.21] },
+  shotgun: { right: [0, -0.11, -0.12], left: [0, -0.07, 0.22] },
+  sniper: { right: [0, -0.06, -0.17], left: [0, -0.06, 0.22] },
+};
+
 export class LocalPlayer {
   readonly me: Actor;
   private readonly d: LocalDeps;
@@ -124,6 +132,9 @@ export class LocalPlayer {
   private readonly view = new THREE.Group();
   private readonly viewGun: THREE.Mesh;
   private readonly viewMuzzle = new THREE.Object3D();
+  private readonly handGroup = new THREE.Group();
+  private sleeveColor = 0x7d8f55;
+  private gloveColor = 0x232323;
   private walkCycle = 0;
   private swayX = 0;
   private swayY = 0;
@@ -171,38 +182,57 @@ export class LocalPlayer {
       me.soldier.applyGunSkin(cosmetics.gunSkinId);
     }
     this.viewGun = new THREE.Mesh(gunSkinGeometry(me.weapon, this.gunSkinId), new THREE.MeshLambertMaterial({ vertexColors: true }));
-    this.viewGun.scale.setScalar(0.62);
-    this.viewMuzzle.position.set(0, 0.015, MUZZLE_Z[me.weapon]);
-    this.view.add(this.viewGun, this.viewMuzzle);
-    this.buildHands(cosmetics?.outfit.palette.jacket);
+    this.viewGun.scale.setScalar(0.68);
+    this.viewGun.rotation.y = Math.PI; // gun space is +Z forward; the camera looks down -Z
+    this.sleeveColor = cosmetics?.outfit.palette.jacket ?? 0x7d8f55;
+    this.gloveColor = cosmetics?.outfit.palette.glove ?? 0x232323;
+    this.view.add(this.viewGun, this.viewMuzzle, this.handGroup);
+    this.applyViewWeapon(me.weapon);
     this.view.visible = false;
     deps.camera.add(this.view);
   }
 
-  /** Arms and gloves gripping the view-model gun (sleeves match the worn outfit). */
-  private buildHands(sleeveColor?: number) {
-    const sleeve = sleeveColor ?? 0x7d8f55;
-    const glove = 0x232323;
-    const limb = (a: [number, number, number], b: [number, number, number], t: number, color: number) => {
-      const va = new THREE.Vector3(...a);
-      const vb = new THREE.Vector3(...b);
-      const dir = vb.clone().sub(va);
-      const g = new THREE.BoxGeometry(t, dir.length(), t);
+  /** Point the view-model at a weapon: gun geometry, muzzle anchor and gripping hands. */
+  private applyViewWeapon(id: WeaponId) {
+    this.viewGun.geometry = gunSkinGeometry(id, this.gunSkinId);
+    this.viewMuzzle.position.set(0, 0.01, -MUZZLE_Z[id] * 0.68);
+    this.buildHandsFor(id);
+  }
+
+  /** Gloved hands and forearms gripping the view-model gun (sleeves/gloves match the worn outfit). */
+  private buildHandsFor(weapon: WeaponId) {
+    // clear the previous weapon's hands
+    for (const child of [...this.handGroup.children]) {
+      this.handGroup.remove(child);
+      (child as THREE.Mesh).geometry.dispose();
+    }
+    const rig = HAND_RIG[weapon];
+    // gun space -> view space (the gun is turned PI about Y and scaled by 0.68)
+    const toView = (g: [number, number, number]) => new THREE.Vector3(-g[0] * 0.68, g[1] * 0.68, -g[2] * 0.68);
+    const rightPos = toView(rig.right).add(new THREE.Vector3(0.03, -0.022, 0.014));
+    const leftPos = toView(rig.left).add(new THREE.Vector3(-0.055, -0.032, 0));
+    const limb = (from: THREE.Vector3, to: THREE.Vector3) => {
+      const dir = to.clone().sub(from);
+      const g = new THREE.BoxGeometry(0.1, dir.length(), 0.1);
       g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize()));
-      const mid = va.add(vb).multiplyScalar(0.5);
+      const mid = from.clone().add(to).multiplyScalar(0.5);
       g.translate(mid.x, mid.y, mid.z);
-      this.view.add(new THREE.Mesh(g, new THREE.MeshLambertMaterial({ color })));
+      this.handGroup.add(new THREE.Mesh(g, new THREE.MeshLambertMaterial({ color: this.sleeveColor })));
     };
-    const hand = (p: [number, number, number]) => {
-      const g = new THREE.BoxGeometry(0.085, 0.09, 0.13);
-      g.translate(...p);
-      this.view.add(new THREE.Mesh(g, new THREE.MeshLambertMaterial({ color: glove })));
+    const hand = (pos: THREE.Vector3, sx: number, sy: number, sz: number, rx: number, rz: number) => {
+      const g = new THREE.BoxGeometry(sx, sy, sz);
+      g.applyQuaternion(new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, 0, rz)));
+      g.translate(pos.x, pos.y, pos.z);
+      this.handGroup.add(new THREE.Mesh(g, new THREE.MeshLambertMaterial({ color: this.gloveColor })));
     };
-    // right forearm to the grip, left forearm to the foregrip
-    limb([0.4, -0.52, -0.08], [0.2, -0.24, -0.6], 0.085, sleeve);
-    limb([-0.36, -0.5, -0.14], [0.2, -0.2, -0.42], 0.085, sleeve);
-    hand([0.2, -0.23, -0.62]);
-    hand([0.2, -0.19, -0.4]);
+    // forearms run from the bottom corners of the screen to the grips
+    const rightAnchor = new THREE.Vector3(0.3, -0.34, 0.0);
+    const leftAnchor = new THREE.Vector3(-0.28, -0.32, -0.05);
+    limb(rightAnchor, rightPos.clone().lerp(rightAnchor, 0.3));
+    limb(leftAnchor, leftPos.clone().lerp(leftAnchor, 0.3));
+    // right hand wraps the pistol grip; left hand cradles the handguard from below
+    hand(rightPos, 0.09, 0.13, 0.11, -0.5, 0.12);
+    hand(leftPos, 0.1, 0.075, 0.15, 0.3, -0.08);
   }
 
   get sliding() {
@@ -679,8 +709,7 @@ export class LocalPlayer {
       this.inspectT = 0;
       this.aimT = 0;
       input.aimToggle = false;
-      this.viewGun.geometry = gunSkinGeometry(chosen, this.gunSkinId);
-      this.viewMuzzle.position.set(0, 0.015, MUZZLE_Z[chosen]);
+      this.applyViewWeapon(chosen);
       audio.swap();
     }
 
@@ -1149,9 +1178,9 @@ export class LocalPlayer {
     const v = this.view;
 
     // hip-fire stance blended into ADS sight alignment
-    let px = lerp(0.19, 0, ads);
-    let py = lerp(-0.17, -0.145, ads);
-    let pz = lerp(-0.58, -0.45, ads);
+    let px = lerp(0.17, 0, ads);
+    let py = lerp(-0.1, -0.05, ads);
+    let pz = lerp(-0.52, -0.42, ads);
     let rx = 0;
     let ry = 0;
     let rz = 0;
