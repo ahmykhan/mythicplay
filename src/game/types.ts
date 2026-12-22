@@ -39,6 +39,7 @@ export type Ev =
   | { k: "grant"; id: number; loot: LootType }
   | { k: "lootAdd"; items: [number, LootType, number, number, (boolean | undefined)?][] }
   | { k: "lootDel"; id: number }
+  | { k: "crateOpen"; id: number; by: number }
   | { k: "airdrop"; x: number; z: number; a: number }
   | { k: "airdropTaken"; id: number }
   | { k: "nade"; id: number; kind: Nade; p: V3; v: V3 }

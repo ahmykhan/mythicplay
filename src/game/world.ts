@@ -63,13 +63,21 @@ export interface Poi {
   h: number;
 }
 
-interface Footprint {
+export interface Footprint {
   x: number;
   z: number;
   w: number;
   d: number;
   color: number;
   house: boolean;
+}
+
+/** A glowing supply crate placed by the POI builders; Pickups renders and opens it. */
+export interface LootCrateSpot {
+  x: number;
+  y: number;
+  z: number;
+  gold: boolean;
 }
 
 type Side = "N" | "S" | "E" | "W";
@@ -172,6 +180,7 @@ export class World {
   private readonly querySet = new Set<Collider>();
   readonly pois: Poi[];
   readonly lootSpots: THREE.Vector3[] = [];
+  readonly lootCrates: LootCrateSpot[] = [];
   readonly mapCanvas: HTMLCanvasElement;
   private readonly heights = new Float32Array((N + 1) * (N + 1));
   private readonly mask = new Uint8Array(MASK * MASK);
@@ -500,6 +509,55 @@ export class World {
     this.lootSpots.push(new THREE.Vector3(x, floorY + 0.15, z));
   }
 
+  /** Building footprints for the dynamic minimap overlay (read-only to callers). */
+  buildingFootprints(): readonly Footprint[] {
+    return this.footprints;
+  }
+
+  /** Glowing supply crate: static body + collider here, animated lid/beacon in Pickups. */
+  private lootCrate(x: number, z: number, gold = false, floorY?: number) {
+    const y = floorY ?? this.getHeight(x, z);
+    this.lootCrates.push({ x, y, z, gold });
+    this.block("metal", x, y + 0.5, z, 1.25, 1.0, 1.25, gold ? 0x8a6420 : 0x245f8f);
+    this.block("metal", x, y + 0.16, z, 1.34, 0.16, 1.34, gold ? 0xd9a441 : 0x3f8fc4, false);
+    this.footprints.push({ x, z, w: 1.35, d: 1.35, color: gold ? 0xffc233 : 0x35a7ff, house: false });
+  }
+
+  /** Low crouch-peek ruined wall with matching collider and minimap footprint. */
+  private coverWall(x: number, z: number, along: "x" | "z", len: number, h: number, mat = "concrete", color = 0xa8a294) {
+    const y = this.getHeight(x, z);
+    this.wallRun(x, z, y, y + h, along, len, 0.28, mat, color);
+    this.footprints.push({ x, z, w: along === "x" ? len : 0.35, d: along === "x" ? 0.35 : len, color, house: false });
+  }
+
+  /** Small roofed shed/bunker with a real doorway, window, slab roof and footprint. */
+  private shed(x: number, z: number, w: number, d: number, door: Side, mat: string, tint: number, roof = 0x6e6a62) {
+    const base = this.getHeight(x, z);
+    const floor = base + 0.15;
+    const top = base + 2.75;
+    this.slab(x, z, floor, w + 0.4, d + 0.4, "concrete", 0x9a958a);
+    const backMap: Record<Side, Side> = { S: "N", N: "S", E: "W", W: "E" };
+    const back: Side = backMap[door];
+    const sides: Partial<Record<Side, WallOp[]>> = {};
+    sides[door] = [doorOp(0, floor)];
+    sides[back] = [winOp(0, floor)];
+    this.outerWalls(x, z, floor, top, w, d, 0.25, mat, tint, sides);
+    this.slab(x, z, top + 0.25, w + 0.5, d + 0.5, "roof", roof);
+    this.parapet(x, z, top + 0.25, w + 0.5, d + 0.5, 0.35, mat, tint);
+    this.block("wood", x - w / 4, floor + 0.45, z + d / 4, 1.5, 0.9, 0.5, 0x8a6a48, false);
+    this.footprints.push({ x, z, w, d, color: roof, house: true });
+  }
+
+  /** Open-sided canopy: four posts and a slab roof (visual + colliders match). */
+  private canopy(x: number, z: number, w: number, d: number, h = 2.7) {
+    const base = this.getHeight(x, z);
+    for (const sx of [-1, 1]) for (const sz of [-1, 1])
+      this.block("steel", x + (sx * w) / 2, base + h / 2, z + (sz * d) / 2, 0.18, h, 0.18, 0x8a959e);
+    this.slab(x, z, base + h + 0.22, w + 1.0, d + 1.0, "metal", 0x7d8894);
+    this.block("metal", x, base + h + 0.12, z - d / 2 - 0.42, w + 1.0, 0.3, 0.08, 0x9c4a34, false);
+    this.footprints.push({ x, z, w: w + 0.4, d: d + 0.4, color: 0x7d8894, house: false });
+  }
+
   private polygon(points: [number, number, number][], color: number) {
     const pos: number[] = [];
     const uv: number[] = [];
@@ -647,6 +705,13 @@ export class World {
     this.block("wood", x, y - s / 2 + 0.05, z, s + 0.05, 0.1, s + 0.05, 0x8a6a48, false);
   }
 
+  /** Two-high crate stack plus a neighbour — classic peek-and-shoot cover. */
+  private crateStack(x: number, z: number) {
+    this.crate(x, z);
+    this.crate(x + 0.15, z + 0.1, 0.95, 1.15);
+    this.crate(x + 1.25, z + 0.7, 0.85);
+  }
+
   private container(x: number, z: number, turned: boolean, color: number, level = 0) {
     const L = 6.1;
     const H = 2.6;
@@ -663,6 +728,41 @@ export class World {
     }
     this.block("concrete", x, y + H / 2, z, w + 0.06, 0.08, d + 0.06, 0x55524c, false);
     if (level === 0) this.footprints.push({ x, z, w, d, color, house: false });
+  }
+
+  /** Open-ended shipping container: two long walls, one closed end, roof — walk through and fight from inside. */
+  private openContainer(x: number, z: number, turned: boolean, color: number) {
+    const L = 6.1;
+    const W = 2.44;
+    const H = 2.6;
+    const T = 0.14;
+    const base = this.getHeight(x, z) - 0.05;
+    const cy = base + H / 2;
+    const w = turned ? W : L;
+    const d = turned ? L : W;
+    if (!turned) {
+      this.block("metal", x, cy, z - W / 2 + T / 2, w, H, T, color);
+      this.block("metal", x, cy, z + W / 2 - T / 2, w, H, T, color);
+      this.block("metal", x - w / 2 + T / 2, cy, z, T, H, W, color);
+    } else {
+      this.block("metal", x - W / 2 + T / 2, cy, z, T, H, d, color);
+      this.block("metal", x + W / 2 - T / 2, cy, z, T, H, d, color);
+      this.block("metal", x, cy, z - d / 2 + T / 2, w, H, T, color);
+    }
+    this.block("metal", x, base + H + 0.06, z, w, 0.12, d, color);
+    this.footprints.push({ x, z, w, d, color, house: false });
+  }
+
+  /** Parked rusted hulk: body + cabin colliders match the visible boxes. */
+  private wreckProp(x: number, z: number, turned: boolean, col: number) {
+    const y = this.getHeight(x, z);
+    const w = turned ? 1.8 : 4.2;
+    const d = turned ? 4.2 : 1.8;
+    this.block("metal", x, y + 0.62, z, w, 0.85, d, col);
+    this.block("metal", x - (turned ? 0 : 0.3), y + 1.28, z + (turned ? -0.3 : 0), turned ? 1.6 : 2.1, 0.6, turned ? 2.1 : 1.6, 0x394048);
+    for (const sx of [-1, 1]) for (const sz of [-1, 1])
+      this.block("metal", x + sx * (turned ? 0.8 : 1.5), y + 0.35, z + sz * (turned ? 1.5 : 0.8), 0.55, 0.7, 0.55, 0x22242a, false);
+    this.footprints.push({ x, z, w, d, color: col, house: false });
   }
 
   private sandbags(x: number, z: number, alongX: boolean, len: number) {
@@ -844,6 +944,14 @@ export class World {
     this.dropLoot(gx - 3, fy(0), gz + 3);
     this.sandbags(cx - 10, cz - D / 2 - 10, true, 4);
     this.crate(cx + 12, cz - D / 2 - 6);
+    // west annex + bicycle canopy + courtyard crouch walls
+    this.house(cx - 32, cz - 13, 7, 6, "E", 0xd8cfb8, 0x74482f);
+    this.canopy(cx - 30, cz + 8, 8, 6, 2.7);
+    this.coverWall(cx, cz + 23, "x", 10, 1.15, "brick", 0xb98a6c);
+    this.coverWall(cx + 43, cz - 5, "z", 8, 1.25, "concrete", 0xa8a294);
+    this.crateStack(cx - 24, cz - 24);
+    this.lootCrate(cx - 30, cz + 8);
+    this.lootCrate(gx + 1, gz + 4, true, fy(0));
   }
 
   private apartBlock(cx: number, cz: number, W: number, D: number, floors: number, mat: string, tint: number, facade: Side, bridgeDoor?: { side: Side; floor: number }) {
@@ -923,6 +1031,55 @@ export class World {
     this.footprints.push({ x: cx, z: cz, w: W, d: D, color: tint, house: false });
   }
 
+  /** Compact two-storey house (Downtown infill): stairwell, balcony, roof parapet. */
+  private twoStoryHouse(cx: number, cz: number, w: number, d: number, facade: Side, mat: string, tint: number) {
+    const base = this.getHeight(cx, cz);
+    const fy = (i: number) => base + 0.15 + i * 3.25;
+    const T = 0.28;
+    const faceSign = facade === "N" ? 1 : -1;
+    const holeW = 2.3;
+    const holeD = Math.min(d - 0.8, 6.0);
+    this.slab(cx, cz, fy(0), w + 0.5, d + 0.5, "concrete", 0x9a958a);
+    for (let i = 0; i < 2; i++) {
+      const yB = fy(i);
+      const yT = yB + 3.25;
+      const facadeOps: WallOp[] = i === 0
+        ? [doorOp(0, yB), winOp(-w / 4, yB), winOp(w / 4, yB)]
+        : [{ at: 0, w: 1.6, y0: yB, y1: yB + 2.25 }, winOp(-w / 4, yB), winOp(w / 4, yB)];
+      const backOps: WallOp[] = [winOp(-w / 4, yB), winOp(w / 4, yB)];
+      const endOps: WallOp[] = [winOp(0, yB)];
+      const sides: Partial<Record<Side, WallOp[]>> = facade === "N"
+        ? { N: facadeOps, S: backOps, E: endOps, W: endOps }
+        : { S: facadeOps, N: backOps, E: endOps, W: endOps };
+      this.outerWalls(cx, cz, yB, yT, w, d, T, mat, tint, sides);
+      this.wallRun(cx + w * 0.16, cz, yB, yT, "z", d - 2 * T, 0.15, "plaster", 0xd8d0c0, [doorOp(0, yB)]);
+      if (i === 0) {
+        const sw = w - 0.2;
+        const sd = d - 0.2;
+        this.slab(cx, cz, fy(1), sw, sd, "linoleum", 0xb9b2a4, [
+          { x0: -sw / 2, x1: -sw / 2 + holeW, z0: -sd / 2, z1: -sd / 2 + holeD },
+        ]);
+        this.block("concrete", cx + w * 0.3, yB + 0.45, cz - faceSign * (d / 2 - T - 0.45), 1.9, 0.9, 0.7, 0xb9b4a8, false);
+        this.block("wood", cx - w * 0.3, yB + 0.4, cz - faceSign * (d / 2 - T - 1.5), 1.7, 0.8, 1.1, 0xa87f52, false);
+      } else {
+        const bz = cz + faceSign * (d / 2 + 0.8);
+        this.block("concrete", cx, yB - 0.07, bz, w * 0.45, 0.18, 1.6, 0xa8a294);
+        this.railing(cx, bz + faceSign * 0.72, yB + 0.02, "x", w * 0.45, "metal", 0x8a959e);
+        this.railing(cx - w * 0.225, bz, yB + 0.02, "z", 1.4, "metal", 0x8a959e);
+        this.railing(cx + w * 0.225, bz, yB + 0.02, "z", 1.4, "metal", 0x8a959e);
+      }
+    }
+    this.buildStairs(cx - w / 2 + holeW / 2 + 0.1, cz - d / 2 + 1.0, holeW - 0.3, "z", 1, fy(0), fy(1), "concrete", 0x9a958a);
+    const roofY = fy(2) + 0.25;
+    this.slab(cx, cz, roofY, w + 0.4, d + 0.4, "roof", 0x6e6a62);
+    this.parapet(cx, cz, roofY, w + 0.4, d + 0.4, 0.5, mat, tint);
+    this.block("concrete", cx + w * 0.3, roofY + 0.55, cz - d * 0.28, 0.7, 1.1, 0.7, 0x9a958a);
+    this.dropLoot(cx - w * 0.28, fy(0), cz);
+    this.dropLoot(cx + w * 0.3, fy(0), cz);
+    this.dropLoot(cx + w * 0.28, fy(1), cz);
+    this.footprints.push({ x: cx, z: cz, w, d, color: tint, house: true });
+  }
+
   private buildDowntown(p: { x: number; z: number }) {
     const base = this.getHeight(p.x, p.z);
     // street along X with sidewalks, lights, wrecks, bus stop, checkpoint
@@ -970,6 +1127,18 @@ export class World {
       this.block("metal", p.x + dx, base + 0.7, p.z + dz, 2.2, 1.4, 1.2, 0x3e5a44);
       this.block("metal", p.x + dx, base + 1.45, p.z + dz, 2.3, 0.1, 1.3, 0x33493a, false);
     }
+    // infill: three compact two-storey houses + alley cover so the street fights at room scale
+    this.twoStoryHouse(p.x - 34, p.z - 11, 14, 10, "N", "brick", 0xb58562);
+    this.twoStoryHouse(p.x + 25, p.z - 11, 13, 10, "N", "plaster", 0xcfc3a8);
+    this.twoStoryHouse(p.x + 22, p.z + 14, 14, 10, "S", "brick", 0xa87a5c);
+    this.lootCrate(p.x - 31, p.z - 13, false, this.getHeight(p.x - 34, p.z - 11) + 0.15);
+    this.lootCrate(p.x + 28, p.z - 13, true, this.getHeight(p.x + 25, p.z - 11) + 0.15);
+    this.block("metal", p.x - 3, base + 0.7, p.z - 2.5, 2.2, 1.4, 1.2, 0x3e5a44);
+    this.sandbags(p.x - 12, p.z - 2, true, 3.8);
+    this.sandbags(p.x + 14, p.z - 2, true, 3.6);
+    for (const bx of [-28, 14, 34]) this.block("concrete", p.x + bx, base + 0.5, p.z + 4.5, 2.2, 1.0, 0.6, 0xa8a294);
+    this.crateStack(p.x - 5, p.z - 20);
+    this.crateStack(p.x + 30, p.z - 19);
     this.crate(p.x - 4, p.z - 4);
     this.crate(p.x + 16, p.z + 6);
   }
@@ -1039,6 +1208,14 @@ export class World {
     this.apartBlock(p.x + 14, p.z + 16, 18, 11, 3, "brick", 0x96755a, "N");
     this.sandbags(p.x - 2, p.z + 12, true, 4.2);
     rubble(p.x - 10, p.z + 16, 5, 10);
+    // extra crouch walls, a standing shed shell and crate stack between the ruins
+    this.coverWall(p.x - 7, p.z - 18, "x", 8, 1.15, "brick", 0xa8553d);
+    this.coverWall(p.x + 23, p.z + 6, "z", 7, 1.25, "brick", 0x9e5040);
+    this.coverWall(p.x + 1, p.z + 28, "x", 9, 1.0, "concrete", 0xa8a294);
+    this.shed(p.x - 15, p.z - 26, 7, 5, "E", "wood", 0x9a7a52, 0x6e3a2a);
+    this.crateStack(p.x - 18, p.z + 18);
+    this.lootCrate(p.x + 13, p.z - 6, false, base + 0.15);
+    this.lootCrate(p.x + 9, p.z + 12, true, this.getHeight(p.x + 14, p.z + 16) + 0.15);
   }
 
   private buildFarm(p: { x: number; z: number }) {
@@ -1089,6 +1266,16 @@ export class World {
     this.fence(p.x + 4, p.z + 12, p.x + 17, p.z + 12);
     this.hayBale(p.x - 3, p.z - 13);
     this.hayBale(p.x + 16, p.z + 3, true);
+    // chicken coop, field crouch walls, extended fences and more bales
+    this.shed(p.x + 20, p.z - 2, 5, 4, "W", "wood", 0x9a7a52, 0x6e3a2a);
+    this.coverWall(p.x - 12, p.z + 7, "z", 8, 1.1, "wood", 0xa88a64);
+    this.coverWall(p.x + 22, p.z + 4, "x", 8, 1.2, "concrete", 0xa8a294);
+    this.fence(p.x - 20, p.z + 4, p.x - 20, p.z + 12);
+    this.fence(p.x + 17, p.z + 12, p.x + 23, p.z + 12);
+    this.hayBale(p.x + 2, p.z + 8);
+    this.hayBale(p.x + 18, p.z - 6, true);
+    this.lootCrate(bx - 5, bz - 2, false, bb + 0.15);
+    this.lootCrate(p.x - 8, p.z - 2, true, this.getHeight(p.x - 6, p.z) + 0.15);
   }
 
   private buildVillas(p: { x: number; z: number }) {
@@ -1105,6 +1292,14 @@ export class World {
     this.watchtower(p.x + 17, p.z + 10);
     this.crate(p.x - 3, p.z - 9);
     this.sandbags(p.x + 6, p.z + 3, true, 3.2);
+    // garden shed, patio canopy, garden crouch walls and a crate stack
+    this.shed(p.x - 18, p.z - 10, 5, 4, "E", "wood", 0xa88a64, 0x6e3a2a);
+    this.canopy(p.x + 1, p.z + 5, 7, 4, 2.6);
+    this.coverWall(p.x - 4, p.z + 17, "z", 8, 1.15, "concrete", 0xb0a890);
+    this.coverWall(p.x + 8, p.z + 19, "x", 8, 1.0, "concrete", 0xb0a890);
+    this.crateStack(p.x + 14, p.z - 12);
+    this.lootCrate(p.x + 6, p.z - 4, false, this.getHeight(p.x + 10, p.z - 6) + 0.15);
+    this.lootCrate(p.x + 6, p.z + 6, true);
   }
 
   private buildCrossroads(p: { x: number; z: number }) {
@@ -1117,6 +1312,18 @@ export class World {
     // checkpoint barriers with a gap in the middle
     const gy = this.getHeight(p.x, p.z);
     for (const bx of [-6.5, -4.2, 4.2, 6.5]) this.block("concrete", p.x + bx, gy + 0.5, p.z + 11, 2.0, 1.0, 0.6, 0xa8a294);
+    // ruined checkpoint booth, parked hulks, corner sandbags and jersey barriers
+    this.shed(p.x + 13, p.z + 4, 3.2, 3.2, "W", "concrete", 0xb8b0a0, 0x707578);
+    this.block("concrete", p.x + 13.8, gy + 0.55, p.z + 4, 0.5, 1.1, 2.2, 0x9a958a);
+    this.wreckProp(p.x + 14, p.z + 9, false, 0x7a4a34);
+    this.wreckProp(p.x - 13, p.z + 6, true, 0x44606e);
+    this.wreckProp(p.x - 4, p.z - 21, false, 0x8c7a3a);
+    this.sandbags(p.x - 9, p.z + 5, true, 3.4);
+    this.sandbags(p.x + 12, p.z - 14, false, 3.2);
+    for (const [bx, bz] of [[5, 6], [-5, -5], [14, -4], [-14, 4]] as const)
+      this.block("concrete", p.x + bx, gy + 0.5, p.z + bz, 2.2, 1.0, 0.6, 0xa8a294);
+    this.lootCrate(p.x + 12.2, p.z + 3.2, true, gy + 0.15);
+    this.lootCrate(p.x - 12, p.z + 2);
     // fuel barrels
     for (const [dx, dz] of [[6, 1], [6.9, 0.4], [6.4, 2.0]] as const) {
       const barrel = new THREE.CylinderGeometry(0.32, 0.32, 0.95, 10);
@@ -1179,6 +1386,13 @@ export class World {
     this.crate(p.x + 4, p.z + 15);
     this.crate(p.x + 5.2, p.z + 15.2, 0.9);
     this.crate(bx + 6.5, bz - 2);
+    // summit densification: power shed, crouch walls, crate stack and supply crates
+    this.shed(p.x - 23, p.z + 10, 6, 5, "E", "concrete", 0xa3a08f, 0x707578);
+    this.coverWall(p.x + 7, p.z + 12, "x", 7, 1.25, "concrete", 0xa8a294);
+    this.coverWall(p.x - 13, p.z - 8, "z", 6, 1.15, "brick", 0xa8553d);
+    this.crateStack(p.x + 20, p.z + 4);
+    this.lootCrate(p.x - 18.5, p.z + 10);
+    this.lootCrate(p.x + 8, p.z - 2, true);
   }
 
   private warehouse(cx: number, cz: number, W: number, D: number, tint: number) {
@@ -1242,6 +1456,16 @@ export class World {
       [-22, 26, false, 0, 0x8b939c],
     ];
     for (const [dx, dz, turned, lvl, col] of yard) this.container(p.x + dx, p.z + dz, turned, col, lvl);
+    // open-ended walk-throughs + more yard cover along the east/west edges
+    this.openContainer(p.x + 15, p.z + 6, false, 0x2f6696);
+    this.openContainer(p.x + 28, p.z + 4, true, 0xc7822e);
+    this.container(p.x - 30, p.z + 16, false, 0xa83c2e);
+    this.container(p.x + 12, p.z - 8, true, 0x3e7d4b);
+    this.container(p.x - 16, p.z + 30, false, 0x2f6696);
+    this.crateStack(p.x - 2, p.z + 32);
+    this.crateStack(p.x + 34, p.z + 22);
+    this.lootCrate(p.x - 14, p.z - 8, true, this.getHeight(p.x - 6, p.z - 4) + 0.15);
+    this.lootCrate(p.x - 9, p.z + 24);
     this.dropLoot(p.x - 13, this.getHeight(p.x - 13, p.z + 16), p.z + 16);
     this.dropLoot(p.x + 4, this.getHeight(p.x + 4, p.z + 24), p.z + 24);
     // water tower west of the main warehouse
@@ -1318,6 +1542,15 @@ export class World {
     this.block("metal", p.x - 9, base + 6.4, p.z + 8, 3.2, 1.5, 0.16, 0xb03a2a, false);
     this.crate(p.x + 5, p.z + 5);
     this.sandbags(p.x - 6, p.z - 6, true, 3.4);
+    // rear storage shed, crouch walls and pump-side jersey barriers
+    this.shed(p.x + 11, p.z - 10, 5, 4, "S", "metal", 0x8a959e, 0x707578);
+    this.coverWall(p.x - 8, p.z - 9, "x", 7, 1.15, "concrete", 0xa8a294);
+    this.coverWall(p.x + 12, p.z + 4, "z", 6, 1.2, "concrete", 0x9a958a);
+    this.block("concrete", p.x - 7, base + 0.5, p.z - 3, 2.2, 1.0, 0.6, 0xa8a294);
+    this.block("concrete", p.x + 7, base + 0.5, p.z + 8, 2.2, 1.0, 0.6, 0xa8a294);
+    this.crateStack(p.x - 10, p.z + 10);
+    this.lootCrate(p.x + 5, p.z - 7);
+    this.lootCrate(p.x - 8, p.z + 6, true);
   }
 
   /**
@@ -1393,6 +1626,122 @@ export class World {
       else if (roll < 0.7) this.sandbags(x, z, rng() > 0.5, 3 + rng() * 1.4);
       else this.crate(x, z);
     }
+    this.buildRoadsideCover();
+  }
+
+  /**
+   * Roadside cover clusters every ~26-34 m along the ring/spoke roads:
+   * instanced jersey barriers, rock clusters and sandbag lines with exact
+   * axis-aligned colliders (barriers/sandbags snap to X/Z, rocks use cylinders).
+   */
+  private buildRoadsideCover() {
+    interface Spot { x: number; y: number; z: number; rot: number; s: number }
+    const rng = mulberry32(7331);
+    const barriers: Spot[] = [];
+    const rocks: Spot[] = [];
+    const sandbags: Spot[] = [];
+    const taken: { x: number; z: number }[] = [];
+    for (const [ax, az, bx, bz] of ROADS) {
+      const dx = bx - ax;
+      const dz = bz - az;
+      const len = Math.hypot(dx, dz);
+      if (len < 30) continue;
+      const ux = dx / len;
+      const uz = dz / len;
+      const nx = -uz;
+      const nz = ux;
+      const alongX = Math.abs(uz) > Math.abs(ux); // barrier long axis faces across the shoulder
+      let side = rng() > 0.5;
+      for (let t = 16 + rng() * 8; t < len - 12; t += 26 + rng() * 8) {
+        side = !side;
+        const off = (5.4 + rng() * 2.4) * (side ? 1 : -1);
+        const x = ax + ux * t + nx * off;
+        const z = az + uz * t + nz * off;
+        if (Math.hypot(x, z) > PLAY_RADIUS - 12) continue;
+        if (this.pois.some((p) => Math.hypot(x - p.x, z - p.z) < p.r + 3)) continue;
+        if (Math.abs(x - CANAL_X) < 15 && BRIDGE_Z.every((bz2) => Math.abs(z - bz2) > 13)) continue;
+        if (Math.hypot(x - SHOWCASE.x, z - SHOWCASE.z) < 10) continue;
+        const y = this.getHeight(x, z);
+        if (y < -0.55) continue;
+        if (taken.some((q) => (q.x - x) ** 2 + (q.z - z) ** 2 < 100)) continue;
+        taken.push({ x, z });
+        const spot: Spot = { x, y, z, rot: alongX ? 0 : Math.PI / 2, s: 0.8 + rng() * 0.45 };
+        const roll = rng();
+        if (roll < 0.38) barriers.push(spot);
+        else if (roll < 0.68) rocks.push(spot);
+        else sandbags.push(spot);
+      }
+    }
+    if (!barriers.length && !rocks.length && !sandbags.length) return;
+
+    const barrierGeo = merge([
+      paint(new THREE.BoxGeometry(2.4, 0.55, 0.62).translate(0, 0.275, 0), 0xa8a294),
+      paint(new THREE.BoxGeometry(2.4, 0.45, 0.34).translate(0, 0.775, 0), 0x9a958a),
+    ]);
+    const rockGeo = merge([
+      paint(new THREE.IcosahedronGeometry(0.95, 1).scale(1.25, 0.72, 0.9).translate(0, 0.55, 0), 0x8b877d),
+      paint(new THREE.IcosahedronGeometry(0.55, 1).scale(1.1, 0.7, 0.9).translate(0.95, 0.32, 0.25), 0x7d786d),
+      paint(new THREE.IcosahedronGeometry(0.5, 1).scale(1.0, 0.65, 0.9).translate(-0.9, 0.25, -0.2), 0x97917f),
+    ]);
+    const bagParts: THREE.BufferGeometry[] = [];
+    for (let layer = 0; layer < 4; layer++) {
+      const n = 5 - (layer % 2);
+      for (let i = 0; i < n; i++) {
+        const g = new THREE.CapsuleGeometry(0.17, 0.3, 2, 8);
+        g.rotateZ(Math.PI / 2);
+        g.scale(1, 0.8, 1.5);
+        g.translate(-1.28 + i * 0.62 + (layer % 2) * 0.31, 0.13 + layer * 0.25, 0);
+        bagParts.push(paint(g, hash2(i + layer * 7, layer * 13) > 0.5 ? 0xa8966b : 0x94835c));
+      }
+    }
+    const sandGeo = merge(bagParts);
+
+    const concreteMat = new THREE.MeshLambertMaterial({ vertexColors: true, map: Tex.concreteTexture() });
+    const rockMat = new THREE.MeshLambertMaterial({ vertexColors: true, map: Tex.rockTexture(), flatShading: true });
+    const dummy = new THREE.Object3D();
+    const tint = new THREE.Color();
+    const build = (geo: THREE.BufferGeometry, mat: THREE.Material, list: Spot[], setup: (p: Spot) => void) => {
+      if (!list.length) return;
+      const mesh = new THREE.InstancedMesh(geo, mat, list.length);
+      list.forEach((p, i) => {
+        dummy.position.set(p.x, p.y, p.z);
+        dummy.rotation.set(0, p.rot, 0);
+        dummy.scale.setScalar(1);
+        setup(p);
+        dummy.updateMatrix();
+        mesh.setMatrixAt(i, dummy.matrix);
+        tint.setScalar(0.85 + ((i * 37) % 10) * 0.03);
+        mesh.setColorAt(i, tint);
+      });
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      mesh.frustumCulled = false;
+      this.group.add(mesh);
+    };
+
+    build(barrierGeo, concreteMat, barriers, (p) => {
+      const longX = p.rot === 0;
+      this.colliders.push({
+        t: "box",
+        minX: p.x - (longX ? 1.2 : 0.31), maxX: p.x + (longX ? 1.2 : 0.31),
+        minY: p.y - 0.4, maxY: p.y + 1.0,
+        minZ: p.z - (longX ? 0.31 : 1.2), maxZ: p.z + (longX ? 0.31 : 1.2),
+      });
+    });
+    build(rockGeo, rockMat, rocks, (p) => {
+      dummy.rotation.set(0, p.rot + p.s, 0);
+      dummy.scale.setScalar(p.s);
+      this.colliders.push({ t: "cyl", x: p.x, z: p.z, r: 1.25 * p.s, minY: p.y - 0.5, maxY: p.y + 1.25 * p.s });
+    });
+    build(sandGeo, concreteMat, sandbags, (p) => {
+      const longX = p.rot === 0;
+      this.colliders.push({
+        t: "box",
+        minX: p.x - (longX ? 1.6 : 0.28), maxX: p.x + (longX ? 1.6 : 0.28),
+        minY: p.y - 0.5, maxY: p.y + 1.02,
+        minZ: p.z - (longX ? 0.28 : 1.6), maxZ: p.z + (longX ? 0.28 : 1.6),
+      });
+    });
   }
 
   private flushStructures() {

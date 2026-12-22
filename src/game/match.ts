@@ -269,6 +269,22 @@ export class Match {
       if (mt - a.lastHurt > 5 && a.hp < 100) a.hp = Math.min(100, a.hp + 12 * dt);
       if (a.bot) continue;
       if (a.air !== GROUND || a.veh >= 0) continue;
+      // glowing supply crates pop their loot out when a fighter walks up to them
+      let crateOpened = false;
+      for (const crate of pickups.crates) {
+        if (crate.open) continue;
+        if (Math.hypot(crate.x - a.pos.x, crate.z - a.pos.z) > 2.1 || Math.abs(a.pos.y - crate.y) > 2.4) continue;
+        emit({ k: "crateOpen", id: crate.id, by: a.id });
+        pickups.openCrate(crate.id); // idempotent: the event handler applies it on every client too
+        const kinds: LootType[] = crate.gold ? ["plate", "ammo", "armor", "stim"] : ["plate", "ammo", "medkit"];
+        kinds.forEach((type, i) => {
+          const ang = crate.id * 1.7 + i * 1.9;
+          this.dropLoot(type, crate.x + Math.cos(ang) * 1.8, crate.z + Math.sin(ang) * 1.8, true);
+        });
+        crateOpened = true;
+        break;
+      }
+      if (crateOpened) continue;
       for (const [id, item] of pickups.items) {
         const p = item.obj.position;
         if (Math.hypot(p.x - a.pos.x, p.z - a.pos.z) > 1.2 || Math.abs(p.y - a.pos.y) > 1.6) continue;

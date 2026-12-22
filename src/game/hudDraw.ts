@@ -1,5 +1,5 @@
 import type { Flight } from "./types";
-import type { Poi } from "./world";
+import type { Footprint, Poi } from "./world";
 import { HALF } from "./world";
 import type { Circle } from "./zone";
 
@@ -86,6 +86,8 @@ export interface MapData {
   /** hostile positions revealed by the UAV, with height offset vs the player */
   foes: { x: number; z: number; dy: number }[];
   pois: Poi[];
+  /** building/container footprints drawn over the baked map so new structures read clearly */
+  footprints?: readonly Footprint[];
 }
 
 /**
@@ -123,6 +125,23 @@ export function drawMinimap(canvas: HTMLCanvasElement, d: MapData, full: boolean
     g.beginPath();
     g.arc(sx(d.next.x), sy(d.next.z), d.next.r * s, 0, Math.PI * 2);
     g.stroke();
+  }
+
+  if (d.footprints) {
+    g.lineWidth = full ? 1.4 : 1;
+    for (const f of d.footprints) {
+      const x = sx(f.x + f.w / 2);
+      const y = sy(f.z + f.d / 2);
+      const fw = Math.max(1, f.w * s);
+      const fh = Math.max(1, f.d * s);
+      if (x + fw < -4 || y + fh < -4 || x > w + 4 || y > h + 4) continue;
+      g.globalAlpha = f.house ? 0.92 : 0.85;
+      g.fillStyle = f.house ? "#f0e4c8" : `#${f.color.toString(16).padStart(6, "0")}`;
+      g.fillRect(x, y, fw, fh);
+      g.globalAlpha = 1;
+      g.strokeStyle = "rgba(15,15,15,0.85)";
+      g.strokeRect(x, y, fw, fh);
+    }
   }
 
   if (d.path) {

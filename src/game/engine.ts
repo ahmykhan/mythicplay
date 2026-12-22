@@ -1050,6 +1050,15 @@ export class Game {
       case "lootDel":
         this.pickups.remove(e.id);
         break;
+      case "crateOpen": {
+        this.pickups.openCrate(e.id);
+        const crate = this.pickups.crates[e.id];
+        if (crate) this.effects.burst(new THREE.Vector3(crate.x, crate.y + 1.1, crate.z), crate.gold ? 0xffc233 : 0x35a7ff, 18, 4, 0.16);
+        if (me && e.by === me.id) {
+          this.announce("SUPPLY CRATE", crate?.gold ? "Gold cache — plates, ammo, armor and stim" : "Blue cache — plates, ammo and medkit", crate?.gold ? "gold" : "good");
+        }
+        break;
+      }
       case "airdrop":
         this.pickups.callAirdrop(e.x, e.z, e.a);
         this.announce("AIRDROP INBOUND", "Follow the red smoke for top-tier loot", "good");
@@ -1518,6 +1527,7 @@ export class Game {
       vehicles: this.vehicles.filter((v) => v.driver < 0).map((v) => v.pos),
       path: airborne ? this.setup!.path : null,
       pois: this.world.pois,
+      footprints: this.world.buildingFootprints(),
       shots: this.shotBlips.map((b) => ({ x: b.x, z: b.z, a: Math.max(0, 1.2 - (this.mt - b.t)) })),
       uavPhase: local.uavActive ? (this.mt % 2.5) / 2.5 : -1,
       foes: local.uavActive
