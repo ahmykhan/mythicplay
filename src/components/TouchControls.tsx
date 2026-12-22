@@ -221,6 +221,9 @@ export default function TouchControls({ game, hud }: { game: Game; hud: HudState
         <Pad label="Heal" active={hud.heal >= 0} className="bottom-[146px] right-[190px] h-12 w-12" onPress={() => input.press("heal")}>
           <Icon name="medkit" className="h-6 w-6 text-[#ff8a8a]" />
         </Pad>
+        <Pad label="Stim" active={hud.stimActive} className="bottom-[84px] right-[232px] h-12 w-12" onPress={() => input.press("stim")}>
+          <span className="text-sm font-black text-[#4df3ff]">STIM</span>
+        </Pad>
         {(hud.vehicle || hud.doorPrompt) && (
           <Pad label="Interact" active={hud.vehicle === "driving"} className="bottom-[224px] right-[18px] h-14 w-14" onPress={() => input.press("use")}>
             <Icon name={hud.vehicle ? "car" : "door"} className="h-7 w-7 text-pubg" />

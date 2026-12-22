@@ -365,12 +365,38 @@ export function createAirdropCrate() {
   return mesh;
 }
 
-export type LootType = "ammo" | "medkit" | "armor" | "helmet" | "frag" | "smoke" | "plate";
-export const LOOT_COLORS: Record<LootType, number> = { ammo: 0xf2b41e, medkit: 0xff4a4a, armor: 0x48a8ff, helmet: 0x8fe06a, frag: 0xff8a1f, smoke: 0xd8d8d8, plate: 0x6fb7ff };
+export type LootType = "ammo" | "medkit" | "armor" | "helmet" | "frag" | "smoke" | "plate" | "stim";
+export const LOOT_COLORS: Record<LootType, number> = { ammo: 0xf2b41e, medkit: 0xff4a4a, armor: 0x48a8ff, helmet: 0x8fe06a, frag: 0xff8a1f, smoke: 0xd8d8d8, plate: 0x6fb7ff, stim: 0x35e0ff };
 
 const lootCache = new Map<LootType, Geo>();
 const ringGeometry = new THREE.RingGeometry(0.46, 0.6, 28);
 const ringMaterials = new Map<LootType, THREE.MeshBasicMaterial>();
+/** First-person stim syringe (right-hand viewmodel jab animation), parented to the camera. */
+export function createStimViewmodel() {
+  const g = new THREE.Group();
+  const steel = new THREE.MeshStandardMaterial({ color: 0xb9c6cc, roughness: 0.3, metalness: 0.7 });
+  const barrel = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.016, 0.016, 0.105, 14),
+    new THREE.MeshStandardMaterial({ color: 0xd7e6ec, roughness: 0.2, metalness: 0.05, transparent: true, opacity: 0.8 }),
+  );
+  const fluid = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.011, 0.011, 0.055, 10),
+    new THREE.MeshStandardMaterial({ color: 0x35e0ff, emissive: 0x0a4a5a, roughness: 0.3 }),
+  );
+  fluid.position.y = -0.02;
+  const plunger = new THREE.Mesh(new THREE.CylinderGeometry(0.005, 0.005, 0.045, 8), steel);
+  plunger.position.y = 0.075;
+  const thumbPad = new THREE.Mesh(new THREE.CylinderGeometry(0.019, 0.019, 0.008, 12), new THREE.MeshStandardMaterial({ color: 0x2b2f33, roughness: 0.6 }));
+  thumbPad.position.y = 0.1;
+  const needle = new THREE.Mesh(new THREE.CylinderGeometry(0.0016, 0.0006, 0.045, 6), steel);
+  needle.position.y = -0.075;
+  const glove = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.06, 0.07), new THREE.MeshStandardMaterial({ color: 0x17181a, roughness: 0.75 }));
+  glove.position.set(0.01, -0.045, 0.035);
+  g.add(barrel, fluid, plunger, thumbPad, needle, glove);
+  g.visible = false;
+  return g;
+}
+
 export function createLoot(type: LootType) {
   let geo = lootCache.get(type);
   if (!geo) {
@@ -391,6 +417,13 @@ export function createLoot(type: LootType) {
       geo = merge([
         paint(new THREE.SphereGeometry(0.26, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.55).translate(0, 0.22, 0), 0x56604a),
         box(0.4, 0.09, 0.06, 0x141a20, [0, 0.24, 0.24]),
+      ]);
+    } else if (type === "stim") {
+      geo = merge([
+        cyl(0.085, 0.085, 0.3, 0xd8dcda, [0, 0.22, 0]),
+        cyl(0.095, 0.095, 0.07, 0x35e0ff, [0, 0.27, 0]),
+        cyl(0.05, 0.05, 0.06, 0x8a9296, [0, 0.4, 0]),
+        cyl(0.012, 0.004, 0.16, 0xb9c6cc, [0, 0.0, 0]),
       ]);
     } else if (type === "plate") {
       geo = merge([

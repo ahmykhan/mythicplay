@@ -28,6 +28,8 @@ export class Pickups {
   private readonly crate = createAirdropCrate();
   private readonly chute = createParachute(0xc23b2c, 0xe8e4d8, false);
   private smoke = 0;
+  /** death-loot fountain arcs: item id -> animation state */
+  private readonly arcs = new Map<number, { t: number; baseY: number }>();
   private time = 0;
   private readonly scene: THREE.Scene;
   private readonly world: World;
@@ -48,14 +50,22 @@ export class Pickups {
     this.plane.visible = this.crate.visible = this.chute.visible = false;
   }
 
-  add(id: number, type: LootType, x: number, z: number) {
+  add(id: number, type: LootType, x: number, z: number, hot = false) {
     const obj = createLoot(type);
-    obj.position.set(x, this.world.getHeight(x, z) + 0.02, z);
+    const y = this.world.getHeight(x, z) + 0.02;
+    obj.position.set(x, y, z);
     this.scene.add(obj);
     this.items.set(id, { type, obj });
+    if (hot) {
+      // eject upward in a bouncy arc, like a loot fountain
+      obj.position.y = y + 2.3;
+      this.arcs.set(id, { t: 0, baseY: y });
+    }
+    return obj;
   }
 
   remove(id: number) {
+    this.arcs.delete(id);
     const item = this.items.get(id);
     if (!item) return;
     this.scene.remove(item.obj);
@@ -79,6 +89,23 @@ export class Pickups {
   update(dt: number) {
     this.time += dt;
     this.planeObj.spin(dt);
+    // fountain arcs settle with a small bounce
+    for (const [id, a] of this.arcs) {
+      const item = this.items.get(id);
+      if (!item) {
+        this.arcs.delete(id);
+        continue;
+      }
+      a.t += dt / 0.8;
+      const t = Math.min(1, a.t);
+      let off = 2.3 * (1 - t) * (1 - t);
+      if (t > 0.8) off += Math.sin(((t - 0.8) / 0.2) * Math.PI) * 0.22;
+      item.obj.position.y = a.baseY + off;
+      if (a.t >= 1) {
+        item.obj.position.y = a.baseY;
+        this.arcs.delete(id);
+      }
+    }
     let i = 0;
     for (const item of this.items.values()) {
       const mesh = item.obj.children[0];

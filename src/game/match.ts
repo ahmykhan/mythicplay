@@ -77,7 +77,7 @@ export class Match {
     zone.reset(cfg.zonePace);
 
     const rng = mulberry32(setup.seed ^ 0x99);
-    const kinds: LootType[] = ["ammo", "medkit", "armor", "helmet", "frag", "ammo", "smoke", "plate", "medkit", "plate"];
+    const kinds: LootType[] = ["ammo", "medkit", "armor", "helmet", "frag", "ammo", "smoke", "plate", "medkit", "plate", "stim"];
     const spots = [...world.lootSpots].sort(() => rng() - 0.5);
     const humans = actors.filter((a) => !a.bot).length;
     for (let i = 0; i < 22 + humans * 6; i++) {
@@ -86,8 +86,8 @@ export class Match {
     }
   }
 
-  private dropLoot(type: LootType, x: number, z: number) {
-    this.d.emit({ k: "lootAdd", items: [[this.lootId++, type, x, z]] });
+  private dropLoot(type: LootType, x: number, z: number, hot = false) {
+    this.d.emit({ k: "lootAdd", items: [[this.lootId++, type, x, z, hot]] });
   }
 
   private aliveCount() {
@@ -104,7 +104,7 @@ export class Match {
     target.armor -= absorbed;
     target.hp -= amount - absorbed;
     if (!piercing && armorBefore > 0 && target.armor <= 0 && absorbed > 0) {
-      this.d.emit({ k: "armorBreak", id: target.id, x: target.pos.x, z: target.pos.z });
+      this.d.emit({ k: "armorBreak", id: target.id, x: target.pos.x, z: target.pos.z, by: by ? by.id : -1 });
     }
     if (by || !piercing) target.lastHurt = this.time;
     if (by && by !== target) {
@@ -138,9 +138,13 @@ export class Match {
       k: "kill", killer: by ? by.id : -1, victim: target.id, weapon, head,
       dist: by ? Math.round(by.pos.distanceTo(target.pos)) : 0, left: this.aliveCount(),
     });
-    const r = Math.random();
-    this.dropLoot("ammo", target.pos.x + rand(-0.8, 0.8), target.pos.z + rand(-0.8, 0.8));
-    this.dropLoot(r < 0.35 ? "medkit" : r < 0.55 ? "armor" : r < 0.7 ? "plate" : r < 0.85 ? "helmet" : "frag", target.pos.x + rand(-1.2, 1.2), target.pos.z + rand(-1.2, 1.2));
+    // death loot fountain: plates, ammo and supplies eject in hot arcs with rarity beams
+    const px = target.pos.x;
+    const pz = target.pos.z;
+    this.dropLoot("plate", px + rand(-1.1, 1.1), pz + rand(-1.1, 1.1), true);
+    this.dropLoot("plate", px + rand(-1.1, 1.1), pz + rand(-1.1, 1.1), true);
+    this.dropLoot("ammo", px + rand(-0.9, 0.9), pz + rand(-0.9, 0.9), true);
+    this.dropLoot(Math.random() < 0.5 ? "stim" : "medkit", px + rand(-1.3, 1.3), pz + rand(-1.3, 1.3), true);
   }
 
   explode(pos: THREE.Vector3, owner: number) {

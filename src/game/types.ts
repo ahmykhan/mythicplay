@@ -37,7 +37,7 @@ export type Ev =
   | { k: "hurt"; id: number; x: number; z: number; dmg: number }
   | { k: "kill"; killer: number; victim: number; weapon: string; head: boolean; dist: number; left: number }
   | { k: "grant"; id: number; loot: LootType }
-  | { k: "lootAdd"; items: [number, LootType, number, number][] }
+  | { k: "lootAdd"; items: [number, LootType, number, number, (boolean | undefined)?][] }
   | { k: "lootDel"; id: number }
   | { k: "airdrop"; x: number; z: number; a: number }
   | { k: "airdropTaken"; id: number }
@@ -46,7 +46,7 @@ export type Ev =
   | { k: "end"; team: number; winner: string }
   | { k: "downed"; id: number }
   | { k: "revived"; id: number }
-  | { k: "armorBreak"; id: number; x: number; z: number };
+  | { k: "armorBreak"; id: number; x: number; z: number; by: number };
 
 /** Requests a player sends to the host. */
 export type Req =

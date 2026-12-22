@@ -69,7 +69,18 @@ export interface Settings {
   autoFire: boolean;
   /** tap Shift to toggle sprint lock instead of always holding Shift */
   sprintLock: boolean;
+  /** sprinting forward engages tactical sprint automatically (Warzone-style) */
+  autoTac: boolean;
   quality: "high" | "low";
+}
+
+export type PopKind = "armor" | "elim" | "head" | "long" | "multi" | "info";
+
+export interface PopItem {
+  id: number;
+  text: string;
+  kind: PopKind;
+  at: number;
 }
 
 export interface HudState {
@@ -105,6 +116,9 @@ export interface HudState {
   armor: number;
   /** absolute armor 0..150 (armor field above is percent of max) */
   armorAbs: number;
+  plateFlash: number;
+  uavActive: boolean;
+  stimActive: boolean;
   /** tac-sprint stamina 0..1 */
   stamina: number;
   /** match time of the last armor break suffered (0 = never) */
@@ -152,7 +166,9 @@ export interface HudState {
   feed: FeedEntry[];
   toast: Toast | null;
   marker: { id: number; kind: "hit" | "head" | "armor" | "kill" } | null;
-  pop: { id: number; text: string } | null;
+  pop: PopItem[];
+  stims: number;
+  uavCharges: number;
   results: Results | null;
   /** online matches can't freeze, so their menu is an overlay */
   menuOpen: boolean;

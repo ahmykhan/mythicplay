@@ -33,16 +33,16 @@ export interface WeaponDef {
 
 export const WEAPONS: Record<WeaponId, WeaponDef> = {
   rifle: {
-    id: "rifle", name: "M416", mode: "AUTO", damage: 26, pellets: 1, interval: 0.095,
-    mag: 30, reserve: 150, maxReserve: 300, ammoPickup: 45, reload: 2.0,
+    id: "rifle", name: "M416", mode: "AUTO", damage: 34, pellets: 1, interval: 0.095,
+    mag: 30, reserve: 150, maxReserve: 300, ammoPickup: 45, reload: 1.6,
     hipSpread: 0.022, adsSpread: 0.006, recoil: 0.0085, falloff: 45, range: 160,
-    headMult: 2.2, adsFov: 44, scope: false, penetration: 0.55, sprintOut: 0.21, adsTime: 0.25, limbMult: 0.9,
+    headMult: 2.2, adsFov: 54, scope: false, penetration: 0.55, sprintOut: 0.21, adsTime: 0.16, limbMult: 0.9,
   },
   smg: {
-    id: "smg", name: "UMP45", mode: "AUTO", damage: 21, pellets: 1, interval: 0.085,
-    mag: 25, reserve: 100, maxReserve: 250, ammoPickup: 35, reload: 1.7,
+    id: "smg", name: "UMP45", mode: "AUTO", damage: 28, pellets: 1, interval: 0.075,
+    mag: 25, reserve: 100, maxReserve: 250, ammoPickup: 35, reload: 1.2,
     hipSpread: 0.018, adsSpread: 0.009, recoil: 0.006, falloff: 24, range: 90,
-    headMult: 1.8, adsFov: 50, scope: false, penetration: 0.35, sprintOut: 0.18, adsTime: 0.2, limbMult: 0.9,
+    headMult: 1.8, adsFov: 54, scope: false, penetration: 0.35, sprintOut: 0.18, adsTime: 0.15, limbMult: 0.9,
   },
   shotgun: {
     id: "shotgun", name: "S12K", mode: "SEMI", damage: 14, pellets: 8, interval: 0.42,
@@ -88,10 +88,15 @@ export const MOVE = {
   /** fraction of ground control kept while airborne */
   airControl: 0.5,
   slideDuration: 0.8,
-  slideStartSpeed: 9.8,
+  slideStartSpeed: 12.2,
   slideEndSpeed: 4.3,
   /** exponential friction decay rate for the slide */
-  slideFriction: 3.2,
+  slideFriction: 1.35,
+  /** Warzone-style ground velocity model: linear accel/decel (m/s²) */
+  groundAccel: 58,
+  groundDecel: 42,
+  /** gentler velocity blend while airborne (momentum mostly preserved) */
+  airAccel: 18,
   crouchSpeed: 2.6,
   proneSpeed: 1.2,
   adsSpeed: 3.0,

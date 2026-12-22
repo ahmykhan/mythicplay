@@ -1,10 +1,11 @@
 import * as THREE from "three";
 import { Actor, CHUTE, FALL, GROUND, PLANE, bodyHeight, descend, eyeHeight } from "./actor";
+import { WarzonePlateAnimation } from "./plateAnim";
 import type { AudioEngine } from "./audio";
 import { MAX_ARMOR, MOVE, PLATE_ARMOR, WEAPONS, WEAPON_ORDER, type LevelConfig, type WeaponId } from "./config";
 import type { Effects } from "./effects";
 import { gunSkinGeometry, type OutfitDef } from "./cosmetics";
-import { MUZZLE_Z } from "./models";
+import { createStimViewmodel, MUZZLE_Z } from "./models";
 import type { Action, Input } from "./input";
 import type { LootType } from "./models";
 import { slotOrder, type Loadout } from "./loadout";
@@ -14,9 +15,8 @@ import { TAU, clamp, damp, lerp, rand, wrapAngle } from "./utils";
 import { WATER_Y, type World } from "./world";
 
 const HEAL_TIME = 2.8;
-const PLATE_TIME = 1.5;
 const SLIDE_CD = 2.5;
-const MANTLE_TIME = 0.45;
+const MANTLE_TIME = 0.32;
 const INSPECT_TIME = 1.6;
 
 export type PState =
@@ -80,6 +80,22 @@ export class LocalPlayer {
   smokes = 0;
   heal = -1;
   plateT = -1;
+  plateFlashT = 0;
+  /** smoothed ground velocity (Warzone accel/decel model) */
+  velX = 0;
+  velZ = 0;
+  private diveT = 0;
+  private diveK = 0;
+  private slideHoldT = 0;
+  private dustT = 0;
+  uavT = 0;
+  stimT = 0;
+  stims = 1;
+  uavCharges = 1;
+  private stimAnimT = 0;
+  private stimApplied = false;
+  private readonly stimVm = createStimViewmodel();
+  private readonly plateAnim = new WarzonePlateAnimation();
   aimT = 0;
   canJump = false;
   nearVehicle = -1;
@@ -201,6 +217,8 @@ export class LocalPlayer {
     this.applyViewWeapon(me.weapon);
     this.view.visible = false;
     deps.camera.add(this.view);
+    deps.camera.add(this.plateAnim.group);
+    deps.camera.add(this.stimVm);
   }
 
   /** Point the view-model at a weapon: gun geometry, muzzle anchor and gripping hands. */
@@ -288,6 +306,10 @@ export class LocalPlayer {
     if (loot === "smoke") {
       this.smokes = Math.min(5, this.smokes + 2);
       return "+2 SMOKE GRENADES";
+    }
+    if (loot === "stim") {
+      this.stims = Math.min(3, this.stims + 1);
+      return "+1 STIM";
     }
     if (loot === "armor") return "+50 ARMOR VEST";
     if (loot === "helmet") return "LEVEL 3 HELMET";
@@ -404,18 +426,17 @@ export class LocalPlayer {
     me.yaw = this.yaw;
     me.speed = 0;
     this.chuteLock = Math.max(0, this.chuteLock - dt);
-    if (this.d.input.consume("jump") && !f.blocked) {
-      if (me.air === FALL) {
-        // manual deploy (also re-deploying after cutting away)
-        me.air = CHUTE;
-        this.chuteLock = 0;
-        this.d.audio.swap();
-      } else if (me.air === CHUTE) {
-        // cut the parachute away and freefall; jump again to redeploy (Warzone-style)
-        me.air = FALL;
-        this.chuteLock = 0.9;
-        this.d.audio.swap();
-      }
+    if (this.d.input.consume("jump") && !f.blocked && me.air === FALL) {
+      // Space deploys (and re-deploys after a cut)
+      me.air = CHUTE;
+      this.chuteLock = 0;
+      this.d.audio.swap();
+    }
+    if (this.d.input.consume("crouch") && !f.blocked && me.air === CHUTE) {
+      // C cuts the chute away and freefalls; Space reopens (Warzone-style)
+      me.air = FALL;
+      this.chuteLock = 0.9;
+      this.d.audio.swap();
     }
     const dive = me.air === FALL && move.y > 0 ? clamp(-this.pitch / 1.1, 0, 1) : 0;
     const wasFalling = me.air === FALL;
@@ -522,29 +543,34 @@ export class LocalPlayer {
     const me = this.me;
     const fx = Math.sin(this.yaw);
     const fz = Math.cos(this.yaw);
-    const origin = this.v1.set(me.pos.x, me.pos.y + 0.6, me.pos.z);
+    const origin = this.v1.set(me.pos.x, me.pos.y + 0.55, me.pos.z);
     const dir = this.v2.set(fx, 0, fz);
     const hit = this.d.world.raycastHit(origin, dir, 1.8);
     if (!hit || hit.thickness === Infinity) return false;
-    const rise = hit.top - me.pos.y;
-    if (rise < 0.35 || rise > 1.7) return false;
+    const hitTop = hit.top;
+    const hitT = hit.t;
+    const rise = hitTop - me.pos.y;
+    if (rise < 0.35 || rise > 1.55) return false;
+    // waist-high cover only: the space above (y+1.55) must be clear to vault over it
+    const hi = this.d.world.raycastHit(this.v1.set(me.pos.x, me.pos.y + 1.55, me.pos.z), dir, 1.8);
+    if (hi && hi.thickness !== Infinity && hi.top > me.pos.y + 1.55) return false;
     // land just inside the face of whatever you grabbed
-    const reach = hit.t + 0.35;
+    const reach = hitT + 0.35;
     const lx = me.pos.x + fx * reach;
     const lz = me.pos.z + fz * reach;
-    if (this.d.world.getHeight(lx, lz) > hit.top + 0.3) return false;
+    if (this.d.world.getHeight(lx, lz) > hitTop + 0.3) return false;
     this.mantleFrom.copy(me.pos);
-    if (this.d.world.hasHeadroom(lx, lz, hit.top)) {
+    if (this.d.world.hasHeadroom(lx, lz, hitTop)) {
       // land on top of the ledge
       this.mantleArc = 0.4;
-      this.mantleTo.set(lx, hit.top, lz);
+      this.mantleTo.set(lx, hitTop, lz);
     } else {
       // no headroom up here (e.g. a window sill under a lintel): climb through
       // the opening instead and land on the floor inside the room
-      const inX = me.pos.x + fx * (hit.t + 1.25);
-      const inZ = me.pos.z + fz * (hit.t + 1.25);
-      const sup = this.d.world.supportHeight(inX, inZ, hit.top);
-      if (sup > hit.top + 0.05 || !this.d.world.hasHeadroom(inX, inZ, sup)) return false;
+      const inX = me.pos.x + fx * (hitT + 1.25);
+      const inZ = me.pos.z + fz * (hitT + 1.25);
+      const sup = this.d.world.supportHeight(inX, inZ, hitTop);
+      if (sup > hitTop + 0.05 || !this.d.world.hasHeadroom(inX, inZ, sup)) return false;
       this.mantleArc = 0.9; // feet rise to sill height so the body passes through the opening
       this.mantleTo.set(inX, sup, inZ);
     }
@@ -554,6 +580,22 @@ export class LocalPlayer {
     this.grounded = false;
     this.d.audio.step(0.6);
     return true;
+  }
+
+  /** Dolphin dive: forward+down impulse off a slide or sprint; touchdown flows into a slide. */
+  private dolphinDive() {
+    const fx = Math.sin(this.yaw);
+    const fz = Math.cos(this.yaw);
+    this.slideT = 0;
+    this.slideHoldT = 0;
+    this.diveT = 0.6;
+    this.velX = fx * 12.5;
+    this.velZ = fz * 12.5;
+    // small launch pop so the dive actually arcs (forward + nose-down), then gravity slams it home
+    this.vy = 3.2;
+    this.grounded = false;
+    this.me.stance = 0;
+    this.d.audio.slide();
   }
 
   private updateMovement(dt: number, f: LocalFrame) {
@@ -575,7 +617,9 @@ export class LocalPlayer {
     this.sprintTime = this.sprinting ? this.sprintTime + dt : 0;
     // double-tap Shift engages tactical sprint immediately; otherwise it builds up while sprinting
     if (input.takeDoubleTapSprint() && this.sprinting) this.sprintTime = Math.max(this.sprintTime, MOVE.tacEngageTime);
-    this.tacSprint = this.sprinting && this.sprintTime >= MOVE.tacEngageTime && !this.tacExhausted && this.stamina > 0.01;
+    // auto tactical sprint: sprinting engages tac right away (setting, default on)
+    if (input.autoTacEnabled && this.sprinting) this.sprintTime = Math.max(this.sprintTime, MOVE.tacEngageTime);
+    this.tacSprint = this.sprinting && this.sprintTime >= MOVE.tacEngageTime && !this.tacExhausted && this.stamina > 0.01 && this.plateT < 0;
     // stamina: tac-sprint drains it; it refills after a short delay, and an emptied bar
     // must recover to tacResumeAt before tac-sprint works again
     this.stamDelay = Math.max(0, this.stamDelay - dt);
@@ -592,12 +636,13 @@ export class LocalPlayer {
       if (this.tacExhausted && this.stamina >= MOVE.tacResumeAt) this.tacExhausted = false;
     }
     if (this.sprinting) me.stance = 0;
-    if (this.sprinting && this.plateT >= 0) this.plateT = -1; // sprinting cancels plating
-    if (this.sprinting || this.tacSprint) this.inspectT = 0;
+    if (this.sprinting || this.tacSprint) { this.inspectT = 0; this.reloadT = 0; } // sprinting cancels a reload
     // weapon lowers while sprinting and raises afterwards
     this.raiseT = damp(this.raiseT, this.sprinting ? 0 : 1, 10, dt);
     this.sprintOut = Math.max(0, this.sprintOut - dt);
     this.slideCd = Math.max(0, this.slideCd - dt);
+    this.diveT = Math.max(0, this.diveT - dt);
+    this.diveK = damp(this.diveK, this.diveT > 0 && !this.grounded ? 1 : 0, 10, dt);
     this.adsBlockT = Math.max(0, this.adsBlockT - dt);
 
     // mantle animation locks movement
@@ -614,11 +659,17 @@ export class LocalPlayer {
       return;
     }
 
-    // slide: crouch while moving fast
+    // slide: tap C while moving fast. Double-tap C (press again mid-slide), hold C
+    // through a slide, or press C mid-air at speed -> dolphin dive.
     if (crouchPressed) {
-      if (this.slideT <= 0 && this.slideCd <= 0 && this.grounded && me.speed > 6.2 && me.stance === 0) {
+      if (this.slideT > 0 && this.diveT <= 0) {
+        this.dolphinDive();
+      } else if (!this.grounded && this.diveT <= 0 && me.speed > 7) {
+        this.dolphinDive();
+      } else if (this.slideT <= 0 && this.slideCd <= 0 && this.grounded && me.speed > 6.2 && me.stance === 0) {
         this.slideT = MOVE.slideDuration;
         this.slideElapsed = 0;
+        this.slideHoldT = 0;
         this.slideRollDir = move.x < -0.05 ? -1 : 1;
         this.slideYaw = this.yaw;
         this.inspectT = 0;
@@ -633,6 +684,19 @@ export class LocalPlayer {
       const slideSpeed = Math.max(MOVE.slideEndSpeed, MOVE.slideStartSpeed * Math.exp(-MOVE.slideFriction * this.slideElapsed));
       world.moveCircle(me.pos, Math.sin(this.slideYaw) * slideSpeed * dt, Math.cos(this.slideYaw) * slideSpeed * dt, 0.45, 1.3);
       me.speed = slideSpeed;
+      this.velX = Math.sin(this.slideYaw) * slideSpeed;
+      this.velZ = Math.cos(this.slideYaw) * slideSpeed;
+      // kicked-up dust trail
+      this.dustT -= dt;
+      if (this.dustT <= 0) {
+        this.dustT = 0.045;
+        this.d.effects.burst(me.pos, 0xb29d78, 3, 1.1, 0.09);
+      }
+      // holding C through the slide turns it into a dolphin dive
+      if (input.crouchHeld()) {
+        this.slideHoldT += dt;
+        if (this.slideHoldT > 0.35 && this.diveT <= 0) this.dolphinDive();
+      } else this.slideHoldT = 0;
       if (jump) {
         // slide-cancel into a hop
         this.slideT = 0;
@@ -655,17 +719,32 @@ export class LocalPlayer {
     this.stagger = Math.max(0, this.stagger - dt * 1.5);
     let speed = me.stance === 2 ? MOVE.proneSpeed : me.stance === 1 ? MOVE.crouchSpeed : this.aimT > 0.5 ? MOVE.adsSpeed : this.tacSprint ? MOVE.tacSprint : this.sprinting ? MOVE.sprint : MOVE.walk;
     if (this.perk === "lightweight") speed *= 1.08;
+    if (this.stimT > 0) speed *= 1.12; // stim surge
     if (this.heal >= 0) speed = Math.min(speed, 2);
-    if (this.plateT >= 0) speed *= 0.55; // plating slows you down
     if (this.stagger > 0.01) speed *= 1 - Math.min(0.9, this.stagger);
     const fx = Math.sin(this.yaw);
     const fz = Math.cos(this.yaw);
     const px = me.pos.x;
     const pz = me.pos.z;
-    if (this.slideT <= 0 && moving > 0.05) {
-      // airborne movement keeps only part of the ground control (light air strafing)
+    if (this.slideT <= 0) {
+      // velocity-based movement: linear accel/decel (58/42 m/s²) toward the wish
+      // velocity; airborne keeps momentum with gentler blending (dolphins stay ballistic)
       const airK = this.grounded ? 1 : MOVE.airControl;
-      world.moveCircle(me.pos, (fx * move.y - fz * move.x) * speed * dt * airK, (fz * move.y + fx * move.x) * speed * dt * airK, 0.45, bodyHeight(me.stance));
+      const wishX = (fx * move.y - fz * move.x) * speed * airK;
+      const wishZ = (fz * move.y + fx * move.x) * speed * airK;
+      const rate = this.diveT > 0 ? 3 : this.grounded ? (moving > 0.05 ? MOVE.groundAccel : MOVE.groundDecel) : MOVE.airAccel;
+      const ddx = wishX - this.velX;
+      const ddz = wishZ - this.velZ;
+      const len = Math.hypot(ddx, ddz);
+      const step = rate * dt;
+      if (len <= step || len === 0) {
+        this.velX = wishX;
+        this.velZ = wishZ;
+      } else {
+        this.velX += (ddx / len) * step;
+        this.velZ += (ddz / len) * step;
+      }
+      world.moveCircle(me.pos, this.velX * dt, this.velZ * dt, 0.45, bodyHeight(me.stance));
     }
     if (this.slideT <= 0) me.speed = dt > 0 ? Math.hypot(me.pos.x - px, me.pos.z - pz) / dt : 0;
     me.mx = moving > 0.05 ? move.x / moving : 0;
@@ -701,6 +780,20 @@ export class LocalPlayer {
         this.adsBlockT = 0.4;
         this.landDip = 1;
         this.stagger = Math.max(this.stagger, clamp((-this.vy - 7) / 18, 0, 0.5));
+        if (this.diveT > 0) {
+          // dolphin-dive touchdown: thud straight into a momentum slide
+          this.diveT = 0;
+          audio.land();
+          this.d.effects.burst(me.pos, 0xb29d78, 14, 2.4, 0.1);
+          if (Math.hypot(this.velX, this.velZ) > 5) {
+            this.slideT = 0.75;
+            this.slideElapsed = 0;
+            this.slideHoldT = 0;
+            this.slideYaw = Math.atan2(this.velX, this.velZ);
+            me.stance = 1;
+            audio.slide();
+          }
+        }
       }
       me.pos.y = ground;
       this.vy = 0;
@@ -753,7 +846,7 @@ export class LocalPlayer {
     if (this.reloadT > 0 || this.mag[id] >= WEAPONS[id].mag || this.reserve[id] <= 0) return;
     this.reloadT = WEAPONS[id].reload * (this.perk === "fastHands" ? 0.75 : 1);
     this.heal = -1;
-    this.plateT = -1;
+    this.stopPlating();
     this.inspectT = 0;
     this.d.audio.reload();
   }
@@ -783,7 +876,7 @@ export class LocalPlayer {
       this.switchT = 0.38;
       this.reloadT = 0;
       this.heal = -1;
-      this.plateT = -1;
+      this.stopPlating();
       this.inspectT = 0;
       this.aimT = 0;
       input.aimToggle = false;
@@ -833,7 +926,7 @@ export class LocalPlayer {
     this.firing = !f.blocked && wantsFire && this.sprintOut <= 0 && this.raiseT > 0.7 && this.mantleT <= 0;
     if (this.firing) {
       this.heal = -1;
-      this.plateT = -1;
+      this.stopPlating();
       if (this.reloadT <= 0 && this.switchT <= 0 && this.cooldown <= 0 && this.throwT <= 0 && this.meleeT <= 0) {
         if (this.mag[id] > 0) this.fire();
         else if (this.reserve[id] > 0) this.startReload();
@@ -855,7 +948,7 @@ export class LocalPlayer {
     const me = this.me;
     this.meleeT = 0.45;
     this.heal = -1;
-    this.plateT = -1;
+    this.stopPlating();
     this.reloadT = 0;
     this.inspectT = 0;
     this.sprintCancel = true;
@@ -886,7 +979,7 @@ export class LocalPlayer {
     this.throwT = 0.9;
     this.reloadT = 0;
     this.heal = -1;
-    this.plateT = -1;
+    this.stopPlating();
     this.inspectT = 0;
     this.aimBasis();
     const p = this.me.pos;
@@ -1050,14 +1143,52 @@ export class LocalPlayer {
     audio.shot(me.weapon);
   }
 
+  /** End plating immediately (fire/ADS/swap/reload/heal all funnel here); the gun snaps back up in ~0.15s. */
+  private stopPlating() {
+    this.plateAnim.cancel();
+    this.plateT = -1;
+  }
+
   private updateHealing(dt: number) {
     const me = this.me;
+    // stim: 0.65s syringe jab -> +35 HP now, then a 2.5s speed/stamina surge with HP regen
+    if (this.d.input.consume("stim") && this.stims > 0 && this.stimAnimT <= 0 && !me.downed) {
+      this.stims--;
+      this.stimAnimT = 0.65;
+      this.stimApplied = false;
+      this.stopPlating();
+      this.heal = -1;
+      this.reloadT = 0;
+      this.inspectT = 0;
+    }
+    if (this.stimAnimT > 0) {
+      this.stimAnimT -= dt;
+      if (this.stimAnimT <= 0 && !this.stimApplied) {
+        this.stimApplied = true;
+        me.hp = Math.min(100, me.hp + 35);
+        this.stimT = 2.5;
+        this.d.audio.stim();
+      }
+    }
+    if (this.stimT > 0) {
+      this.stimT -= dt;
+      this.stamina = 1; // refill held for the whole surge
+      this.tacExhausted = false;
+      if (me.hp < 100) me.hp = Math.min(100, me.hp + 16 * dt);
+    }
+    // UAV: U brings up a 20s sweep (a 3-kill streak triggers it automatically too)
+    if (this.d.input.consume("uav") && this.uavCharges > 0 && this.uavT <= 0) {
+      this.uavCharges--;
+      this.uavT = 20;
+      this.d.audio.uav();
+    }
+    this.uavT = Math.max(0, this.uavT - dt);
     if (this.d.input.consume("heal")) {
       if (this.heal >= 0) this.heal = -1;
       else if (this.medkits > 0 && me.hp < 100) {
         this.heal = 0;
         this.reloadT = 0;
-        this.plateT = -1;
+        this.stopPlating();
       }
     }
     if (this.heal >= 0) {
@@ -1070,21 +1201,28 @@ export class LocalPlayer {
       }
     }
     if (this.d.input.consume("plate")) {
-      if (this.plateT >= 0) this.plateT = -1;
+      if (this.plateT >= 0) this.stopPlating();
       else if (this.plates > 0 && me.armor < MAX_ARMOR) {
         this.plateT = 0;
-        this.d.audio.plateStart();
+        this.plateAnim.start(false);
         this.heal = -1;
         this.reloadT = 0;
       }
     }
+    this.plateFlashT = Math.max(0, this.plateFlashT - dt * 2.2);
     if (this.plateT >= 0) {
-      this.plateT += dt;
-      if (this.plateT >= PLATE_TIME) {
-        this.plateT = -1;
-        this.plates--;
-        me.armor = Math.min(MAX_ARMOR, me.armor + PLATE_ARMOR);
-        this.d.audio.plateDone();
+      if (this.d.input.aiming()) this.stopPlating(); // ADS cancels instantly, like Warzone
+      else {
+        // plates chain seamlessly (weapon stays dropped) until armor is full or plates run out
+        const ev = this.plateAnim.update(dt, this.plates > 0 && me.armor < MAX_ARMOR, clamp(me.speed / 8, 0, 1), this.t);
+        if (ev === "pull") this.d.audio.plateSfx("pull");
+        else if (ev === "shove") this.d.audio.plateSfx("shove");
+        else if (ev === "plateInserted") {
+          this.plates--;
+          me.armor = Math.min(MAX_ARMOR, me.armor + PLATE_ARMOR);
+          this.plateFlashT = 1;
+          this.d.audio.plateSfx("plateInserted");
+        } else if (ev === "finished") this.stopPlating();
       }
     }
   }
@@ -1094,7 +1232,20 @@ export class LocalPlayer {
   }
 
   get plateProgress() {
-    return this.plateT >= 0 ? this.plateT / PLATE_TIME : -1;
+    return this.plateT >= 0 ? this.plateAnim.progress : -1;
+  }
+
+  /** 0..1 white flash on the armor segment that just filled (HUD). */
+  get plateFlash() {
+    return this.plateFlashT;
+  }
+
+  get uavActive() {
+    return this.uavT > 0;
+  }
+
+  get stimActive() {
+    return this.stimT > 0;
   }
 
   get scoped() {
@@ -1127,6 +1278,7 @@ export class LocalPlayer {
     me.poseSlide = this.slideT > 0;
     me.poseTac = this.tacSprint;
     me.posePlating = this.plateT >= 0;
+    me.plateProg = this.plateT >= 0 ? this.plateAnim.progress : -1;
     const pivot = this.v1.set(me.pos.x, me.pos.y + eyeHeight(me.stanceT) - this.slideK * 0.3, me.pos.z);
     // subtle procedural head-bob while moving on foot (fades out in ADS)
     if (onFoot && this.grounded) {
@@ -1199,6 +1351,8 @@ export class LocalPlayer {
     if (!me.alive) camera.lookAt(pivot.x, me.pos.y + 0.5, pivot.z);
     else {
       camera.lookAt(this.v2.copy(cam).add(this.forward));
+      camera.rotateX(this.plateAnim.cameraPitchKick - this.diveK * 0.4); // chest-shove nod + dolphin-dive arc
+      camera.rotateZ(this.plateAnim.cameraRollKick);
       if (onFoot) camera.rotateZ(-lean * 0.085 - this.strafeK * 0.026 + this.slideK * 0.055 * this.slideRollDir);
       // scoped breathing sway; hold Shift to hold your breath
       if (scoped) {
@@ -1223,7 +1377,7 @@ export class LocalPlayer {
     // locomotion FOV kicks: sprint +5, tac-sprint +11, slide +15 (ADS takes over via aimT)
     if (me.alive && me.air === GROUND) {
       const kick = this.slideT > 0 ? 15 : this.tacSprint ? 11 : this.sprinting ? 5 : 0;
-      fov += kick * (1 - this.aimT);
+      fov += (kick + (this.stimT > 0 ? 6 : 0)) * (1 - this.aimT); // stim cyan FOV surge
     }
     const next = damp(camera.fov, fov, 16, dt);
     if (Math.abs(next - camera.fov) > 0.01) {
@@ -1283,11 +1437,12 @@ export class LocalPlayer {
     py -= lower * 0.16;
     rx += lower * 0.55;
     ry += lower * 0.3;
-    // tactical sprint: high-ready — centered, muzzle raised
-    px = lerp(px, px * 0.35, this.tacK);
-    py += this.tacK * 0.05;
-    rx -= this.tacK * 0.5;
+    // tactical sprint: high-ready — centered, muzzle raised ~40°, rhythmic bob
+    px = lerp(px, px * 0.3, this.tacK);
+    py += this.tacK * 0.05 + Math.sin(this.walkCycle * 2) * 0.014 * this.tacK;
+    rx -= this.tacK * 0.68;
     ry -= this.tacK * 0.18;
+    rz -= this.tacK * 0.22;
     // reload dip and tilt
     py -= reloadK * 0.1;
     rx += reloadK * 0.6;
@@ -1308,10 +1463,29 @@ export class LocalPlayer {
     // walk bob, look sway, recoil kick, melee punch, slide roll, landing dip
     px += Math.cos(this.walkCycle) * 0.008 * speedK - this.meleeK * 0.12;
     py += Math.sin(this.walkCycle * 2) * 0.012 * speedK - this.meleeK * 0.05 - this.landDip * 0.06;
-    pz += this.viewKick * 0.08 - this.meleeK * 0.25;
+    pz += this.viewKick * 0.3 - this.meleeK * 0.25; // per-shot Z kickback (~55mm on the rifle)
     rx += this.swayY + this.viewKick * 0.07 + this.meleeK * 0.5 + this.landDip * 0.1;
     ry += this.swayX + this.meleeK * 0.4;
     rz += this.slideK * 0.35 + this.meleeK * 0.3;
+    // plating: weapon drops down-right out of frame while the plate goes in
+    const hide = this.plateAnim.weaponHideAmount;
+    if (hide > 0.001) {
+      px += 0.14 * hide;
+      py -= 0.28 * hide;
+      pz += 0.08 * hide;
+      rx -= 0.65 * hide;
+      ry -= 0.35 * hide;
+      rz -= 0.25 * hide;
+    }
+    // stim syringe: rises from bottom-right, jabs in at ~65% of the 0.65s animation
+    const stimP = this.stimAnimT > 0 ? 1 - this.stimAnimT / 0.65 : -1;
+    this.stimVm.visible = stimP >= 0;
+    if (stimP >= 0) {
+      const raise = smooth(clamp(stimP / 0.55, 0, 1));
+      const jab = stimP > 0.55 && stimP < 0.85 ? Math.sin(((stimP - 0.55) / 0.3) * Math.PI) : 0;
+      this.stimVm.position.set(lerp(0.36, 0.17, raise), lerp(-0.38, -0.2, raise), lerp(-0.52, -0.42, raise) - jab * 0.06);
+      this.stimVm.rotation.set(lerp(0.9, 0.35, raise), lerp(-0.7, -0.3, raise), lerp(0.5, 0.85, raise));
+    }
     v.position.set(px, py, pz);
     v.rotation.set(rx, ry, rz);
   }

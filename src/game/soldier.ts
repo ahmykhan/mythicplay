@@ -25,6 +25,7 @@ export interface Pose {
   tac?: boolean;
   /** inserting an armor plate: free hand pats the chest plate */
   plating?: boolean;
+  plateProg?: number;
 }
 
 const UPPER = 0.3;
@@ -187,6 +188,7 @@ export class Soldier {
   private slideK = 0;
   private tacK = 0;
   private plateK = 0;
+  private readonly bodyPlate!: THREE.Mesh;
 
   private readonly shoulder = new THREE.Vector3();
   private readonly hip = new THREE.Vector3();
@@ -210,7 +212,20 @@ export class Soldier {
     this.headMesh = add(this.neck, head(kind, pal, keys.head, look?.head, look?.ghillie));
     this.neck.position.y = 0.66;
     this.gun = add(this.gunHolder, gunSkinGeometry(weapon, this.gunSkinId), gunMaterial);
-    this.gunHolder.add(this.muzzle);
+    // visible SAPI plate the left hand shoves into the vest while plating (third person)
+    const pShape = new THREE.Shape();
+    pShape.moveTo(-0.115, -0.145); pShape.lineTo(0.115, -0.145);
+    pShape.lineTo(0.115, 0.113); pShape.lineTo(0.083, 0.145);
+    pShape.lineTo(-0.083, 0.145); pShape.lineTo(-0.115, 0.113);
+    pShape.closePath();
+    const pGeo = new THREE.ExtrudeGeometry(pShape, { depth: 0.014, bevelEnabled: true, bevelThickness: 0.004, bevelSize: 0.004, bevelSegments: 2 });
+    pGeo.center();
+    const pStripe = new THREE.Mesh(new THREE.BoxGeometry(0.19, 0.02, 0.02), new THREE.MeshStandardMaterial({ color: 0x2ea8ff, emissive: 0x0a3860, roughness: 0.35 }));
+    pStripe.position.set(0, 0.02, 0.003);
+    this.bodyPlate = new THREE.Mesh(pGeo, new THREE.MeshStandardMaterial({ color: 0x1e242c, roughness: 0.55, metalness: 0.25 }));
+    this.bodyPlate.add(pStripe);
+    this.bodyPlate.visible = false;
+    this.spine.add(this.bodyPlate);
     this.spine.add(this.neck, this.gunHolder);
     // order: left arm, right arm, left leg, right leg (upper then lower)
     for (let i = 0; i < 2; i++) this.limbs.push(add(this.spine, upperArm(pal, keys.limb)), add(this.spine, foreArm(pal, keys.limb)));
@@ -283,6 +298,16 @@ export class Soldier {
     this.slideK = damp(this.slideK, o.slide && ground ? 1 : 0, 14, dt);
     this.tacK = damp(this.tacK, o.tac && ground && !o.aiming ? 1 : 0, 10, dt);
     this.plateK = damp(this.plateK, o.plating && ground ? 1 : 0, 12, dt);
+    // the plate: drops from the chest pouch, rises, then shoves into the vest front
+    const bp = this.bodyPlate;
+    bp.visible = o.plating === true && ground;
+    if (bp.visible) {
+      const prog = o.plateProg ?? -1;
+      const pull = prog < 0 ? 0 : prog < 0.14 ? prog / 0.14 : prog < 0.44 ? (prog - 0.14) / 0.3 : prog < 0.72 ? 1 : 0;
+      bp.position.set(lerp(-0.16, 0, pull), lerp(0.1, 0.42, pull), lerp(0.3, 0.2, pull));
+      bp.rotation.set(-0.3 + pull * 0.25, pull * 0.2, 0);
+      bp.scale.setScalar(1.35);
+    }
     const stride = Math.min(0.36, o.speed * 0.08) * (1 - crouch * 0.25);
     const bob = Math.abs(Math.cos(this.phase)) * 0.06 * this.amp + Math.sin(this.phase * 0.5) * 0.006;
 

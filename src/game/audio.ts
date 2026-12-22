@@ -183,6 +183,32 @@ export class AudioEngine {
   }
 
   /** velcro rip pulling a plate from the pouch */
+  /** Warzone plate sequence: velcro rip (pull), ceramic thud (shove), metallic lock tick. */
+  plateSfx(phase: "pull" | "shove" | "plateInserted") {
+    if (phase === "pull") {
+      this.burst({ dur: 0.16, gain: 0.2, freq: 1900, sweep: 3400, type: "bandpass", q: 1.4 });
+    } else if (phase === "shove") {
+      this.tone({ freq: 165, to: 52, dur: 0.13, gain: 0.38, type: "triangle" });
+      this.burst({ dur: 0.09, gain: 0.12, freq: 700, sweep: 240 });
+    } else {
+      this.tone({ freq: 980, to: 1520, dur: 0.07, gain: 0.16, type: "sine" });
+      this.burst({ dur: 0.05, gain: 0.08, freq: 3200, type: "highpass" });
+    }
+  }
+
+  /** stim jab: pressurized hiss + plunger click */
+  stim() {
+    this.burst({ dur: 0.35, gain: 0.15, freq: 4200, type: "highpass" });
+    this.tone({ freq: 1500, to: 900, dur: 0.09, gain: 0.12, type: "square" });
+    this.tone({ freq: 260, to: 180, dur: 0.12, gain: 0.1, type: "triangle" });
+  }
+
+  /** UAV online chirp */
+  uav() {
+    this.tone({ freq: 880, to: 1318, dur: 0.16, gain: 0.13, type: "sine" });
+    this.tone({ freq: 1318, to: 1760, dur: 0.14, gain: 0.1, type: "sine" });
+  }
+
   plateStart() {
     this.burst({ dur: 0.22, gain: 0.3, freq: 900, sweep: 2600, type: "bandpass", q: 2 });
     this.burst({ dur: 0.05, gain: 0.25, freq: 2400, type: "highpass", delay: 0.05 });

@@ -36,6 +36,7 @@ export class Effects {
   private readonly flashes: { sprite: THREE.Sprite; t: number }[] = [];
   private readonly puffs: Puff[] = [];
   private readonly chunks: Chunk[] = [];
+  private readonly beams: { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; t: number }[] = [];
   private readonly chunkMesh: THREE.InstancedMesh;
   private readonly dummy = new THREE.Object3D();
   private nextTracer = 0;
@@ -73,6 +74,18 @@ export class Effects {
       sprite.visible = false;
       scene.add(sprite);
       this.puffs.push({ sprite, life: 0, max: 1, vy: 0, size: 1, grow: 0, opacity: 1 });
+    }
+
+    // death-loot rarity beams: tall additive light pillars, pooled
+    const beamGeo = new THREE.CylinderGeometry(0.17, 0.24, 7, 10, 1, true);
+    beamGeo.translate(0, 3.5, 0);
+    for (let i = 0; i < 14; i++) {
+      const mat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: false });
+      const mesh = new THREE.Mesh(beamGeo, mat);
+      mesh.visible = false;
+      mesh.frustumCulled = false;
+      scene.add(mesh);
+      this.beams.push({ mesh, mat, t: 0 });
     }
 
     this.chunkMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial(), CHUNKS);
@@ -130,6 +143,16 @@ export class Effects {
     }
   }
 
+  /** Vertical rarity light pillar over freshly dropped loot (~7s, fades out). */
+  beam(pos: THREE.Vector3, color: number) {
+    const b = this.beams.find((x) => x.t <= 0) ?? this.beams[0];
+    if (!b) return;
+    b.t = 7;
+    b.mat.color.setHex(color);
+    b.mesh.visible = true;
+    b.mesh.position.set(pos.x, pos.y - 0.1, pos.z);
+  }
+
   burst(pos: THREE.Vector3, color: number, count: number, speed: number, size: number) {
     const c = new THREE.Color(color);
     for (let i = 0; i < count; i++) {
@@ -170,6 +193,16 @@ export class Effects {
       }
       tr.mesh.position.copy(tr.from).addScaledVector(tr.dir, tail);
       tr.mesh.scale.z = Math.max(0.01, head - tail);
+    }
+    for (const b of this.beams) {
+      if (!b.mesh.visible) continue;
+      b.t -= dt;
+      if (b.t <= 0) {
+        b.mesh.visible = false;
+        continue;
+      }
+      b.mat.opacity = Math.min(0.5, b.t * 0.5) * (0.85 + Math.sin(this.lightTime * 7) * 0.15);
+      b.mesh.rotation.y += dt * 1.5;
     }
     for (const f of this.flashes) {
       if (!f.sprite.visible) continue;
