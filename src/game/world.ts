@@ -681,6 +681,234 @@ export class World {
 
   /* ---------------------------------------------------------- POI builders */
 
+  private buildSchool(p: { x: number; z: number }) {
+    const cx = p.x;
+    const cz = p.z;
+    const W = 44;
+    const D = 30;
+    const T = 0.35;
+    const base = this.getHeight(cx, cz);
+    const fy = (i: number) => base + 0.15 + i * 3.4;
+    const roofTop = fy(2) + 0.25;
+    this.slab(cx, cz, fy(0), W + 0.6, D + 0.6, "concrete", 0x8f8a7e);
+    const winRow = (y: number, half: number, step: number, skip?: (at: number) => boolean) => {
+      const ops: WallOp[] = [];
+      for (let at = -half; at <= half + 0.01; at += step) if (!skip || !skip(at)) ops.push(winOp(at, y));
+      return ops;
+    };
+    // stairwell cutouts shared by the floor-1 slab and the roof slab (dog-leg shafts)
+    const holes = [
+      { x0: -20.9, x1: -15.2, z0: -14.3, z1: -12.3 },
+      { x0: -20.9, x1: -15.2, z0: -12.2, z1: -10.2 },
+      { x0: 15.2, x1: 20.9, z0: 12.3, z1: 14.3 },
+      { x0: 15.2, x1: 20.9, z0: 10.2, z1: 12.2 },
+    ];
+    for (let i = 0; i < 2; i++) {
+      const yB = fy(i);
+      const yT = yB + 3.4;
+      const entrance = i === 0 ? [{ at: 0, w: 2.6, y0: yB, y1: yB + 2.6 }] : [];
+      this.outerWalls(cx, cz, yB, yT, W, D, T, "brick", 0xc9977a, {
+        S: [...entrance, ...winRow(yB, 18.5, 5.3, (at) => Math.abs(at) < 3.2)],
+        N: winRow(yB, 18.5, 5.3),
+        W: winRow(yB, 12, 6),
+        E: [...(i === 0 ? [doorOp(2, yB)] : []), ...winRow(yB, 10, 6, (at) => Math.abs(at - 2) < 2)],
+      });
+      // corridor walls + classroom doors (3.2m central hall)
+      const roomDoors = [-16.15, -5.3, 5.3, 16.15].map((at) => doorOp(at, yB));
+      this.wallRun(cx, cz - 1.6, yB, yT, "x", W - 2 * T, 0.15, "plaster", 0xd6cfbe, roomDoors);
+      this.wallRun(cx, cz + 1.6, yB, yT, "x", W - 2 * T, 0.15, "plaster", 0xd6cfbe, roomDoors);
+      // cross walls dividing classrooms
+      for (const wx of [-10.65, 0, 10.65]) {
+        this.wallRun(cx + wx, cz - 8.1, yB, yT, "z", 12.9, 0.15, "plaster", 0xcfc6b2);
+        this.wallRun(cx + wx, cz + 8.1, yB, yT, "z", 12.9, 0.15, "plaster", 0xcfc6b2);
+      }
+      if (i === 0) this.slab(cx, cz, fy(1), W - 0.2, D - 0.2, "linoleum", 0xb9b2a4, holes);
+    }
+    this.slab(cx, cz, roofTop, W - 0.2, D - 0.2, "roof", 0x6e6a62, holes);
+    this.parapet(cx, cz, roofTop, W, D, 1.1, "brick", 0xb98a6c);
+    // dual dog-leg stairwells in the SW / NE end rooms: two side-by-side lanes
+    this.buildStairs(cx - 20.3, cz - 13.3, 1.9, "x", 1, fy(0), fy(1), "concrete", 0x9a958a);
+    this.buildStairs(cx - 15.37, cz - 11.2, 1.9, "x", -1, fy(1), roofTop, "concrete", 0x9a958a);
+    this.buildStairs(cx + 20.3, cz + 13.3, 1.9, "x", -1, fy(0), fy(1), "concrete", 0x9a958a);
+    this.buildStairs(cx + 15.37, cz + 11.2, 1.9, "x", 1, fy(1), roofTop, "concrete", 0x9a958a);
+    // classroom desks (ground south rooms, first-floor north rooms)
+    const desks = (roomCx: number, roomCz: number, y: number) => {
+      for (let r = 0; r < 2; r++)
+        for (let c = 0; c < 3; c++)
+          this.block("wood", roomCx - 2.6 + c * 2.6, y + 0.38, roomCz - 1.8 + r * 3.4, 1.4, 0.75, 0.9, 0xb08a5a, false);
+    };
+    desks(cx - 5.3, cz - 8.2, fy(0));
+    desks(cx + 5.3, cz - 8.2, fy(0));
+    desks(cx - 5.3, cz + 8.2, fy(1));
+    desks(cx + 5.3, cz + 8.2, fy(1));
+    for (const [lx, lz, ly] of [[cx - 5.3, cz - 8, fy(0)], [cx + 8, cz - 6, fy(0)], [cx - 8, cz + 7, fy(1)], [cx + 5.3, cz + 8, fy(1)], [cx, cz - 12, fy(0)]] as const)
+      this.dropLoot(lx, ly, lz); // classrooms/lobby — standard
+    this.dropLoot(cx - 8, roofTop, cz + 6); // school roof — high tier
+    this.dropLoot(cx + 10, roofTop, cz - 8); // school roof — high tier
+    // roof hatch curbs + vents
+    this.block("concrete", cx - 18, roofTop + 0.4, cz - 12.8, 3.4, 0.8, 2.6, 0x8f8a7e);
+    this.block("metal", cx + 6, roofTop + 0.5, cz + 4, 2.2, 1.0, 1.6, 0x77828b);
+    this.block("metal", cx - 4, roofTop + 0.4, cz - 6, 1.6, 0.8, 1.4, 0x77828b);
+    // entrance canopy, steps, path, flagpole, courtyard hedges
+    this.slab(cx, cz - D / 2 - 1.3, fy(0) + 3.05, 9, 2.6, "concrete", 0xa8a294);
+    for (const sx of [-4.2, 4.2]) this.block("steel", cx + sx, fy(0) + 1.5, cz - D / 2 - 2.4, 0.22, 3.0, 0.22, 0x8a959e);
+    this.block("concrete", cx, fy(0) - 0.06, cz - D / 2 - 1.8, 7, 0.18, 2.4, 0x9a958a);
+    this.slab(cx, cz - D / 2 - 8, fy(0) - 0.02, 4.5, 12, "asphalt", 0x75726c);
+    const pole = new THREE.CylinderGeometry(0.07, 0.1, 9, 8);
+    pole.translate(cx + 7, fy(0) + 4.5, cz - D / 2 - 7);
+    this.add("metal", paint(pole, 0xb9bfc4));
+    this.block("metal", cx + 7.75, fy(0) + 8.2, cz - D / 2 - 7, 1.5, 0.9, 0.05, 0x8c4a34, false);
+    for (const hx of [-14, -9.5, 10, 14.5]) this.block("concrete", cx + hx, fy(0) + 0.45, cz - D / 2 - 5, 3.6, 0.9, 0.7, 0x5d7a3e);
+
+    // gym annex on the east side, stage at the far end
+    const gx = cx + W / 2 + 8;
+    const gz = cz + 2;
+    const gTop = fy(0) + 7.3;
+    const bigWin = (at: number): WallOp => ({ at, w: 2.6, y0: fy(0) + 4.4, y1: fy(0) + 6.4 });
+    this.outerWalls(gx, gz, fy(0), gTop, 16, 12, 0.3, "brick", 0xbd8a68, {
+      W: [doorOp(0, fy(0))],
+      E: [bigWin(-3.4), bigWin(3.4)],
+      S: [bigWin(-4), bigWin(4)],
+      N: [bigWin(-4), bigWin(4)],
+    });
+    this.slab(gx, gz, gTop + 0.25, 16.3, 12.3, "roof", 0x6e6a62);
+    this.parapet(gx, gz, gTop + 0.25, 16.3, 12.3, 0.5, "brick", 0xbd8a68);
+    this.block("wood", gx + 5.6, fy(0) + 0.28, gz, 4.6, 0.55, 9, 0xa87f52); // stage (step-up height)
+    this.block("wood", gx + 7.6, fy(0) + 2.6, gz, 0.25, 1.4, 2.2, 0x8a6a48, false); // backboard
+    this.dropLoot(gx + 5.6, fy(0) + 0.55, gz); // gym stage — high tier
+    this.dropLoot(gx - 3, fy(0), gz + 3);
+    this.sandbags(cx - 10, cz - D / 2 - 10, true, 4);
+    this.crate(cx + 12, cz - D / 2 - 6);
+  }
+
+  private apartBlock(cx: number, cz: number, W: number, D: number, floors: number, mat: string, tint: number, facade: Side, bridgeDoor?: { side: Side; floor: number }) {
+    const base = this.getHeight(cx, cz);
+    const fy = (i: number) => base + 0.15 + i * 3.4;
+    const T = 0.3;
+    const sign = facade === "N" ? 1 : -1; // +1: street facade faces +z
+    const partX = -W / 2 + 7.2; // stairwell partition (local x)
+    const span = W - 7.2 - T;
+    const unitC = [0, 1, 2].map((u) => partX + (span * (u + 0.5)) / 3);
+    const hole = { x0: -W / 2 + 0.65, x1: -W / 2 + 6.0, z0: -D / 2 + 0.3, z1: -D / 2 + 4.3 };
+    const run = 3.4 * 1.45;
+    this.slab(cx, cz, fy(0), W + 0.5, D + 0.5, "concrete", 0x8f8a7e);
+    for (let i = 0; i < floors; i++) {
+      const yB = fy(i);
+      const yT = yB + 3.4;
+      const narrow = (at: number): WallOp => ({ at, w: 0.9, y0: yB + 1.05, y1: yB + 2.25 });
+      const facadeOps: WallOp[] = [];
+      for (const uc of unitC) {
+        if (i === 0) facadeOps.push(doorOp(uc, yB));
+        else facadeOps.push({ at: uc, w: 1.5, y0: yB, y1: yB + 2.25 });
+        facadeOps.push(narrow(uc - span / 6 - 0.35), narrow(uc + span / 6 + 0.35));
+      }
+      const backOps = unitC.map((uc) => winOp(uc, yB));
+      const endOps = (side: Side): WallOp[] => {
+        const ops = [winOp(-D * 0.25, yB), winOp(D * 0.25, yB)];
+        if (bridgeDoor && bridgeDoor.side === side && bridgeDoor.floor === i) ops.push(doorOp(0, yB));
+        return ops;
+      };
+      const sides: Partial<Record<Side, WallOp[]>> = facade === "N"
+        ? { N: facadeOps, S: backOps, E: endOps("E"), W: endOps("W") }
+        : { S: facadeOps, N: backOps, E: endOps("E"), W: endOps("W") };
+      this.outerWalls(cx, cz, yB, yT, W, D, T, mat, tint, sides);
+      // interior: stairwell partition, corridor walls, unit cross walls
+      this.wallRun(cx + partX, cz, yB, yT, "z", D - 2 * T, 0.15, "plaster", 0xd8d0c0, [doorOp(0, yB), doorOp(-D / 2 + 1.05, yB), doorOp(-D / 2 + 3.15, yB)]);
+      const corrLen = cx + W / 2 - T - (cx + partX);
+      const corrC = cx + partX + corrLen / 2;
+      const corrDoors = unitC.map((uc) => doorOp(uc - (corrC - cx), yB));
+      this.wallRun(corrC, cz - 1.1, yB, yT, "x", corrLen, 0.15, "plaster", 0xdcd4c4, corrDoors);
+      this.wallRun(corrC, cz + 1.1, yB, yT, "x", corrLen, 0.15, "plaster", 0xdcd4c4, corrDoors);
+      for (const ux of [partX + span / 3, partX + (2 * span) / 3]) {
+        this.wallRun(cx + ux, cz - (1.1 + (D - 2 * T - 2.2) / 4), yB, yT, "z", (D - 2 * T - 2.2) / 2, 0.15, "plaster", 0xd0c8b4);
+        this.wallRun(cx + ux, cz + (1.1 + (D - 2 * T - 2.2) / 4), yB, yT, "z", (D - 2 * T - 2.2) / 2, 0.15, "plaster", 0xd0c8b4);
+      }
+      // kitchen counters + tables in the units
+      for (const uc of unitC) {
+        this.block("concrete", cx + uc - span / 6 + 0.5, yB + 0.45, cz + sign * (D / 2 - T - 0.45) * -1 * -1, 1.9, 0.9, 0.7, 0xb9b4a8, false);
+        this.block("wood", cx + uc + 0.6, yB + 0.4, cz - sign * (D / 2 - T - 1.6), 1.7, 0.8, 1.1, 0xa87f52, false);
+      }
+      if (i === 0) for (const uc of unitC) this.dropLoot(cx + uc, yB, cz + sign * 2.6);
+      else if (i % 2 === 0) for (const uc of unitC) this.dropLoot(cx + uc, yB, cz - sign * 2.8);
+      // balconies on the street facade (floors 1+)
+      if (i >= 1) {
+        for (const uc of unitC) {
+          const bz = cz + sign * (D / 2 + 0.75);
+          this.block("concrete", cx + uc, yB - 0.07, bz, 3.2, 0.18, 1.5, 0xa8a294);
+          this.railing(cx + uc, bz + sign * 0.68, yB + 0.02, "x", 3.2, "metal", 0x8a959e);
+          this.railing(cx + uc - 1.54, bz - sign * 0.1, yB + 0.02, "z", 1.3, "metal", 0x8a959e);
+          this.railing(cx + uc + 1.54, bz - sign * 0.1, yB + 0.02, "z", 1.3, "metal", 0x8a959e);
+        }
+      }
+      if (i < floors) this.slab(cx, cz, fy(i + 1) === fy(floors) ? fy(i + 1) + 0.25 : fy(i + 1), W - 0.2, D - 0.2, i === 0 ? "linoleum" : "concrete", 0xb3aa9c, [hole]);
+    }
+    // two-lane dog-leg in the west stairwell: lane A (+x) on even flights, lane B (-x) on odd
+    for (let i = 0; i < floors; i++) {
+      const sgn: 1 | -1 = i % 2 === 0 ? 1 : -1;
+      const bx = sgn > 0 ? cx - W / 2 + 0.8 : cx - W / 2 + 0.8 + run;
+      const laneZ = cz - D / 2 + (i % 2 === 0 ? 1.05 : 3.15);
+      const yTop = i + 1 < floors ? fy(i + 1) : fy(floors) + 0.25;
+      this.buildStairs(bx, laneZ, 1.9, "x", sgn, fy(i), yTop, "concrete", 0x9a958a);
+    }
+    const roofY = fy(floors) + 0.25;
+    this.parapet(cx, cz, roofY, W, D, 1.1, mat, tint);
+    this.block("metal", cx + W * 0.22, roofY + 0.5, cz - D * 0.2, 2.4, 1.0, 1.8, 0x77828b);
+    this.block("concrete", cx - W * 0.2, roofY + 0.35, cz + D * 0.25, 1.8, 0.7, 1.5, 0x9a958a);
+    this.dropLoot(cx + W * 0.1, roofY, cz); // rooftop — high tier
+    this.footprints.push({ x: cx, z: cz, w: W, d: D, color: tint, house: false });
+  }
+
+  private buildDowntown(p: { x: number; z: number }) {
+    const base = this.getHeight(p.x, p.z);
+    // street along X with sidewalks, lights, wrecks, bus stop, checkpoint
+    this.slab(p.x + 1, p.z + 2, base + 0.08, 72, 7, "asphalt", 0x6b6b6d);
+    this.slab(p.x + 1, p.z - 3.4, base + 0.1, 72, 3.4, "concrete", 0xa39c8e);
+    this.slab(p.x + 1, p.z + 7.4, base + 0.1, 72, 3.4, "concrete", 0xa39c8e);
+    this.apartBlock(p.x - 16, p.z - 11, 20, 12, 4, "brick", 0xc08a68, "N", { side: "E", floor: 2 });
+    this.apartBlock(p.x + 8.5, p.z - 11, 17, 12, 4, "plaster", 0xd8cdb4, "N", { side: "W", floor: 2 });
+    this.apartBlock(p.x + 2, p.z + 13, 22, 12, 3, "brick", 0xa87a5c, "S");
+    // skybridge between A and B at floor 2 (both buildings door onto it)
+    const bridgeY = base + 0.15 + 2 * 3.4;
+    const bx0 = p.x - 6;
+    const bx1 = p.x + 0.0;
+    this.block("concrete", (bx0 + bx1) / 2, bridgeY - 0.1, p.z - 11, bx1 - bx0, 0.2, 2.2, 0xa8a294);
+    this.railing((bx0 + bx1) / 2, p.z - 11 - 1.05, bridgeY, "x", bx1 - bx0, "metal", 0x8a959e);
+    this.railing((bx0 + bx1) / 2, p.z - 11 + 1.05, bridgeY, "x", bx1 - bx0, "metal", 0x8a959e);
+    this.dropLoot((bx0 + bx1) / 2, bridgeY, p.z - 11);
+    // streetlights + wrecks + bus stop + dumpsters
+    for (const lx of [-30, -16, -2, 12, 26]) {
+      this.block("steel", p.x + lx, base + 2.6, p.z + 5.6, 0.16, 5.2, 0.16, 0x707b84);
+      this.block("metal", p.x + lx, base + 5.3, p.z + 4.9, 0.5, 0.18, 1.6, 0xffe9b0, false);
+    }
+    const wreck = (x: number, z: number, turned: boolean, col: number) => {
+      const y = this.getHeight(x, z);
+      const w = turned ? 1.8 : 4.2;
+      const d = turned ? 4.2 : 1.8;
+      this.block("metal", x, y + 0.65, z, w, 0.85, d, col);
+      this.block("metal", x - (turned ? 0 : 0.3), y + 1.3, z + (turned ? -0.3 : 0), turned ? 1.6 : 2.1, 0.6, turned ? 2.1 : 1.6, 0x394048);
+      for (const sx of [-1, 1]) for (const sz of [-1, 1])
+        this.block("metal", x + sx * (turned ? 0.8 : 1.5), y + 0.35, z + sz * (turned ? 1.5 : 0.8), 0.55, 0.7, 0.55, 0x22242a, false);
+    };
+    wreck(p.x - 20, p.z + 3, false, 0x7a3a30);
+    wreck(p.x + 6, p.z + 1, true, 0x44606e);
+    wreck(p.x + 24, p.z + 4, false, 0x8c7a3a);
+    this.sandbags(p.x + 32, p.z + 2, false, 5);
+    this.sandbags(p.x - 31, p.z + 2, false, 4);
+    for (const bx of [-24, 18]) this.block("concrete", p.x + bx, base + 0.5, p.z + 4.5, 2.2, 1.0, 0.6, 0xa8a294);
+    // bus stop on the south sidewalk
+    const ux = p.x - 8;
+    for (const sx of [-1.8, 1.8]) this.block("steel", ux + sx, base + 1.3, p.z + 7.6, 0.14, 2.6, 0.14, 0x8a959e);
+    this.block("steel", ux, base + 2.7, p.z + 7.6, 4.4, 0.15, 1.6, 0x707b84);
+    this.block("wood", ux, base + 0.55, p.z + 7.9, 3.4, 0.12, 0.5, 0xa87f52);
+    // dumpsters behind the north blocks
+    for (const [dx, dz] of [[-20, -19], [4, -19], [12, 20]] as const) {
+      this.block("metal", p.x + dx, base + 0.7, p.z + dz, 2.2, 1.4, 1.2, 0x3e5a44);
+      this.block("metal", p.x + dx, base + 1.45, p.z + dz, 2.3, 0.1, 1.3, 0x33493a, false);
+    }
+    this.crate(p.x - 4, p.z - 4);
+    this.crate(p.x + 16, p.z + 6);
+  }
+
   private buildRidge(p: { x: number; z: number }) {
     const base = this.getHeight(p.x, p.z); // summit pad (~31m)
     const floor = base + 0.15;
@@ -897,16 +1125,10 @@ export class World {
     this.buildIronworks(iron);
 
     const acad = poi("THE ACADEMY");
-    this.house(acad.x, acad.z, 14, 9, "S", 0xd8a989, 0x55606e, "brick");
-    this.house(acad.x - 18, acad.z + 10, 5.5, 5.5, "E", 0xd6d2c4, 0x3f6a7a);
-    this.sandbags(acad.x - 6, acad.z + 16, true, 4.2);
-    this.crate(acad.x + 12, acad.z + 14);
+    this.buildSchool(acad);
 
     const down = poi("DOWNTOWN");
-    this.house(down.x - 12, down.z - 6, 7, 6, "E", 0xdccfb3, 0x9c4532);
-    this.house(down.x + 10, down.z + 4, 6, 7, "N", 0xc98f66, 0x565c66, "brick");
-    this.house(down.x + 2, down.z - 16, 6, 6, "S", 0xb6c6ab, 0x7c4330);
-    this.crate(down.x - 4, down.z + 14);
+    this.buildDowntown(down);
 
     const ruins = poi("THE RUINS");
     this.house(ruins.x - 10, ruins.z, 8, 6, "W", 0xb9553d, 0x494540, "brick");
