@@ -128,6 +128,192 @@ export const metalTexture = () =>
     }
   });
 
+export const concreteTexture = () =>
+  make(256, (g, s) => {
+    g.fillStyle = gray(206);
+    g.fillRect(0, 0, s, s);
+    speckle(g, s, 3200, 176, 232, 2.4);
+    // formwork panel joints + tie holes (aligned to tile edges so it repeats cleanly)
+    g.fillStyle = "rgba(70,65,60,0.55)";
+    for (let i = 0; i <= s; i += 128) {
+      g.fillRect(i - 1, 0, 2, s);
+      g.fillRect(0, i - 1, s, 2);
+    }
+    g.fillStyle = "rgba(60,55,50,0.5)";
+    for (let x = 32; x < s; x += 64) for (let y = 32; y < s; y += 64) {
+      g.beginPath();
+      g.arc(x, y, 3, 0, Math.PI * 2);
+      g.fill();
+    }
+    // weather stains and drip streaks
+    for (let i = 0; i < 14; i++) {
+      const x = Math.random() * s;
+      const y = Math.random() * s;
+      const r = 16 + Math.random() * 44;
+      const grd = g.createRadialGradient(x, y, 0, x, y, r);
+      grd.addColorStop(0, "rgba(74,64,50,0.16)");
+      grd.addColorStop(1, "rgba(74,64,50,0)");
+      g.fillStyle = grd;
+      g.fillRect(x - r, y - r, r * 2, r * 2);
+    }
+    for (let i = 0; i < 22; i++) {
+      g.fillStyle = `rgba(80,70,58,${0.05 + Math.random() * 0.12})`;
+      g.fillRect(Math.random() * s, Math.random() * s * 0.5, 2 + Math.random() * 3, 30 + Math.random() * 90);
+    }
+  });
+
+export const asphaltTexture = () =>
+  make(256, (g, s) => {
+    g.fillStyle = gray(148);
+    g.fillRect(0, 0, s, s);
+    speckle(g, s, 6500, 96, 196, 1.8);
+    // patched repair rectangles with tar seams
+    for (let i = 0; i < 5; i++) {
+      const x = Math.random() * s, y = Math.random() * s, w = 40 + Math.random() * 80, h = 30 + Math.random() * 60;
+      g.fillStyle = gray(122 + Math.random() * 22);
+      g.fillRect(x, y, w, h);
+      g.strokeStyle = "rgba(40,40,44,0.65)";
+      g.lineWidth = 3;
+      g.strokeRect(x, y, w, h);
+    }
+    // hairline cracks: short random walks
+    g.strokeStyle = "rgba(52,52,56,0.7)";
+    g.lineWidth = 1.4;
+    for (let i = 0; i < 9; i++) {
+      let x = Math.random() * s, y = Math.random() * s;
+      g.beginPath();
+      g.moveTo(x, y);
+      for (let k = 0; k < 7; k++) {
+        x += (Math.random() - 0.5) * 34;
+        y += (Math.random() - 0.5) * 34;
+        g.lineTo(x, y);
+      }
+      g.stroke();
+    }
+  });
+
+export const steelTexture = () =>
+  make(256, (g, s) => {
+    // wide vertical corrugation
+    for (let x = 0; x < s; x++) {
+      const v = 168 + Math.sin((x / s) * Math.PI * 2 * 8) * 42;
+      g.fillStyle = gray(v);
+      g.fillRect(x, 0, 1, s);
+    }
+    speckle(g, s, 900, 110, 215, 2);
+    // horizontal panel seams with rivets
+    for (const y of [0, 128, 255]) {
+      g.fillStyle = "rgba(48,48,52,0.7)";
+      g.fillRect(0, y, s, 2);
+      g.fillStyle = "rgba(225,225,228,0.8)";
+      for (let x = 8; x < s; x += 16) g.fillRect(x, y + 5, 2, 2);
+    }
+    // rust weeping from seams
+    for (let i = 0; i < 26; i++) {
+      const x = Math.random() * s;
+      const y = (Math.random() < 0.5 ? 0 : 128) + Math.random() * 4;
+      g.fillStyle = `rgba(138,72,34,${0.1 + Math.random() * 0.22})`;
+      g.fillRect(x, y, 2 + Math.random() * 3, 14 + Math.random() * 70);
+    }
+  });
+
+export const tileTexture = () =>
+  make(256, (g, s) => {
+    g.fillStyle = gray(120); // grout
+    g.fillRect(0, 0, s, s);
+    const t = 32;
+    for (let row = 0; row < s / t; row++) {
+      for (let col = 0; col < s / t; col++) {
+        const alt = (row + col) % 2 === 0;
+        g.fillStyle = gray((alt ? 208 : 196) + Math.random() * 18);
+        g.fillRect(col * t + 1.5, row * t + 1.5, t - 3, t - 3);
+        g.fillStyle = "rgba(255,255,255,0.13)";
+        g.fillRect(col * t + 1.5, row * t + 1.5, t - 3, 5);
+      }
+    }
+    speckle(g, s, 500, 150, 235, 1.6);
+  });
+
+export const linoleumTexture = () =>
+  make(256, (g, s) => {
+    g.fillStyle = gray(198);
+    g.fillRect(0, 0, s, s);
+    speckle(g, s, 5200, 158, 232, 1.8);
+    // large floor tiles, faint seams
+    g.fillStyle = "rgba(90,88,84,0.5)";
+    for (let i = 0; i <= s; i += 64) {
+      g.fillRect(i - 1, 0, 2, s);
+      g.fillRect(0, i - 1, s, 2);
+    }
+    // scuff arcs
+    g.strokeStyle = "rgba(70,66,60,0.35)";
+    g.lineWidth = 1.6;
+    for (let i = 0; i < 16; i++) {
+      g.beginPath();
+      g.arc(Math.random() * s, Math.random() * s, 6 + Math.random() * 22, Math.random() * 3, Math.random() * 3 + 1.2);
+      g.stroke();
+    }
+  });
+
+export const rockTexture = () =>
+  make(256, (g, s) => {
+    // sedimentary strata bands
+    for (let y = 0; y < s; y++) {
+      const band = Math.sin(y * 0.11) * 0.5 + Math.sin(y * 0.031 + 2) * 0.5;
+      const v = 158 + band * 34 + Math.random() * 14;
+      g.fillStyle = gray(v);
+      g.fillRect(0, y, s, 1);
+    }
+    for (let i = 0; i < 12; i++) {
+      g.fillStyle = `rgba(96,78,60,${0.08 + Math.random() * 0.14})`;
+      g.fillRect(0, Math.random() * s, s, 3 + Math.random() * 10);
+    }
+    speckle(g, s, 4200, 96, 220, 2.4);
+    // fracture lines
+    g.strokeStyle = "rgba(52,46,40,0.55)";
+    g.lineWidth = 1.4;
+    for (let i = 0; i < 10; i++) {
+      let x = Math.random() * s, y = Math.random() * s;
+      g.beginPath();
+      g.moveTo(x, y);
+      for (let k = 0; k < 6; k++) {
+        x += (Math.random() - 0.5) * 40;
+        y += Math.random() * 26;
+        g.lineTo(x, y);
+      }
+      g.stroke();
+    }
+  });
+
+export const rustTexture = () =>
+  make(256, (g, s) => {
+    g.fillStyle = gray(158);
+    g.fillRect(0, 0, s, s);
+    speckle(g, s, 1800, 104, 196, 2.2);
+    // corrosion blotches bleeding through paint
+    for (let i = 0; i < 90; i++) {
+      const x = Math.random() * s, y = Math.random() * s, r = 4 + Math.random() * 26;
+      const grd = g.createRadialGradient(x, y, 0, x, y, r);
+      const deep = Math.random() < 0.4;
+      grd.addColorStop(0, deep ? "rgba(104,52,24,0.55)" : "rgba(150,84,40,0.45)");
+      grd.addColorStop(0.65, "rgba(146,90,48,0.28)");
+      grd.addColorStop(1, "rgba(146,90,48,0)");
+      g.fillStyle = grd;
+      g.fillRect(x - r, y - r, r * 2, r * 2);
+    }
+    speckle(g, s, 1600, 70, 150, 1.6);
+    // bright scratches where paint has flaked
+    g.strokeStyle = "rgba(210,208,202,0.5)";
+    g.lineWidth = 1.2;
+    for (let i = 0; i < 26; i++) {
+      const x = Math.random() * s, y = Math.random() * s;
+      g.beginPath();
+      g.moveTo(x, y);
+      g.lineTo(x + (Math.random() - 0.5) * 30, y + (Math.random() - 0.5) * 30);
+      g.stroke();
+    }
+  });
+
 export const grassTexture = () =>
   make(
     128,

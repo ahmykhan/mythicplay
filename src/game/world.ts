@@ -685,8 +685,14 @@ export class World {
       roof: Tex.roofTexture(),
       wood: Tex.woodTexture(),
       metal: Tex.metalTexture(),
+      concrete: Tex.concreteTexture(),
+      asphalt: Tex.asphaltTexture(),
+      steel: Tex.steelTexture(),
+      tile: Tex.tileTexture(),
+      linoleum: Tex.linoleumTexture(),
+      rock: Tex.rockTexture(),
+      rust: Tex.rustTexture(),
     };
-    maps.concrete = maps.plaster;
     for (const [name, list] of this.buckets) {
       const mesh = new THREE.Mesh(merge(list), new THREE.MeshLambertMaterial({ vertexColors: true, map: maps[name] }));
       mesh.castShadow = true;
