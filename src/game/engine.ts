@@ -195,6 +195,7 @@ export class Game {
     document.removeEventListener("visibilitychange", this.onVisibility);
     window.removeEventListener("pointerdown", this.onPointer, true);
     this.audio.dispose();
+    this.local?.dispose();
     this.closeNet();
     this.renderer.dispose();
     this.renderer.forceContextLoss();
@@ -278,6 +279,8 @@ export class Game {
     this.actors.forEach((a) => this.scene.remove(a.soldier.root, a.chute));
     this.actors = [];
     this.match = null;
+    // detach last match's gun/hands view-model from the camera (see LocalPlayer.dispose)
+    this.local?.dispose();
     this.local = null;
     this.setup = null;
     this.pickups.reset();

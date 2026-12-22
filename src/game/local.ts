@@ -186,6 +186,25 @@ export class LocalPlayer {
     return this.slideT > 0;
   }
 
+  /**
+   * Detach the first-person view-model (gun + hands) from the camera.
+   * The view group is a camera child, so without this every previous match's
+   * gun stays on screen — visible in the plane, while falling/landing and
+   * while driving, and stacked on top of the current gun once on foot.
+   */
+  dispose() {
+    this.view.visible = false;
+    this.view.removeFromParent();
+    this.view.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      // the view gun's geometry comes from the shared cache in models.ts — never dispose it
+      if (mesh !== this.viewGun) mesh.geometry.dispose();
+      const mat = mesh.material as THREE.Material | THREE.Material[];
+      (Array.isArray(mat) ? mat : [mat]).forEach((m) => m.dispose());
+    });
+  }
+
   /* -------------------------------------------------------------- loot */
 
   grant(loot: LootType) {
