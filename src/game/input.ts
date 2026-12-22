@@ -9,7 +9,7 @@ const KEY_ACTIONS: Record<string, Action> = {
   KeyH: "heal",
   KeyZ: "prone",
   KeyG: "lethal",
-  KeyQ: "tactical",
+  KeyT: "tactical",
   KeyF: "use",
   Digit4: "plate",
   KeyB: "melee",
@@ -25,7 +25,7 @@ const KEY_ACTIONS: Record<string, Action> = {
 
 const HELD_KEYS = new Set([
   "KeyW", "KeyA", "KeyS", "KeyD", "ShiftLeft", "ShiftRight", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
-  "KeyJ", "KeyK", "Enter", "NumpadEnter", "KeyE", "KeyX",
+  "KeyJ", "KeyK", "Enter", "NumpadEnter", "KeyE", "KeyX", "KeyQ",
 ]);
 
 /**
@@ -268,7 +268,7 @@ export class Input {
 
   /** -1 peek left (X), +1 peek right (E) */
   lean() {
-    return (this.has("KeyE") ? 1 : 0) - (this.has("KeyX") ? 1 : 0) || this.touch.lean;
+    return (this.has("KeyE") ? 1 : 0) - (this.has("KeyX", "KeyQ") ? 1 : 0) || this.touch.lean;
   }
 
   /** Shift physically held right now (ignores the sprint lock) — for hold-breath while scoped. */

@@ -88,7 +88,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
       >
         <Icon name="grenade" className="h-4 w-4 text-[#c9ced3]" />
         {hud.tactical === "frag" ? `FRAG ${hud.frags}` : `SMOKE ${hud.smokes}`}
-        {!touch && <kbd className="rounded bg-white/15 px-1 text-[10px]">Q</kbd>}
+        {!touch && <kbd className="rounded bg-white/15 px-1 text-[10px]">T</kbd>}
       </button>
     </div>
   );
@@ -372,7 +372,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
       {!touch && (
         <div className="text-shadow absolute bottom-4 left-4 hidden text-xs font-semibold leading-5 text-white/65 lg:block">
           <div><kbd className="key">WASD</kbd> move <kbd className="key">Shift</kbd> sprint (tap lock, double-tap tac-sprint) <kbd className="key">C</kbd> crouch · slide at speed <kbd className="key">Z</kbd> prone</div>
-          <div><kbd className="key">LMB</kbd> fire <kbd className="key">RMB</kbd> scope <kbd className="key">X</kbd><kbd className="key">E</kbd> peek <kbd className="key">R</kbd> reload <kbd className="key">4</kbd> armor plate</div>
+          <div><kbd className="key">LMB</kbd> fire <kbd className="key">RMB</kbd> scope <kbd className="key">Q</kbd><kbd className="key">E</kbd> peek <kbd className="key">R</kbd> reload <kbd className="key">4</kbd> armor plate</div>
           <div><kbd className="key">G</kbd> throw <kbd className="key">F</kbd> drive <kbd className="key">M</kbd> map <kbd className="key">P</kbd> pause</div>
         </div>
       )}
