@@ -366,11 +366,11 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
               ? hud.canJump ? (touch ? "CHOOSE YOUR DROP" : "PRESS SPACE TO JUMP") : "APPROACHING THE ISLAND…"
               : hud.air === 2
                 ? touch ? "PUSH STICK TO GLIDE · LOOK DOWN TO DIVE" : "WASD TO GLIDE · LOOK DOWN TO DIVE · SPACE OPENS CHUTE"
-                : "STEER TO YOUR LANDING SPOT"}
+                : touch ? "STEER TO LAND · CUT CHUTE TO DIVE FAST" : "STEER TO LAND · SPACE CUTS CHUTE — SPACE AGAIN REOPENS"}
           </span>
-          {touch && ((hud.air === 1 && hud.canJump) || hud.air === 2) && (
+          {touch && ((hud.air === 1 && hud.canJump) || hud.air === 2 || hud.air === 3) && (
             <button type="button" onClick={() => game.input.press("jump")} className="pointer-events-auto rounded-sm bg-pubg px-6 py-1.5 font-display text-2xl text-black">
-              {hud.air === 1 ? "JUMP" : "OPEN CHUTE"}
+              {hud.air === 1 ? "JUMP" : hud.air === 2 ? "OPEN CHUTE" : "CUT CHUTE"}
             </button>
           )}
         </div>

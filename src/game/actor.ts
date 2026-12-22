@@ -211,7 +211,7 @@ export class Actor {
  * Shared skydive physics for humans and bots. `dx/dz` is the steering direction,
  * `dive` 0..1 trades glide for speed. Returns true on touchdown.
  */
-export function descend(a: Actor, world: World, dt: number, dx: number, dz: number, dive: number) {
+export function descend(a: Actor, world: World, dt: number, dx: number, dz: number, dive: number, noAutoChute = false) {
   const falling = a.air === FALL;
   const glide = falling ? 19 - dive * 8 : 11;
   a.pos.x += dx * glide * dt;
@@ -226,7 +226,7 @@ export function descend(a: Actor, world: World, dt: number, dx: number, dz: numb
   }
   a.pos.y -= (falling ? 24 + dive * 20 : 8.5) * dt;
   const ground = world.supportHeight(a.pos.x, a.pos.z, a.pos.y);
-  if (falling && a.pos.y - ground < CHUTE_HEIGHT) a.air = CHUTE;
+  if (falling && !noAutoChute && a.pos.y - ground < CHUTE_HEIGHT) a.air = CHUTE;
   if (a.pos.y > ground) return false;
   a.pos.y = ground;
   world.moveCircle(a.pos, 0, 0, 0.55, 1.8);

@@ -114,6 +114,7 @@ export class LocalPlayer {
   private slideK = 0;
   private adsBlockT = 0;
   private mantleT = 0;
+  private mantleArc = 0.4;
   private readonly mantleFrom = new THREE.Vector3();
   private readonly mantleTo = new THREE.Vector3();
   private breathT = 0;
@@ -123,6 +124,8 @@ export class LocalPlayer {
   private stagger = 0;
   /** previous frame's height while airborne, for measuring touchdown sink speed */
   private fallY = Number.NaN;
+  /** seconds since the parachute was cut, during which it won't auto-reopen */
+  private chuteLock = 0;
   /** 1 = third-person landing camera, 0 = first person; eases between the two on touchdown */
   private landBlend = 0;
   private wallK = 0;
@@ -391,16 +394,26 @@ export class LocalPlayer {
     const fz = Math.cos(this.yaw);
     me.yaw = this.yaw;
     me.speed = 0;
-    if (this.d.input.consume("jump") && me.air === FALL && !f.blocked) {
-      me.air = CHUTE;
-      this.d.audio.swap();
+    this.chuteLock = Math.max(0, this.chuteLock - dt);
+    if (this.d.input.consume("jump") && !f.blocked) {
+      if (me.air === FALL) {
+        // manual deploy (also re-deploying after cutting away)
+        me.air = CHUTE;
+        this.chuteLock = 0;
+        this.d.audio.swap();
+      } else if (me.air === CHUTE) {
+        // cut the parachute away and freefall; jump again to redeploy (Warzone-style)
+        me.air = FALL;
+        this.chuteLock = 0.9;
+        this.d.audio.swap();
+      }
     }
     const dive = me.air === FALL && move.y > 0 ? clamp(-this.pitch / 1.1, 0, 1) : 0;
     const wasFalling = me.air === FALL;
     // sink speed entering this frame (the landing frame itself is truncated by the ground)
     const sinkNow = Number.isNaN(this.fallY) || dt <= 0 ? 0 : Math.max(0, (this.fallY - me.pos.y) / dt);
     this.fallY = me.pos.y;
-    const landed = descend(me, this.d.world, dt, fx * move.y - fz * move.x, fz * move.y + fx * move.x, dive);
+    const landed = descend(me, this.d.world, dt, fx * move.y - fz * move.x, fz * move.y + fx * move.x, dive, this.chuteLock > 0);
     if (wasFalling && me.air === CHUTE) this.d.audio.land();
     if (landed) {
       me.landedAt = f.mt;
@@ -507,9 +520,21 @@ export class LocalPlayer {
     const lx = me.pos.x + fx * reach;
     const lz = me.pos.z + fz * reach;
     if (this.d.world.getHeight(lx, lz) > hit.top + 0.3) return false;
-    if (!this.d.world.hasHeadroom(lx, lz, hit.top)) return false;
     this.mantleFrom.copy(me.pos);
-    this.mantleTo.set(lx, hit.top, lz);
+    if (this.d.world.hasHeadroom(lx, lz, hit.top)) {
+      // land on top of the ledge
+      this.mantleArc = 0.4;
+      this.mantleTo.set(lx, hit.top, lz);
+    } else {
+      // no headroom up here (e.g. a window sill under a lintel): climb through
+      // the opening instead and land on the floor inside the room
+      const inX = me.pos.x + fx * (hit.t + 1.25);
+      const inZ = me.pos.z + fz * (hit.t + 1.25);
+      const sup = this.d.world.supportHeight(inX, inZ, hit.top);
+      if (sup > hit.top + 0.05 || !this.d.world.hasHeadroom(inX, inZ, sup)) return false;
+      this.mantleArc = 0.9; // feet rise to sill height so the body passes through the opening
+      this.mantleTo.set(inX, sup, inZ);
+    }
     this.mantleT = MANTLE_TIME;
     this.inspectT = 0;
     this.vy = 0;
@@ -547,6 +572,7 @@ export class LocalPlayer {
       this.mantleT -= dt;
       const k = smooth(clamp(1 - Math.max(0, this.mantleT) / MANTLE_TIME, 0, 1));
       me.pos.lerpVectors(this.mantleFrom, this.mantleTo, k);
+      me.pos.y += Math.sin(k * Math.PI) * this.mantleArc; // arc over the sill instead of clipping through it
       me.speed = 0;
       if (this.mantleT <= 0) {
         this.grounded = true;
@@ -1184,7 +1210,7 @@ export class LocalPlayer {
 
     // hip-fire stance blended into ADS sight alignment
     let px = lerp(0.17, 0, ads);
-    let py = lerp(-0.1, -0.05, ads);
+    let py = lerp(-0.1, -0.08, ads);
     let pz = lerp(-0.52, -0.42, ads);
     let rx = 0;
     let ry = 0;
