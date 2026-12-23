@@ -287,6 +287,9 @@ export class LocalPlayer {
   /** last auto-opened door + time (approach trigger debounce) */
   private autoDoorIdx = -1;
   private autoDoorAt = -10;
+  /** last walk-opened door + time (push-open debounce) */
+  private walkDoorIdx = -1;
+  private walkDoorAt = -10;
   private scannerVm!: BioScanner;
   private scannerTap = false;
   private scannerK = 0;
@@ -2411,6 +2414,28 @@ export class LocalPlayer {
               const cp = this.v1.set(door.x, me.pos.y + 1.2, door.z);
               this.d.effects.burst(cp, door.steel ? 0x8a959e : 0x8a6a48, 8, 2.2, 0.06);
               this.d.effects.splinters(cp, this.v2.set(Math.sin(this.yaw), 0.25, Math.cos(this.yaw)).normalize(), door.steel);
+            }
+          }
+        }
+      }
+    }
+    // walking into a shut door pushes it open (quietly); sprinting bursts it
+    // (above). Prone players keep manual [F] control so a crawl stays silent.
+    if (me.veh < 0 && me.alive && me.air === GROUND && !me.downed && this.grounded && me.stance !== 2) {
+      const spd = Math.hypot(this.velX, this.velZ);
+      if (spd > 1.2) {
+        const di = world.nearDoor(me.pos.x, me.pos.z, 1.15);
+        if (di >= 0 && (di !== this.walkDoorIdx || this.t - this.walkDoorAt > 1.2)) {
+          const door = world.doors[di];
+          if (door.state === "closed") {
+            const dx = door.x - me.pos.x;
+            const dz = door.z - me.pos.z;
+            const len = Math.hypot(dx, dz) || 1;
+            if ((this.velX * dx + this.velZ * dz) / (len * spd) > 0.45) {
+              this.walkDoorIdx = di;
+              this.walkDoorAt = this.t;
+              this.d.door(di);
+              audio.doorCreak(0.85, 0, door.steel);
             }
           }
         }
