@@ -3,7 +3,7 @@ import type { Theme } from "./config";
 import { box, merge, paint } from "./models";
 import * as Tex from "./textures";
 import { buildZiplines, type BalloonState, type ZipAnchor } from "./ziplines";
-import { buildRailWorld, railMapPoints, type RailPath } from "./train";
+import { buildRailWorld, railMapPoints, raycastTrainCars, RailPath, STATION_POS, type TrainSim } from "./train";
 import { TAU, clamp, damp, fbm, hash2, lerp, mulberry32, pick, smoothstep } from "./utils";
 
 export const HALF = 300;
@@ -369,6 +369,8 @@ export class World {
   readonly pois: Poi[];
   /** rail loop spline + smoothed grades (built by train.ts during construction) */
   readonly railPath: RailPath;
+  /** live moving-consist sim consulted by raycastHit (set by the engine) */
+  trainSimRef: TrainSim | null = null;
   readonly lootSpots: THREE.Vector3[] = [];
   readonly lootCrates: LootCrateSpot[] = [];
   readonly mapCanvas: HTMLCanvasElement;
@@ -428,9 +430,14 @@ export class World {
   constructor(scene: THREE.Scene) {
     this.pois = POI_DEFS.map((p) => ({ ...p, h: p.h ?? clamp(baseHeight(p.x, p.z), 0.4, 1.8) }));
     this.buildHeights();
+    // rail corridor first: build the path against natural terrain, then grade
+    // the heightfield flush under the ballast (see gradeRailCorridor) BEFORE
+    // the terrain mesh, structures or vegetation sample any height
+    this.railPath = new RailPath((x, z) => this.getHeight(x, z), this.getHeight(STATION_POS.x, STATION_POS.z) + 0.42);
+    this.gradeRailCorridor();
     this.buildTerrain();
     this.buildStructures();
-    this.railPath = buildRailWorld(this);
+    buildRailWorld(this, this.railPath);
     this.zips = buildZiplines(this);
     this.flushStructures();
     this.buildVegetation();
@@ -500,6 +507,61 @@ export class World {
     for (let j = 0; j <= N; j++) {
       for (let i = 0; i <= N; i++) {
         this.heights[j * (N + 1) + i] = this.rawHeight(-HALF + i * CELL, -HALF + j * CELL);
+      }
+    }
+  }
+
+  /**
+   * Rail-corridor terrain grading (single source of truth, shared by the
+   * terrain mesh and ground collision because both read this grid): within
+   * 5 m of the centreline the earth locks to railY − 0.18 — flush under the
+   * gravel ballast, so no hill or slope can ever poke through the track or
+   * the train; 5–14 m smoothstep-blends back into natural terrain. Open
+   * bridge spans (river/ravine) are exempt: there the deck rides above on
+   * truss spans and piers with the ravine left open below.
+   */
+  private gradeRailCorridor() {
+    const pts = this.railPath.pts;
+    const CELLB = 14;
+    const buckets = new Map<number, number[]>();
+    const bkey = (cx: number, cz: number) => (cx + 64) * 128 + (cz + 64);
+    for (let i = 0; i < pts.length; i++) {
+      const k = bkey(Math.floor(pts[i].x / CELLB), Math.floor(pts[i].z / CELLB));
+      let arr = buckets.get(k);
+      if (!arr) { arr = []; buckets.set(k, arr); }
+      arr.push(i);
+    }
+    // exemption is per-sample: only where the deck genuinely rides >2.2 m
+    // over natural ground (open ravine/river spans) does the earth stay open
+    // below; everywhere else (incl. levee crests the smoothed deck cuts
+    // through) the corridor still grades flush under the ballast
+    const openSpan = new Uint8Array(pts.length);
+    for (let i = 0; i < pts.length; i++) {
+      if (pts[i].y - this.rawHeight(pts[i].x, pts[i].z) > 2.2) openSpan[i] = 1;
+    }
+    for (let j = 0; j <= N; j++) {
+      for (let i = 0; i <= N; i++) {
+        const x = -HALF + i * CELL, z = -HALF + j * CELL;
+        const cx = Math.floor(x / CELLB), cz = Math.floor(z / CELLB);
+        let best = Infinity, bestIdx = -1;
+        for (let bx = cx - 1; bx <= cx + 1; bx++) {
+          for (let bz = cz - 1; bz <= cz + 1; bz++) {
+            const arr = buckets.get(bkey(bx, bz));
+            if (!arr) continue;
+            for (const idx of arr) {
+              const dx = pts[idx].x - x, dz = pts[idx].z - z;
+              const d2 = dx * dx + dz * dz;
+              if (d2 < best) { best = d2; bestIdx = idx; }
+            }
+          }
+        }
+        if (bestIdx < 0 || best > 196) continue;
+        if (openSpan[bestIdx]) continue;
+        const target = pts[bestIdx].y - 0.18;
+        const k = j * (N + 1) + i;
+        const d = Math.sqrt(best);
+        if (d <= 5) this.heights[k] = target;
+        else this.heights[k] = lerp(target, this.heights[k], smoothstep(5, 14, d));
       }
     }
   }
@@ -676,7 +738,7 @@ export class World {
   railClear(x: number, z: number, r: number) {
     const pts = this.railPath.pts;
     const r2 = r * r;
-    for (let i = 0; i < pts.length; i += 3) {
+    for (let i = 0; i < pts.length; i++) {
       const dx = pts[i].x - x, dz = pts[i].z - z;
       if (dx * dx + dz * dz < r2) return false;
     }
@@ -2899,6 +2961,7 @@ export class World {
       const x = Math.cos(a) * r;
       const z = Math.sin(a) * r;
       if (Math.abs(x - CANAL_X) < 14) continue;
+      if (!this.railClear(x, z, 7.5)) continue; // keep scattered cover off the rail corridor
       const roll = rng();
       if (roll < 0.4) this.container(x, z, rng() > 0.5, pick([0xa83c2e, 0x2f6696, 0x3e7d4b, 0xc7822e, 0x506578]));
       else if (roll < 0.7) this.sandbags(x, z, rng() > 0.5, 3 + rng() * 1.4);
@@ -3388,7 +3451,7 @@ export class World {
     };
 
     const treeSpot = (x: number, z: number) => {
-      if (inPoi(x, z, -2) || roadDistance(x, z) < 4 || !this.railClear(x, z, 5) || !clearOfShowcase(x, z) || this.isBlocked(x, z, 1.6)) return false;
+      if (inPoi(x, z, -2) || roadDistance(x, z) < 4 || !this.railClear(x, z, 7.5) || !clearOfShowcase(x, z) || this.isBlocked(x, z, 1.6)) return false;
       // clump trees into woods using low-frequency noise
       if (fbm(x * 0.04 + 7, z * 0.04 + 3, 2) < 0.47 && rng() > 0.18) return false;
       if (occupied.some(([px, pz]) => (px - x) ** 2 + (pz - z) ** 2 < 10)) return false;
@@ -3489,7 +3552,7 @@ export class World {
       rp.setXYZ(i, rp.getX(i) * f, rp.getY(i) * f, rp.getZ(i) * f);
     }
     rockGeo.computeVertexNormals();
-    const rocks = scatter(260, (x, z) => roadDistance(x, z) > 3 && clearOfShowcase(x, z) && !this.isBlocked(x, z, 2));
+    const rocks = scatter(260, (x, z) => roadDistance(x, z) > 3 && clearOfShowcase(x, z) && this.railClear(x, z, 7.5) && !this.isBlocked(x, z, 2));
     instance(paint(rockGeo, 0x8b877d), new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true }), rocks, (p) => {
       const s = 0.45 + p.s * p.s * 1.5;
       dummy.scale.set(s, s * 0.8, s * 1.05);
@@ -3504,7 +3567,7 @@ export class World {
       blob(0.48, -0.45, 0.28, -0.1, 0x3d5f24),
       blob(0.35, 0.05, 0.7, 0.1, 0x5f8633),
     ]);
-    const bushes = scatter(800, (x, z) => roadDistance(x, z) > 2.6 && Math.hypot(x - SHOWCASE.x, z - SHOWCASE.z) > 6 && !this.isBlocked(x, z, 1));
+    const bushes = scatter(800, (x, z) => roadDistance(x, z) > 2.6 && Math.hypot(x - SHOWCASE.x, z - SHOWCASE.z) > 6 && this.railClear(x, z, 7.5) && !this.isBlocked(x, z, 1));
     instance(bush, leafMat, bushes, (p) => dummy.scale.setScalar(0.65 + p.s * 0.7), false);
   }
 
@@ -4655,6 +4718,14 @@ export class World {
       const [t0, t1] = span;
       if (t1 < 0 || t0 > max) continue;
       if (!best || t0 < best.t) best = { t: t0, thickness: Math.max(0, t1 - t0), top: c.maxY };
+    }
+    // moving consist hulls (walls/floors/roofs/ends): hard cover for bullets,
+    // knives and grenades alike; open doorways and windows stay pass-through
+    if (this.trainSimRef) {
+      const tt = raycastTrainCars(this.trainSimRef, origin.x, origin.y, origin.z, dir.x, dir.y, dir.z, max);
+      if (tt < max && (!best || tt < best.t)) {
+        best = { t: tt, thickness: 0.15, top: origin.y + dir.y * tt };
+      }
     }
     const limit = best ? Math.min(max, best.t) : max;
     const step = 0.9;

@@ -19,7 +19,7 @@ import type { Nade, Perk, Req } from "./types";
 import { TAU, clamp, damp, lerp, rand, wrapAngle } from "./utils";
 import { WATER_Y, type World } from "./world";
 import { ZIP_GRAB_RANGE, balloonRayHit, zipDirAt, zipNearest, zipPointAt, zipRayHit, type ZipAnchor } from "./ziplines";
-import { AMMO_LOCAL, CAR_LENGTHS, LEVER_BRAKE, LEVER_HORN, fromCarLocal, trainCarLocal, type RailFrame, type TrainRig } from "./train";
+import { AMMO_LOCAL, CAR_LENGTHS, LEVER_BRAKE, LEVER_HORN, collideTrainWalls, fromCarLocal, trainCarLocal, type RailFrame, type TrainRig } from "./train";
 
 const HEAL_TIME = 2.8;
 const SLIDE_CD = 2.5;
@@ -2456,7 +2456,9 @@ export class LocalPlayer {
     if (this.loadout.perks[0] === "marathon" && me.stance === 1) speed *= 1.25; // MARATHON crouch pace
     if (this.silentT > 0 && (this.sprinting || this.tacSprint)) speed *= 1.12; // SILENT STEP ghost pace
     speed *= this.aimT > 0.5 ? WEAPONS[me.weapon].adsStrafeMult : WEAPONS[me.weapon].moveSpeedMult;
+    if (this.aimT > 0.5 && me.stance === 0) speed = clamp(speed, 3.0, 3.5); // ADS strafe band (weapon-scaled)
     if (this.stimT > 0) speed *= 1.12; // stim surge
+    speed = Math.min(speed, MOVE.maxSprint); // hard cap incl. SILENT STEP/MARATHON/stim: never near the 17.5 m/s freight
     // wading: waist-deep river/pool/stream water drags the pace down
     const wade = world.wadeDepth(me.pos.x, me.pos.z, me.pos.y);
     if (wade > 0.12) speed *= wade > 0.55 ? 0.55 : 0.74;
@@ -2587,6 +2589,16 @@ export class LocalPlayer {
       this.grounded = true;
       this.fallStartY = 0;
     } else this.grounded = false;
+
+    // solid car-local hulls: walls/ends/nose push the capsule out every frame
+    // (doorways, window slots and the caboose ramp stay clean gaps)
+    if (this.d.train) {
+      const tw = this.trainPtTmp;
+      if (collideTrainWalls(this.d.train.sim, me.pos.x, me.pos.y, me.pos.z, me.stance === 2 ? 0.48 : 0.38, bodyHeight(me.stanceT), tw)) {
+        me.pos.x = tw.x;
+        me.pos.z = tw.z;
+      }
+    }
 
     // walked/jumped off a tall edge: once clear of the takeoff point this is
     // a real freefall — chute rules + fall damage take over (updateSkydive)

@@ -427,10 +427,14 @@ export const PLATE_ARMOR = 50;
 
 /** Battle-royale-style movement tuning. Speeds are m/s; times are seconds. */
 export const MOVE = {
-  walk: 5.3,
-  sprint: 8.0,
+  walk: 4.8,
+  sprint: 6.6,
   /** tactical sprint: ~20% over sprint */
-  tacSprint: 9.6,
+  tacSprint: 7.9,
+  /** HARD CAP on total sprint pace (after SILENT STEP / MARATHON / stim
+   *  multipliers): the freight cruises at 17.5 m/s, so no foot speed may
+   *  ever approach it — the train must be intercepted, not outrun. */
+  maxSprint: 8.8,
   /** seconds of sprinting before tac-sprint engages on its own (double-tap Shift engages instantly) */
   tacEngageTime: 0.65,
   /** seconds of tac-sprint a full stamina bar provides */
@@ -460,7 +464,9 @@ export const MOVE = {
   airAccel: 18,
   crouchSpeed: 2.6,
   proneSpeed: 1.2,
-  adsSpeed: 3.0,
+  /** base ADS strafe pace; the local controller clamps the weapon-scaled
+   *  result into the 3.0–3.5 m/s band */
+  adsSpeed: 3.3,
 };
 
 /* ------------------------------------------------------------ Buy Stations */

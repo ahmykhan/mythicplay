@@ -2,9 +2,13 @@ import * as THREE from "three";
 import { createATV, createSUV } from "./models";
 import { clamp, damp, wrapAngle } from "./utils";
 import type { World } from "./world";
+import { collideTrainWalls } from "./train";
 import type { Actor } from "./actor";
 
 export type VehicleKind = "atv" | "suv";
+
+/** scratch output for train-hull push-out (zero heap churn in drive updates) */
+const _trainPt = { x: 0, y: 0, z: 0 };
 
 /** Thermite burn damage per second — the vehicle-side hook for the Part 2
  *  thermite system: set `vehicle.heatDps = THERMITE_DPS` while a vehicle is
@@ -342,6 +346,11 @@ export class Vehicle {
     const px = this.pos.x;
     const pz = this.pos.z;
     this.world.moveCircle(this.pos, dx, dz, spec.radius, 1.7);
+    // moving-train hulls are solid for vehicles too — never drive through cars
+    if (this.world.trainSimRef && collideTrainWalls(this.world.trainSimRef, this.pos.x, this.pos.y, this.pos.z, spec.radius, 1.9, _trainPt)) {
+      this.pos.x = _trainPt.x;
+      this.pos.z = _trainPt.z;
+    }
     const moved = Math.hypot(this.pos.x - px, this.pos.z - pz);
     const want = Math.hypot(dx, dz);
     if (want > 0.002 && moved < want * 0.55) {

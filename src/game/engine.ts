@@ -26,7 +26,7 @@ import { ClientSession, HostSession } from "./net";
 import { VoiceChat, type VoiceRosterPeer, type VoiceSnap } from "./voice";
 import type { Peer } from "peerjs";
 import { Pickups } from "./pickups";
-import { BUY_LOCAL, FLATBED_CRATE_LOCAL, TrainRig, fromCarLocal, type RailFrame } from "./train";
+import { BUY_LOCAL, FLATBED_CRATE_LOCAL, TRAIN_SPEED, TrainRig, fromCarLocal, type RailFrame } from "./train";
 import { Grenades, Knives } from "./props";
 import { DISABLED_FRAC, VEHICLE_SPOTS, spawnVehicle, type Vehicle } from "./vehicles";
 import { Soldier } from "./soldier";
@@ -290,6 +290,7 @@ export class Game {
     this.zone.setPois(this.world.pois);
     this.pickups = new Pickups(this.scene, this.world, this.effects);
     this.trainRig = new TrainRig(this.world.railPath, this.scene);
+    this.world.trainSimRef = this.trainRig.sim; // bullet/knife/grenade raycasts vs the moving consist
     this.pickups.addTrainCrate();
     this.grenades = new Grenades(this.scene, this.world, this.effects, (kind, pos, owner) => this.onBoom(kind, pos, owner), (pos) => {
       const d = pos.distanceTo(this.camera.position);
@@ -1274,7 +1275,7 @@ export class Game {
       const f = rig.frame(0, this.trainFrameTmp);
       const d = Math.hypot(f.x - me.pos.x, f.y + 2 - me.pos.y, f.z - me.pos.z);
       const lvl = clamp(1 - d / 120, 0, 1) * clamp(rig.sim.speed / 3, 0, 1);
-      this.audio.trainChug(lvl, this.panTo(f.x, f.z), 0.55 + clamp(rig.sim.speed / 11.5, 0, 1) * 0.6);
+      this.audio.trainChug(lvl, this.panTo(f.x, f.z), 0.55 + clamp(rig.sim.speed / TRAIN_SPEED, 0, 1) * 0.6);
     } else {
       this.audio.trainChug(0);
     }
@@ -2677,7 +2678,10 @@ export class Game {
     }
     const frame = this.frameInfo();
     // client/menu: predict the consist locally (host state overwrites via snapshots / copy below)
+    // host: advance the consist STRICTLY FIRST (before player/bot/vehicle
+    // updates and the camera) so riders inherit the exact per-tick car delta
     if (!this.match) this.trainRig.sim.update(dt);
+    else this.match.advanceTrain(dt, this.mt);
     local?.update(dt, frame);
     this.match?.update(dt, this.mt);
     if (this.match) this.trainRig.sim.copyFrom(this.match.train);

@@ -13,7 +13,14 @@ import type { World } from "./world";
  */
 
 export const STATION_POS = { x: -52, z: -50 };
-export const TRAIN_SPEED = 11.5;
+/** Cruise speed: deliberately far beyond any foot speed (player hard cap
+ *  8.8 m/s) — intercept/board/chase it, never outrun it on foot. */
+export const TRAIN_SPEED = 17.5;
+/** Slow-pass speed easing in around the station for boarding windows. */
+export const STATION_SLOW = 10.5;
+export const STATION_SLOW_R = 45;
+/** Locomotive acceleration/braking rate (m/s²) — smooth, never snapping. */
+export const TRAIN_ACCEL = 2.8;
 export const CAR_PITCH = 11.5;
 export const CAR_LENGTHS = [11.4, 11.0, 11.4, 11.0, 9.6];
 export type CarKind = "loco" | "flat" | "box" | "ammo" | "caboose" | "coach";
@@ -46,6 +53,8 @@ export interface RailFrame {
 }
 
 const frameTmpA: RailFrame = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 };
+const bogieA: RailFrame = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 };
+const bogieB: RailFrame = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 };
 
 function catmull(p0: number[], p1: number[], p2: number[], p3: number[], t: number) {
   const t2 = t * t, t3 = t2 * t;
@@ -124,18 +133,22 @@ export class RailPath {
     clampTerrain(y);
     y = blur(y, 3);
     // final terrain clamp + symmetric grade limiter, iterated: the limiter
-    // (|dy| <= 7.5% per metre) always wins the last pass, so a knoll can
+    // (|dy| <= 4.5% per metre) always wins the last pass, so a knoll can
     // never kink the deck; the bed may dip a few cm into a sharp knoll crest
     // but the nominal 0.42 m bedding keeps it above ground between samples
-    const GRADE_CAP = 0.075;
+    const GRADE_CAP = 0.045;
     const limitPass = (fwd: boolean) => {
       for (let n = 0; n < count; n++) {
         const i = fwd ? n : count - 1 - n;
         const j = i % count;
         const p = fwd ? (i - 1 + count) % count : (i + 1) % count;
+        // spacing-aware: chords on curves run shorter than the 1 m arc step,
+        // so the cap scales with the true horizontal run between samples
+        const run = Math.hypot(xs[j] - xs[p], zs[j] - zs[p]) || 1;
+        const cap = GRADE_CAP * run;
         const ddy = y[j] - y[p];
-        if (ddy > GRADE_CAP) y[j] = y[p] + GRADE_CAP;
-        else if (ddy < -GRADE_CAP) y[j] = y[p] - GRADE_CAP;
+        if (ddy > cap) y[j] = y[p] + cap;
+        else if (ddy < -cap) y[j] = y[p] - cap;
       }
     };
     clampTerrain(y);
@@ -154,6 +167,10 @@ export class RailPath {
       const d = circDist(i, this.stationS, total);
       if (d < 26) y[i] = lerp(y[i], padRailY, smoothstep(26, 11, d));
     }
+    // the leveling blend can steepen the deck past the grade cap near the
+    // blend edge — limiter passes last so the cap always wins the final word
+    limitPass(true);
+    limitPass(false);
     // pull the station throat onto the straight platform corridor (z = SZ,
     // x advancing at 1 m per sample) so the consist rests square to the
     // fixed platform geometry
@@ -257,17 +274,18 @@ export class TrainSim {
 
   profileSpeed(s: number) {
     const d = circDist(s, this.path.stationS, this.path.length);
-    if (d >= 58) return TRAIN_SPEED;
-    return lerp(5.0, TRAIN_SPEED, smoothstep(16, 58, d));
+    if (d >= STATION_SLOW_R) return TRAIN_SPEED;
+    return lerp(STATION_SLOW, TRAIN_SPEED, smoothstep(STATION_SLOW_R * 0.35, STATION_SLOW_R, d));
   }
 
   update(dt: number) {
     const target = this.brake ? 0 : this.profileSpeed(this.s);
-    const rate = target > this.speed ? 1.35 : 2.8;
+    const rate = TRAIN_ACCEL;
     this.speed += clamp(target - this.speed, -rate * dt, rate * dt);
     this.s = wrapS(this.s + this.speed * dt, this.path.length);
     if (this.corr !== 0) {
-      const step = this.corr * Math.min(1, dt * 3.5);
+      // multiplayer drift blend: absorb corrections over ~0.25 s, never teleport
+      const step = this.corr * Math.min(1, dt * 4);
       this.s = wrapS(this.s + step, this.path.length);
       this.corr -= step;
       if (Math.abs(this.corr) < 0.02) this.corr = 0;
@@ -292,8 +310,23 @@ export class TrainSim {
     return wrapS(this.s - car * CAR_PITCH, this.path.length);
   }
 
+  /**
+   * Rigid bogie frame: position/yaw/pitch derived from the front and rear
+   * bogie wheel points (carS ± half-wheelbase) so the car stays a rigid body
+   * coupled through every curve — no stretching, overlap or snapping.
+   */
   frame(car: number, out: RailFrame) {
-    return this.path.frameAt(this.carS(car), out);
+    const hw = CAR_LENGTHS[car] / 2 - 1.7;
+    const s = this.carS(car);
+    this.path.frameAt(s + hw, bogieA);
+    this.path.frameAt(s - hw, bogieB);
+    out.x = (bogieA.x + bogieB.x) / 2;
+    out.y = (bogieA.y + bogieB.y) / 2;
+    out.z = (bogieA.z + bogieB.z) / 2;
+    const dx = bogieA.x - bogieB.x, dz = bogieA.z - bogieB.z, dy = bogieA.y - bogieB.y;
+    out.yaw = Math.atan2(dx, dz);
+    out.pitch = clamp(Math.atan2(dy, Math.hypot(dx, dz) || 1), -0.35, 0.35);
+    return out;
   }
 
   carPoint(car: number, lx: number, ly: number, lz: number, out: { x: number; y: number; z: number }) {
@@ -433,6 +466,219 @@ export function trainCarLocal(sim: TrainSim, car: number, x: number, y: number, 
   return toCarLocal(f, x, y, z, out);
 }
 
+
+/* ------------------------------------------------- solid car-local wall hulls */
+
+/** Solid wall volume in car-local space (x right, y up from railhead, z fwd). */
+export interface CarWall { x0: number; x1: number; z0: number; z1: number; y0: number; y1: number }
+
+const mx = (w: CarWall): CarWall => ({ x0: -w.x1, x1: -w.x0, z0: w.z0, z1: w.z1, y0: w.y0, y1: w.y1 });
+const sides = (list: CarWall[]): CarWall[] => [...list, ...list.map(mx)];
+
+// loco: hood solid + nose, cab lower panels, window pillars (band between
+// pillars open), upper panels, front bulkhead + rear wall
+const LOCO_WALLS: CarWall[] = [
+  ...sides([
+    { x0: 1.05, x1: 1.18, z0: -0.6, z1: 5.5, y0: 0.9, y1: 2.3 },      // hood side
+    { x0: 1.21, x1: 1.35, z0: -5.5, z1: -0.8, y0: 1.0, y1: 2.04 },   // cab lower panel (entry via window band)
+    { x0: 1.21, x1: 1.35, z0: -1.92, z1: -0.78, y0: 2.04, y1: 2.94 }, // front pillar
+    { x0: 1.21, x1: 1.35, z0: -5.52, z1: -3.17, y0: 2.04, y1: 2.94 }, // rear pillar
+    { x0: 1.21, x1: 1.35, z0: -5.5, z1: -0.8, y0: 2.94, y1: 3.5 },    // cab upper panel
+  ]),
+  { x0: -1.18, x1: 1.18, z0: 5.43, z1: 5.57, y0: 0.9, y1: 2.3 },      // nose face
+  { x0: -1.35, x1: 1.35, z0: -5.59, z1: -5.45, y0: 1.0, y1: 3.5 },    // rear wall
+  { x0: -1.35, x1: 1.35, z0: -0.89, z1: -0.75, y0: 2.47, y1: 3.5 },   // front header
+  { x0: -0.4, x1: 0.4, z0: -0.89, z1: -0.75, y0: 1.0, y1: 2.02 },     // front centre post
+];
+// flatbed: low side/end rails + crate stacks (walkable deck between them)
+const FLAT_WALLS: CarWall[] = [
+  ...sides([
+    { x0: 1.26, x1: 1.38, z0: -5.3, z1: 5.3, y0: 1.07, y1: 1.57 },
+    { x0: -1.25, x1: 0.1, z0: -3.4, z1: -1.2, y0: 1.12, y1: 2.22 },
+    { x0: 0.15, x1: 1.25, z0: -0.2, z1: 2.0, y0: 1.12, y1: 2.22 },
+    { x0: -1.25, x1: -0.1, z0: 3.0, z1: 4.6, y0: 1.12, y1: 2.22 },
+    { x0: 0.35, x1: 1.25, z0: -5.0, z1: -3.6, y0: 1.12, y1: 1.85 },
+  ]),
+  { x0: -1.3, x1: 1.3, z0: 5.35, z1: 5.49, y0: 1.1, y1: 1.8 },
+  { x0: -1.3, x1: 1.3, z0: -5.49, z1: -5.35, y0: 1.1, y1: 1.8 },
+];
+// boxcar: side walls with both doorways (z ±2.2..4.4) open, window-slot sill +
+// pillars, upper band, solid ends (centre coupler panels are visual bulkheads)
+const BOX_WALLS: CarWall[] = [
+  ...sides([
+    { x0: 1.25, x1: 1.37, z0: -5.7, z1: -4.4, y0: 1.0, y1: 1.97 },
+    { x0: 1.25, x1: 1.37, z0: -2.2, z1: 2.2, y0: 1.0, y1: 1.97 },
+    { x0: 1.25, x1: 1.37, z0: 4.4, z1: 5.7, y0: 1.0, y1: 1.97 },
+    { x0: 1.25, x1: 1.37, z0: -2.2, z1: 2.2, y0: 1.97, y1: 2.15 },    // slot sill
+    { x0: 1.25, x1: 1.37, z0: -2.45, z1: -1.95, y0: 2.15, y1: 2.6 },  // slot pillars
+    { x0: 1.25, x1: 1.37, z0: 1.95, z1: 2.45, y0: 2.15, y1: 2.6 },
+    { x0: 1.25, x1: 1.37, z0: -5.7, z1: -4.4, y0: 2.6, y1: 3.5 },      // upper band
+    { x0: 1.25, x1: 1.37, z0: -2.2, z1: 2.2, y0: 2.6, y1: 3.5 },      // upper band over the slot
+    { x0: 1.25, x1: 1.37, z0: 4.4, z1: 5.7, y0: 2.6, y1: 3.5 },
+    { x0: 1.25, x1: 1.37, z0: -4.4, z1: -2.2, y0: 2.85, y1: 3.5 },    // doorway lintels (head clearance)
+    { x0: 1.25, x1: 1.37, z0: 2.2, z1: 4.4, y0: 2.85, y1: 3.5 },
+  ]),
+  { x0: -1.31, x1: 1.31, z0: 5.6, z1: 5.72, y0: 1.0, y1: 3.5 },
+  { x0: -1.31, x1: 1.31, z0: -5.72, z1: -5.6, y0: 1.0, y1: 3.5 },
+];
+// munitions car: solid sides (front doorway z 3.5..4.8 open), solid ends
+const AMMO_WALLS: CarWall[] = [
+  ...sides([
+    { x0: 1.24, x1: 1.38, z0: -5.5, z1: 3.5, y0: 1.02, y1: 3.33 },
+    { x0: 1.24, x1: 1.38, z0: 4.8, z1: 5.5, y0: 1.02, y1: 3.33 },
+  ]),
+  { x0: -1.31, x1: 1.31, z0: 5.43, z1: 5.57, y0: 1.02, y1: 3.33 },
+  { x0: -1.31, x1: 1.31, z0: -5.57, z1: -5.43, y0: 1.02, y1: 3.33 },
+];
+// caboose: cabin walls with window gaps, centre door in the front wall to the
+// rear platform (side rails solid), open rear wall centre onto the ramp
+const CAB_WALLS: CarWall[] = [
+  ...sides([
+    { x0: 1.2, x1: 1.32, z0: 0.6, z1: 4.6, y0: 1.02, y1: 1.87 },      // cabin lower
+    { x0: 1.2, x1: 1.32, z0: 0.6, z1: 4.6, y0: 2.67, y1: 3.17 },      // cabin upper
+    { x0: 1.2, x1: 1.32, z0: 0.6, z1: 1.3, y0: 1.87, y1: 2.67 },      // pillars
+    { x0: 1.2, x1: 1.32, z0: 1.75, z1: 3.45, y0: 1.87, y1: 2.67 },
+    { x0: 1.2, x1: 1.32, z0: 3.85, z1: 4.6, y0: 1.87, y1: 2.67 },
+    { x0: 1.22, x1: 1.34, z0: -4.75, z1: 0.6, y0: 1.05, y1: 1.92 },   // rear platform rails
+    { x0: 0.55, x1: 1.25, z0: 4.56, z1: 4.68, y0: 1.0, y1: 3.15 },    // front wall beside door
+    { x0: 0.84, x1: 1.26, z0: 0.56, z1: 0.68, y0: 1.03, y1: 3.13 },   // rear wall sides (centre open)
+  ]),
+  { x0: -0.55, x1: 0.55, z0: 4.56, z1: 4.68, y0: 2.88, y1: 3.15 },    // front header over door (head clearance)
+];
+
+export const CAR_WALLS: CarWall[][] = [LOCO_WALLS, FLAT_WALLS, BOX_WALLS, AMMO_WALLS, CAB_WALLS];
+
+const wallFrame: RailFrame = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 };
+const wallLoc = { x: 0, y: 0, z: 0 };
+const wallBack = { x: 0, y: 0, z: 0 };
+
+/**
+ * Push a capsule (feet at y, given radius/height) out of every solid car-local
+ * wall hull of the moving consist, horizontally. Doorways, window slots and
+ * the caboose rear ramp are genuine gaps in CAR_WALLS and stay walk-through.
+ * Writes the corrected world XZ into `out`; returns true when adjusted.
+ * Zero heap allocations (module scratch only).
+ */
+export function collideTrainWalls(
+  sim: TrainSim, x: number, y: number, z: number, radius: number, height: number,
+  out: { x: number; z: number },
+): boolean {
+  let wx = x, wz = z, changed = false;
+  for (let car = 0; car < 5; car++) {
+    const f = sim.frame(car, wallFrame);
+    const dxc = wx - f.x, dzc = wz - f.z;
+    const reach = CAR_LENGTHS[car] / 2 + radius + 1.6;
+    if (dxc * dxc + dzc * dzc > reach * reach) continue;
+    toCarLocal(f, wx, y, wz, wallLoc);
+    let { x: lx, z: lz } = wallLoc;
+    const ly = wallLoc.y;
+    const tanP = Math.tan(f.pitch);
+    let carChanged = false;
+    for (const w of CAR_WALLS[car]) {
+      if (ly + height <= w.y0 || ly >= w.y1) continue;
+      // pitch the wall band along the car so grades test at true height
+      const y0 = w.y0 + lz * tanP, y1 = w.y1 + lz * tanP;
+      if (ly + height <= y0 || ly >= y1) continue;
+      if (lx < w.x0 - radius || lx > w.x1 + radius || lz < w.z0 - radius || lz > w.z1 + radius) continue;
+      const cx = clamp(lx, w.x0, w.x1), cz = clamp(lz, w.z0, w.z1);
+      let ddx = lx - cx, ddz = lz - cz;
+      const d2 = ddx * ddx + ddz * ddz;
+      if (d2 > radius * radius) continue;
+      if (d2 > 1e-12) {
+        const d = Math.sqrt(d2);
+        const push = (radius - d) / d;
+        lx += ddx * push; lz += ddz * push;
+      } else {
+        // centre inside the box: exit along the shallowest face
+        const pl = lx + radius - w.x0, pr = w.x1 - (lx - radius);
+        const pb = lz + radius - w.z0, pf = w.z1 - (lz - radius);
+        const m = Math.min(pl, pr, pb, pf);
+        if (m === pl) lx = w.x0 - radius;
+        else if (m === pr) lx = w.x1 + radius;
+        else if (m === pb) lz = w.z0 - radius;
+        else lz = w.z1 + radius;
+      }
+      carChanged = true;
+    }
+    if (carChanged) {
+      fromCarLocal(f, lx, ly, lz, wallBack);
+      wx = wallBack.x; wz = wallBack.z;
+      changed = true;
+    }
+  }
+  if (changed) { out.x = wx; out.z = wz; }
+  return changed;
+}
+
+/** Slab test in car-local space; returns entry t (Infinity on miss/origin-inside). */
+function raySlab(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, b: CarWall) {
+  let t0 = 0, t1 = Infinity;
+  if (Math.abs(dx) < 1e-9) { if (ox < b.x0 || ox > b.x1) return Infinity; }
+  else {
+    let ta = (b.x0 - ox) / dx, tb = (b.x1 - ox) / dx;
+    if (ta > tb) { const s = ta; ta = tb; tb = s; }
+    if (ta > t0) t0 = ta; if (tb < t1) t1 = tb;
+    if (t0 > t1) return Infinity;
+  }
+  if (Math.abs(dy) < 1e-9) { if (oy < b.y0 || oy > b.y1) return Infinity; }
+  else {
+    let ta = (b.y0 - oy) / dy, tb = (b.y1 - oy) / dy;
+    if (ta > tb) { const s = ta; ta = tb; tb = s; }
+    if (ta > t0) t0 = ta; if (tb < t1) t1 = tb;
+    if (t0 > t1) return Infinity;
+  }
+  if (Math.abs(dz) < 1e-9) { if (oz < b.z0 || oz > b.z1) return Infinity; }
+  else {
+    let ta = (b.z0 - oz) / dz, tb = (b.z1 - oz) / dz;
+    if (ta > tb) { const s = ta; ta = tb; tb = s; }
+    if (ta > t0) t0 = ta; if (tb < t1) t1 = tb;
+    if (t0 > t1) return Infinity;
+  }
+  return t0 > 0 ? t0 : Infinity;
+}
+
+/**
+ * First hit distance (dir normalised) of a ray against the moving consist:
+ * solid wall hulls, floor/roof/crate slabs from CAR_SOLIDS, ceilings and the
+ * underframe — so steel cars are hard cover for bullets, knives and thrown
+ * grenades, while open doorways/windows/ramps let shots pass through.
+ */
+export function raycastTrainCars(
+  sim: TrainSim, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, maxT: number,
+): number {
+  let best = Infinity;
+  for (let car = 0; car < 5; car++) {
+    const f = sim.frame(car, wallFrame);
+    const dcx = f.x - ox, dzc = f.z - oz, dcy = f.y - oy;
+    const reach = maxT + CAR_LENGTHS[car] / 2 + 3;
+    if (dcx * dcx + dzc * dzc + dcy * dcy > reach * reach) continue;
+    toCarLocal(f, ox, oy, oz, wallLoc);
+    const ca = Math.cos(f.yaw), sa = Math.sin(f.yaw);
+    const ldx = dx * ca - dz * sa;
+    const ldz = dx * sa + dz * ca;
+    const ldy = dy - ldz * Math.tan(f.pitch);
+    const lo = wallLoc;
+    for (const w of CAR_WALLS[car]) {
+      const t = raySlab(lo.x, lo.y, lo.z, ldx, ldy, ldz, w);
+      if (t < best) best = t;
+    }
+    // underframe slab (bogies/under-gear read as solid to fire)
+    const uf = raySlab(lo.x, lo.y, lo.z, ldx, ldy, ldz, { x0: -1.21, x1: 1.21, z0: -CAR_LENGTHS[car] / 2 + 0.3, z1: CAR_LENGTHS[car] / 2 - 0.3, y0: 0.5, y1: 0.95 });
+    if (uf < best) best = uf;
+    // floor/roof/crate/ceiling slabs
+    for (const s of CAR_SOLIDS[car]) {
+      const t = raySlab(lo.x, lo.y, lo.z, ldx, ldy, ldz, { x0: s.x0, x1: s.x1, z0: s.z0, z1: s.z1, y0: s.top - 0.28, y1: s.top });
+      if (t < best) best = t;
+    }
+    for (const c of CAR_CEILS[car]) {
+      const t = raySlab(lo.x, lo.y, lo.z, ldx, ldy, ldz, { x0: c.x0, x1: c.x1, z0: c.z0, z1: c.z1, y0: c.bottom, y1: c.bottom + 0.28 });
+      if (t < best) best = t;
+    }
+    if (best <= 0) break;
+  }
+  return best;
+}
+
 /* ----------------------------------------------------------------- mesh utils */
 
 const geoTmpM = new THREE.Matrix4();
@@ -462,7 +708,9 @@ function tbox(w: number, h: number, d: number, px: number, py: number, pz: numbe
 }
 
 const carMat = new THREE.MeshLambertMaterial({ vertexColors: true });
-const trackMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+const trackMat = new THREE.MeshLambertMaterial({
+  vertexColors: true, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
+});
 
 /* -------------------------------------------------------------- car builders */
 
@@ -798,9 +1046,9 @@ function trackVisuals(world: World, frames: RailFrame[], loop: boolean, every = 
   for (let i = 0; i < segCount; i += 3) {
     const a = frames[i], b = frames[(i + 1) % n];
     const mil = (i * 7.13) % 1;
-    bedParts.push(tbox(4.4, 0.55, 3.5, a.x, a.y - 0.44, a.z, a.yaw, a.pitch, mixColor(TRAK_MATS.gravel, 0x4a443c, mil * 0.35)));
+    bedParts.push(tbox(4.4, 0.5, 3.5, a.x, a.y - 0.3, a.z, a.yaw, a.pitch, mixColor(TRAK_MATS.gravel, 0x4a443c, mil * 0.35)));
     for (const sx of [-0.72, 0.72]) {
-      fromCarLocal(a, sx, 0.075 - 0.0, 1.5, p);
+      fromCarLocal(a, sx, 0.045, 1.5, p);
       railParts.push(tbox(0.09, 0.15, 3.08, p.x, p.y, p.z, a.yaw, a.pitch, sx < 0 ? TRAK_MATS.rail : TRAK_MATS.railDark));
     }
     void b;
@@ -810,7 +1058,7 @@ function trackVisuals(world: World, frames: RailFrame[], loop: boolean, every = 
     // sleepers spaced by arc length along the frame list (frames are ~1 m apart on the loop)
     const stepIdx = Math.max(1, Math.round(every));
     if (i % stepIdx !== 0) continue;
-    slpParts.push(tbox(2.5, 0.13, 0.27, a.x, a.y - 0.075, a.z, a.yaw, a.pitch, mixColor(TRAK_MATS.sleeper, 0x2e2115, hashN(i * 3.7) * 0.5)));
+    slpParts.push(tbox(2.5, 0.13, 0.27, a.x, a.y - 0.055, a.z, a.yaw, a.pitch, mixColor(TRAK_MATS.sleeper, 0x2e2115, hashN(i * 3.7) * 0.5)));
   }
   const bed = new THREE.Mesh(merge(bedParts), trackMat);
   const slp = new THREE.Mesh(merge(slpParts), trackMat);
@@ -890,11 +1138,16 @@ function placeStaticCar(world: World, kind: CarKind, f: RailFrame) {
   staticCarColliders(world, f, kind);
 }
 
-/** Builds the whole static rail network into the world; returns the path. */
-export function buildRailWorld(world: World): RailPath {
-  const padY = world.getHeight(STATION_POS.x, STATION_POS.z);
-  const padRailY = padY + 0.42;
-  const path = new RailPath((x, z) => world.getHeight(x, z), padRailY);
+/**
+ * Builds the whole static rail network into the world. The path is passed in
+ * pre-built against natural (pre-grading) terrain so the world can grade the
+ * rail corridor to it before raising terrain/structures (see World).
+ */
+export function buildRailWorld(world: World, path: RailPath): RailPath {
+  const f0: RailFrame = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 };
+  path.frameAt(path.stationS, f0);
+  const padRailY = f0.y;
+  const padY = padRailY - 0.42;
 
   // ---- main loop track visuals (bed, sleepers, rails) ----
   const frames: RailFrame[] = [];

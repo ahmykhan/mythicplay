@@ -36,7 +36,7 @@ import { BURN_TIME, DISABLED_FRAC, raycastVehicles, type Vehicle } from "./vehic
 import type { Ev, MatchSetup, Req, Snapshot } from "./types";
 import { TAU, clamp, mulberry32, rand } from "./utils";
 import type { World } from "./world";
-import { AMMO_LOCAL, BUY_LOCAL, CAR_LENGTHS, FLATBED_CRATE_LOCAL, LEVER_BRAKE, LEVER_HORN, TrainSim, fromCarLocal, trainCarLocal, type RailFrame } from "./train";
+import { AMMO_LOCAL, BUY_LOCAL, CAR_LENGTHS, FLATBED_CRATE_LOCAL, LEVER_BRAKE, LEVER_HORN, TrainSim, collideTrainWalls, fromCarLocal, trainCarLocal, type RailFrame } from "./train";
 import {
   AIRSPACE_CD, BINOC_RANGE, DRONE_ALT, DRONE_DUR, DRONE_HP, JET_WARN_S, LOADOUT_CRUSH_DMG,
   LOADOUT_DESCENT_S, MORTAR_DMG, MORTAR_LIFE_S, MORTAR_RADIUS, MORTAR_VEH_DMG,
@@ -115,6 +115,8 @@ export class Match {
   /** host-authoritative freight train (synced to clients as track arc `ts`) */
   readonly train: TrainSim;
   private readonly trainHitCd = new Map<number, number>();
+  /** match-time of the last trainTick (advanceTrain runs it strictly first) */
+  private trainFrameMt = -1;
   private trainHornCd = 0;
   private lastZonePhase = 0;
   private readonly trainFrame: RailFrame = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 };
@@ -1337,7 +1339,7 @@ export class Match {
         this.d.emit({ k: "crateReset", id: pk.trainCrateId });
       }
     }
-    if (this.over || tr.speed < 3) return;
+    if (this.over || tr.speed <= 6) return; // bumper only bites at speed
     const f = tr.frame(0, this.trainFrame);
     fromCarLocal(f, 0, 1.1, CAR_LENGTHS[0] / 2, this.trainPt);
     const fx = Math.sin(f.yaw), fz = Math.cos(f.yaw);
@@ -1360,10 +1362,12 @@ export class Match {
         this.trainHornCd = this.time + 1.6;
         this.d.emit({ k: "trainHorn", x: f.x, y: f.y + 2.5, z: f.z });
       }
-      this.damage(a, 45, null, false, "Train");
+      this.damage(a, 75, null, false, "Train");
       const side = lat >= 0 ? 1 : -1;
-      let pushX = fx + rx * side * 0.45;
-      let pushZ = fz + rz * side * 0.45;
+      // knock cleanly SIDEWAYS off the tracks (slight forward bias), never
+      // shoved along into the consist or trapped inside the engine mesh
+      let pushX = fx * 0.35 + rx * side;
+      let pushZ = fz * 0.35 + rz * side;
       const pinv = 1 / Math.max(0.5, Math.hypot(pushX, pushZ));
       pushX *= pinv; pushZ *= pinv;
       if (a.bot) {
@@ -1374,11 +1378,46 @@ export class Match {
         this.d.emit({ k: "trainHit", id: a.id, dx: pushX, dz: pushZ });
       }
     }
+    // vehicles standing on the tracks in front of the loco: heavy hull
+    // damage (140) and a sideways launch clear of the consist
+    for (let i = 0; i < this.d.vehicles.length; i++) {
+      const v = this.d.vehicles[i];
+      if (v.exploded) continue;
+      trainCarLocal(tr, 0, v.pos.x, v.pos.y, v.pos.z, loc);
+      if (Math.abs(loc.x) > 1.6 || loc.z < CAR_LENGTHS[0] / 2 - 0.3 || loc.z > CAR_LENGTHS[0] / 2 + 3.4) continue;
+      if (loc.y < -1.4 || loc.y > 2.8) continue;
+      const cd = this.trainHitCd.get(-1 - i) ?? -10;
+      if (this.time - cd < 3) continue;
+      this.trainHitCd.set(-1 - i, this.time);
+      if (this.time >= this.trainHornCd) {
+        this.trainHornCd = this.time + 1.6;
+        this.d.emit({ k: "trainHorn", x: f.x, y: f.y + 2.5, z: f.z });
+      }
+      const side = loc.x >= 0 ? 1 : -1;
+      const px2 = (fx * 0.35 + rx * side) * (1 / Math.max(0.5, Math.hypot(fx * 0.35 + rx * side, fz * 0.35 + rz * side)));
+      const pz2 = (fz * 0.35 + rz * side) * (1 / Math.max(0.5, Math.hypot(fx * 0.35 + rx * side, fz * 0.35 + rz * side)));
+      v.velX = px2 * 12 + v.velX * 0.25;
+      v.velZ = pz2 * 12 + v.velZ * 0.25;
+      if (v.applyDamage(140)) this.explodeVehicle(i, null);
+    }
+  }
+
+  /**
+   * Advance the consist (and loco-bumper resolution) STRICTLY FIRST in the
+   * frame — before the local player, bots and vehicles update — so riders
+   * are carried by the exact per-tick car delta with zero drift or jitter.
+   * The engine calls this ahead of local.update; update() then skips
+   * re-running the same frame's tick via trainFrameMt.
+   */
+  advanceTrain(dt: number, mt: number) {
+    this.time = mt;
+    this.trainTick(dt);
+    this.trainFrameMt = mt;
   }
 
   update(dt: number, mt: number) {
     this.time = mt;
-    this.trainTick(dt);
+    if (this.trainFrameMt !== mt) this.trainTick(dt);
     // redeploy balloons re-inflate on the host clock
     for (const b of this.d.world.balloons) {
       if (!b.ready && this.time >= b.readyAt) {
@@ -1399,6 +1438,20 @@ export class Match {
       canAttack: this.canAttack, shoot: this.botShoot,
     };
     for (const bot of this.bots.values()) if (!this.over) bot.update(dt, ctx);
+    // moving-train hulls are solid for bots too (walls/ends/nose push-out;
+    // doorways and the rear ramp stay open). Remote humans run the same
+    // test on their own client inside local.ts.
+    if (!this.over) {
+      const tw = this.trainPt;
+      for (const bot of this.bots.values()) {
+        const a = bot.actor;
+        if (!a.alive || a.veh >= 0 || (a.air !== GROUND && a.air !== FALL)) continue;
+        if (collideTrainWalls(this.train, a.pos.x, a.pos.y, a.pos.z, 0.4, 1.7, tw)) {
+          a.pos.x = tw.x;
+          a.pos.z = tw.z;
+        }
+      }
+    }
     // host-authoritative touchdown announcements (bots here, humans via the
     // "land" request) so every client dusts + thuds remote infills alike
     for (const bot of this.bots.values()) {
