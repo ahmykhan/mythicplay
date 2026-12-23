@@ -1702,6 +1702,51 @@ export class World {
       for (const px of [-1.6, 1.6]) this.block("wood", cx + px, fy(0) + 1.35, pz + faceSign * 0.72, 0.15, 2.7, 0.15, 0x6b4a2c);
       this.block("roof", cx, fy(0) + 2.78, pz, 3.9, 0.12, 1.9, 0x6e6a62);
     }
+    // window + door trim frames and the front step (flush on the walls, visual only)
+    {
+      const fz = cz + faceSign * (d / 2);
+      const bz2 = cz - faceSign * (d / 2);
+      const trim = 0x8f8676;
+      const winFrame = (wx: number, wz: number, yB: number, alongX: boolean) => {
+        const y0 = yB + 0.75, y1 = yB + 2.45, midY = (y0 + y1) / 2, hgt = y1 - y0 + 0.18;
+        if (alongX) {
+          this.block("concrete", wx, y0 - 0.04, wz, 1.72, 0.09, 0.44, trim, false); // sill
+          this.block("concrete", wx, y1 + 0.05, wz, 1.72, 0.12, 0.44, trim, false); // lintel
+          this.block("concrete", wx - 0.75, midY, wz, 0.1, hgt, 0.44, trim, false);
+          this.block("concrete", wx + 0.75, midY, wz, 0.1, hgt, 0.44, trim, false);
+        } else {
+          this.block("concrete", wx, y0 - 0.04, wz, 0.44, 0.09, 1.72, trim, false);
+          this.block("concrete", wx, y1 + 0.05, wz, 0.44, 0.12, 1.72, trim, false);
+          this.block("concrete", wx, midY, wz - 0.75, 0.44, hgt, 0.1, trim, false);
+          this.block("concrete", wx, midY, wz + 0.75, 0.44, hgt, 0.1, trim, false);
+        }
+      };
+      const doorFrame = (dx: number, dz: number, yB: number, head: number, alongX: boolean) => {
+        if (alongX) {
+          this.block("wood", dx - 0.86, yB + head / 2, dz, 0.12, head, 0.4, 0x6b4a2c, false);
+          this.block("wood", dx + 0.86, yB + head / 2, dz, 0.12, head, 0.4, 0x6b4a2c, false);
+          this.block("wood", dx, yB + head + 0.06, dz, 1.88, 0.14, 0.4, 0x6b4a2c, false);
+        } else {
+          this.block("wood", dx, yB + head / 2, dz - 0.86, 0.4, head, 0.12, 0x6b4a2c, false);
+          this.block("wood", dx, yB + head / 2, dz + 0.86, 0.4, head, 0.12, 0x6b4a2c, false);
+          this.block("wood", dx, yB + head + 0.06, dz, 0.4, 0.14, 1.88, 0x6b4a2c, false);
+        }
+      };
+      for (let i = 0; i < 2; i++) {
+        const yB = fy(i);
+        winFrame(cx - w / 4, fz, yB, true);
+        winFrame(cx + w / 4, fz, yB, true);
+        winFrame(cx - w / 4, bz2, yB, true);
+        winFrame(cx + w / 4, bz2, yB, true);
+        winFrame(cx - w / 2, cz, yB, false);
+        winFrame(cx + w / 2, cz, yB, false);
+      }
+      doorFrame(cx, fz, fy(0), 2.45, true);
+      doorFrame(cx, bz2, fy(0), 2.45, true);
+      doorFrame(cx, fz, fy(1), 2.25, true); // balcony door
+      // front step below the porch deck
+      this.block("concrete", cx, fy(0) - 0.05, cz + faceSign * (d / 2 + 1.92), 2.0, 0.14, 0.55, 0x8f8676);
+    }
     for (let i = 0; i < 2; i++) {
       const yB = fy(i);
       const yT = yB + 3.25;
@@ -1725,12 +1770,49 @@ export class World {
         ]);
         this.block("concrete", cx + w * 0.3, yB + 0.45, cz - faceSign * (d / 2 - T - 0.45), 1.9, 0.9, 0.7, 0xb9b4a8, false);
         this.block("wood", cx - w * 0.3, yB + 0.4, cz - faceSign * (d / 2 - T - 1.5), 1.7, 0.8, 1.1, 0xa87f52, false);
+        // kitchen run: stove + hob beside the counter, fridge in the back corner
+        this.block("metal", cx + w * 0.3 - 1.35, yB + 0.45, cz - faceSign * (d / 2 - T - 0.45), 0.65, 0.9, 0.62, 0x2c2f33);
+        this.block("metal", cx + w * 0.3 - 1.35, yB + 0.92, cz - faceSign * (d / 2 - T - 0.45), 0.58, 0.05, 0.55, 0x14161a, false);
+        this.block("metal", cx + w / 2 - T - 0.42, yB + 0.95, cz - faceSign * (d / 2 - T - 0.5), 0.8, 1.9, 0.75, 0xb9bcbe);
+        // dining table (east room, clear of both door paths)
+        this.block("wood", cx + w * 0.3, yB + 0.74, cz - faceSign * 0.7, 1.7, 0.08, 1.0, 0x8a6a44);
+        for (const lx of [-0.75, 0.75]) for (const lz of [-0.4, 0.4]) {
+          this.block("wood", cx + w * 0.3 + lx, yB + 0.35, cz - faceSign * 0.7 + lz, 0.09, 0.7, 0.09, 0x6b4a2c);
+        }
+        // west-room living corner: sofa + coffee table on a rug, shelf on the partition
+        this.block("plaster", cx - w * 0.24, yB + 0.38, cz - faceSign * (d / 2 - T - 0.62), 1.95, 0.5, 0.95, 0x5d6b52);
+        this.block("plaster", cx - w * 0.24, yB + 0.68, cz - faceSign * (d / 2 - T - 0.22), 1.95, 0.85, 0.28, 0x55634c);
+        for (const ax of [-0.83, 0.83]) {
+          this.block("plaster", cx - w * 0.24 + ax, yB + 0.55, cz - faceSign * (d / 2 - T - 0.62), 0.28, 0.62, 0.95, 0x5d6b52);
+        }
+        this.block("wood", cx - w * 0.24, yB + 0.21, cz - faceSign * (d / 2 - T - 1.75), 1.15, 0.42, 0.6, 0x8a6a44);
+        this.block("plaster", cx - w * 0.24, yB + 0.03, cz - faceSign * (d / 2 - T - 1.3), 2.3, 0.045, 1.9, 0x7a3a34, false); // rug
+        this.block("wood", cx + w * 0.16 - 0.33, yB + 0.85, cz - 2.55, 0.35, 1.7, 1.5, 0x6b4a2c);
+        this.block("wood", cx + w * 0.16 - 0.33, yB + 1.28, cz - 2.55, 0.3, 0.05, 1.44, 0x8a6a44, false);
       } else {
         const bz = cz + faceSign * (d / 2 + 0.8);
         this.block("concrete", cx, yB - 0.07, bz, w * 0.45, 0.18, 1.6, 0xa8a294);
         this.railing(cx, bz + faceSign * 0.72, yB + 0.02, "x", w * 0.45, "metal", 0x8a959e);
         this.railing(cx - w * 0.225, bz, yB + 0.02, "z", 1.4, "metal", 0x8a959e);
         this.railing(cx + w * 0.225, bz, yB + 0.02, "z", 1.4, "metal", 0x8a959e);
+        // bedroom (west, south wall — clear of the stair hole and the facade window)
+        const bedX = cx - w / 2 + 5.3;
+        const bedZ = cz + d / 2 - T - 1.2;
+        this.block("wood", bedX, yB + 0.3, bedZ, 1.65, 0.32, 2.25, 0x6b4a2c);
+        this.block("plaster", bedX, yB + 0.56, bedZ, 1.5, 0.2, 2.1, 0xd8d2c2);
+        this.block("plaster", bedX, yB + 0.69, bedZ - 0.35, 1.54, 0.08, 1.3, 0x74584a, false);
+        this.block("plaster", bedX, yB + 0.7, bedZ + 0.78, 0.62, 0.15, 0.42, 0xe8e2d2, false);
+        this.block("wood", bedX, yB + 0.62, cz + d / 2 - T - 0.08, 1.65, 0.95, 0.14, 0x6b4a2c);
+        this.block("wood", bedX + 1.15, yB + 0.42, bedZ, 0.5, 0.55, 0.42, 0x8a6a44); // nightstand
+        // east room: wardrobe on the partition, desk on the east wall, crate stack
+        this.block("wood", cx + w * 0.16 + 0.48, yB + 1.05, cz - 2.3, 0.62, 2.1, 1.9, 0x5d4630);
+        this.block("wood", cx + w / 2 - T - 0.42, yB + 0.74, cz - faceSign * 1.9, 0.65, 0.07, 1.5, 0x8a6a44);
+        for (const dz2 of [-0.65, 0.65]) {
+          this.block("wood", cx + w / 2 - T - 0.42, yB + 0.37, cz - faceSign * 1.9 + dz2, 0.58, 0.7, 0.07, 0x6b4a2c);
+        }
+        this.block("wood", cx + w / 2 - T - 1.2, yB + 0.43, cz - faceSign * 1.9, 0.45, 0.85, 0.45, 0x74584a);
+        this.block("wood", cx + w * 0.36 - 1.7, yB + 0.35, cz - faceSign * (d / 2 - T - 0.62), 0.7, 0.7, 0.7, 0xa87f52);
+        this.block("wood", cx + w * 0.36 - 1.62, yB + 1.0, cz - faceSign * (d / 2 - T - 0.62), 0.54, 0.6, 0.54, 0x8a6a44);
       }
     }
     this.buildStairs(cx - w / 2 + holeW / 2 + 0.1, cz - d / 2 + 1.0, holeW - 0.3, "z", 1, fy(0), fy(1), "concrete", 0x9a958a);
@@ -1738,8 +1820,14 @@ export class World {
     this.slab(cx, cz, roofY, w + 0.9, d + 0.9, "roof", 0x6e6a62); // overhang ledge outside the parapet
     this.parapet(cx, cz, roofY, w + 0.4, d + 0.4, 0.5, mat, tint);
     this.block("concrete", cx + w * 0.3, roofY + 0.55, cz - d * 0.28, 0.7, 1.1, 0.7, 0x9a958a);
+    for (const vx of [-1.9, 1.8]) {
+      this.block("metal", cx + w * 0.3 + vx, roofY + 0.75, cz - d * 0.28 + vx * 0.35, 0.5, 1.0, 0.5, 0x707b84);
+      this.block("metal", cx + w * 0.3 + vx, roofY + 1.3, cz - d * 0.28 + vx * 0.35, 0.68, 0.1, 0.68, 0x596066);
+    }
     this.roofProps(cx, cz, roofY, w + 0.4, d + 0.4, tint, [
       { x0: cx + w * 0.3 - 0.7, x1: cx + w * 0.3 + 0.7, z0: cz - d * 0.28 - 0.7, z1: cz - d * 0.28 + 0.7 },
+      { x0: cx + w * 0.3 - 2.3, x1: cx + w * 0.3 - 1.5, z0: cz - d * 0.28 - 1.0, z1: cz - d * 0.28 + 0.1 },
+      { x0: cx + w * 0.3 + 1.4, x1: cx + w * 0.3 + 2.2, z0: cz - d * 0.28 + 0.3, z1: cz - d * 0.28 + 1.0 },
     ]);
     // external ladder up the east end wall (the roof has no interior stairs)
     this.ladder(cx + w / 2, cz + d / 4, this.getHeight(cx + w / 2 + 0.4, cz + d / 4) - 0.1, roofY, 1, 0);
