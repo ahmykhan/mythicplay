@@ -231,6 +231,7 @@ export interface HudState {
   air: number;
   altitude: number;
   canJump: boolean;
+  chuteReady: boolean;
   vehicle: "enter" | "driving" | null;
   speed: number;
   /** sprint is locked on by tapping Shift */

@@ -751,6 +751,13 @@ export class LocalPlayer {
   }
 
 
+  /** In mid-air, on foot and high enough (4.5 m) to open the chute. */
+  get canRedeploy() {
+    const me = this.me;
+    return me.alive && !me.downed && me.air === GROUND && me.veh < 0 && !this.grounded && this.mantleT <= 0
+      && me.pos.y - this.d.world.supportHeight(me.pos.x, me.pos.z, me.pos.y) > 4.5;
+  }
+
   get sliding() {
     return this.slideT > 0;
   }
@@ -2273,6 +2280,19 @@ export class LocalPlayer {
       me.lean = leanRaw * clamp((hit - 0.12) / 0.45, 0, 1);
     } else me.lean = 0;
 
+    // redeploy: off a roof or ledge, SPACE opens the chute again
+    if (jump && this.canRedeploy) {
+      me.air = CHUTE;
+      this.airVel.x = this.velX;
+      this.airVel.z = this.velZ;
+      this.velX = this.velZ = this.vy = 0;
+      this.slideT = 0;
+      this.fallY = Number.NaN;
+      this.chuteLock = 0;
+      this.chuteJoltT = 0.3;
+      this.d.audio.chuteOpen();
+      return;
+    }
     if (jump && this.grounded && this.stagger < 0.3) {
       if (!this.tryMantle()) {
         this.vy = MOVE.jumpVel;

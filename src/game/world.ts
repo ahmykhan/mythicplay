@@ -352,6 +352,7 @@ export class World {
   private sky!: THREE.Mesh;
   private water!: THREE.Mesh;
   private readonly clouds: THREE.Sprite[] = [];
+  private readonly smoke: { s: THREE.Sprite; x: number; y: number; z: number; p: number }[] = [];
   private readonly sun = new THREE.DirectionalLight(0xffffff, 2.5);
   private readonly hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 1);
   private readonly sunDir = new THREE.Vector3(0.4, 0.8, 0.3).normalize();
@@ -383,6 +384,7 @@ export class World {
     this.buildGrass();
     this.buildBackdrop();
     this.buildLights();
+    this.buildSmoke();
     this.finalizeColliders();
     this.mapCanvas = this.buildMap();
     scene.add(this.group);
@@ -2897,12 +2899,33 @@ export class World {
     }
   }
 
+  /** Black smoke columns on the skyline (scenery only, no colliders). */
+  private buildSmoke() {
+    const c = document.createElement("canvas");
+    c.width = c.height = 64;
+    const g = c.getContext("2d")!;
+    const grad = g.createRadialGradient(32, 32, 2, 32, 32, 32);
+    grad.addColorStop(0, "rgba(255,255,255,1)");
+    grad.addColorStop(1, "rgba(255,255,255,0)");
+    g.fillStyle = grad;
+    g.fillRect(0, 0, 64, 64);
+    const map = new THREE.CanvasTexture(c);
+    for (const [x, z] of [[-100, 190], [-215, 55], [190, 160], [60, -185], [-95, 95]]) {
+      const y = this.getHeight(x, z);
+      for (let i = 0; i < 18; i++) {
+        const s = new THREE.Sprite(new THREE.SpriteMaterial({ map, color: 0x26221f, transparent: true, depthWrite: false }));
+        this.group.add(s);
+        this.smoke.push({ s, x, y, z, p: i / 18 });
+      }
+    }
+  }
+
   private buildLights() {
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(2048, 2048);
     const cam = this.sun.shadow.camera;
-    cam.left = cam.bottom = -36;
-    cam.right = cam.top = 36;
+    cam.left = cam.bottom = -46;
+    cam.right = cam.top = 46;
     cam.near = 1;
     cam.far = 170;
     this.sun.shadow.bias = -0.0004;
@@ -2964,6 +2987,12 @@ export class World {
     for (const c of this.clouds) {
       c.position.x += dt * 1.1;
       if (c.position.x > 320) c.position.x = -320;
+    }
+    for (const m of this.smoke) {
+      const p = (m.p + this.time * 0.025) % 1;
+      m.s.position.set(m.x + p * p * 26, m.y + p * 85, m.z + p * p * 9);
+      m.s.scale.setScalar(7 + p * 26);
+      m.s.material.opacity = Math.min(1, p * 8) * (1 - p) * 0.85;
     }
     this.water.position.y = WATER_Y + Math.sin(this.time * 0.9) * 0.05;
     // door swing: damped ease normally, spring overshoot for ~0.55s after a bash
