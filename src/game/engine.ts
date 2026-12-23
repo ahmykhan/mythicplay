@@ -1163,11 +1163,12 @@ export class Game {
       this.world.setDoorState(i, flag);
     });
     const me = this.local?.me;
-    s.v.forEach(([x, z2, yaw, driver, speed, y, hp, fuel], i) => {
+    s.v.forEach(([x, z2, yaw, driver, speed, y, hp, fuel, t0, t1, t2, t3, tmask], i) => {
       const v = this.vehicles[i];
       if (!v) return;
       if (hp !== undefined) v.hp = hp;
       if (fuel !== undefined) v.fuel = fuel;
+      if (tmask !== undefined) v.setTireSync([t0 ?? 35, t1 ?? 35, t2 ?? 35, t3 ?? 35], tmask);
       const wasExploded = v.exploded;
       if (v.hp <= 0 && !wasExploded) v.explodeVisual();
       if (me && me.veh === i) {
@@ -1197,8 +1198,9 @@ export class Game {
       a.armor = d[16];
       a.helmet = d[17] === 1;
       a.kills = d[19];
-      if (d[18] !== 1) a.alive = false;
-      if (a === me) { a.gasMask = d[22] ?? a.gasMask; a.lifeState = d[18] !== 1 ? "eliminated" : d[21] === 1 ? "downed" : "alive"; return; }
+      a.alive = d[18] === 1;
+      a.invulnerable = d[28] === 1;
+      if (a === me) { a.gasMask = d[22] ?? a.gasMask; a.isFiring = d[29] === 1; a.lifeState = d[18] !== 1 ? "eliminated" : d[21] === 1 ? "downed" : "alive"; return; }
       const moved = a.air;
       a.unpackMotion(d);
       a.soldier.setAttachments(a.suppressed ? "suppressor" : "standard", "standard");
@@ -1510,6 +1512,43 @@ export class Game {
         const pan = this.panTo(a.pos.x, a.pos.z);
         this.audio.shot(weapon, clamp(1 - d / 100, 0.07, 1) * 0.55, pan, d, this.world.isInside(a.pos.x, a.pos.z), a.suppressed);
         if (close && Math.random() < 0.5) this.audio.whiz(pan);
+        break;
+      }
+      case "doorState": {
+        const door = this.world.doors[e.i];
+        if (!door) break;
+        this.world.setDoorExact(e.i, e.angle, e.bashed, e.broken);
+        this.doorPredictAt.set(e.i, this.mt);
+        if (e.bashed && me && !e.broken) {
+          // a neighbour's breach — hear it from where we stand
+          const dd = Math.hypot(door.x - me.pos.x, door.z - me.pos.z);
+          if (dd < 30) {
+            const rel = wrapAngle(Math.atan2(door.x - me.pos.x, door.z - me.pos.z) - me.yaw);
+            this.audio.doorBurst(Math.sin(rel), clamp(1 - dd / 30, 0.08, 1) * 0.9);
+          }
+        }
+        break;
+      }
+      case "tirePop": {
+        const v = this.vehicles[e.v];
+        if (!v || e.w < 0 || e.w > 3) break;
+        v.popTire(Math.round(e.w));
+        const at = new THREE.Vector3(e.x, e.y, e.z);
+        this.effects.puff(at, 0x232323, 0.5, 0.7, 0.35, 0.75, 2.2);
+        this.effects.puff(at, 0x8a7a5f, 0.4, 0.55, 0.3, 0.6, 1.8);
+        this.effects.burst(at, 0x3a3a3a, 7, 2.6, 0.055);
+        if (me) {
+          const dd = at.distanceTo(me.pos);
+          if (dd < 60) {
+            const rel = wrapAngle(Math.atan2(e.x - me.pos.x, e.z - me.pos.z) - me.yaw);
+            this.audio.tirePop(clamp(1 - dd / 60, 0.08, 1), Math.sin(rel));
+          }
+        }
+        break;
+      }
+      case "hitConfirm": {
+        if (!me || e.by !== me.id || e.id === me.id) break;
+        this.mark(e.killed ? "kill" : e.headshot ? "head" : e.armorBreak ? "break" : e.armorHit ? "armor" : "hit");
         break;
       }
       case "doorHit": {
@@ -2200,20 +2239,26 @@ export class Game {
   }
 
   private toggleDoor(i: number, loud = false, ajar = false) {
+    const px = this.local?.me.pos.x;
+    const pz = this.local?.me.pos.z;
     if (this.client) {
       // optimistic prediction; the host's verdict arrives via snapshot/event
-      if (loud) { if (!this.world.bashDoor(i)) this.world.setDoor(i, true); }
+      if (loud) { if (!this.world.bashDoor(i, px, pz)) this.world.setDoor(i, true, px, pz); }
       else if (ajar) this.world.setDoorAjar(i, true);
-      else this.world.toggleDoor(i);
+      else this.world.toggleDoor(i, px, pz);
       this.doorPredictAt.set(i, this.mt);
       this.client.send({ t: "req", r: { k: "door", i, loud: loud || undefined, ajar: ajar || undefined } });
     } else if (loud) {
-      if (!this.world.bashDoor(i)) this.world.setDoor(i, true);
+      if (!this.world.bashDoor(i, px, pz)) this.world.setDoor(i, true, px, pz);
       this.match?.request(this.local!.me.id, { k: "door", i, loud: true });
     } else if (ajar) {
       this.world.setDoorAjar(i, true);
       this.match?.request(this.local!.me.id, { k: "door", i, ajar: true });
-    } else this.world.toggleDoor(i);
+    } else {
+      this.world.toggleDoor(i, px, pz);
+      const door = this.world.doors[i];
+      if (door) this.emit({ k: "doorState", i, angle: door.open ? door.angle : 0, bashed: false });
+    }
   }
 
   selectWeapon(id: WeaponId) {
@@ -2488,12 +2533,28 @@ export class Game {
       }
       v.sync(dt);
       this.vehicleSmoke(v, dt);
+      // driving on bare rims throws orange sparks off the flat corners
+      if (v.flatCount > 0 && !v.exploded) {
+        v.sparkAcc += dt;
+        if (v.sparkAcc > 0.07) {
+          v.sparkAcc = 0;
+          if (Math.abs(v.speed) > 2) {
+            for (let w = 0; w < 4; w++) {
+              if (!v.flat[w]) continue;
+              v.tireWorld(w, this.scratchV);
+              this.scratchV.y = v.pos.y + 0.05;
+              this.effects.burst(this.scratchV, 0xffa03c, 3, 3.2, 0.035);
+            }
+          }
+        }
+      }
     }
     // the nearest other driven vehicle gets a distance/pan engine voice;
     // a passenger hears their own hull at cabin volume instead
     if (local && local.me.veh >= 0 && local.me.seat > 0) {
       const pv = this.vehicles[local.me.veh];
       this.audio.engine(Math.min(1, pv.speed / 19), 0.45, 0, 1, 0.3, pv.kind);
+      this.audio.tireFlat(pv.flatCount > 0 ? clamp(pv.speed / 14, 0, 1) * 0.7 : 0, 0);
     } else if (local && local.me.veh < 0) {
       let bestD = 130;
       let bestV: Vehicle | null = null;
@@ -2518,7 +2579,14 @@ export class Game {
         this.farLoad += (accel - this.farLoad) * 0.25;
         this.farPrev01 = spd01;
         this.audio.engine(spd01, (1 - bestD / 130) * 0.9, Math.sin(rel), 1, this.farLoad, bestV.kind);
-      } else this.audio.engine(0, 0, 0, 1);
+        this.audio.tireFlat(
+          bestV.flatCount > 0 ? clamp(1 - bestD / 130, 0, 1) * clamp(Math.abs(bestV.speed) / 14, 0, 1) : 0,
+          Math.sin(rel),
+        );
+      } else {
+        this.audio.engine(0, 0, 0, 1);
+        this.audio.tireFlat(0);
+      }
     } else if (local) this.audio.engine(0, 0, 0, 1);
     // burning wrecks crackle and unopened crates hum, nearest first
     if (local) {
@@ -3079,14 +3147,7 @@ export class Game {
         const buy = this.nearBuyStation() >= 0;
         if (di >= 0) {
           const door = this.world.doors[di];
-          const core =
-            door.state === "ajar" || door.open
-              ? "F — Close door"
-              : local.me.stanceT > 0.5
-                ? "F — Peek door"
-                : local.sprintHeld
-                  ? "F — Burst door"
-                  : "F — Open door";
+          const core = door.state === "ajar" || door.open ? "[F] CLOSE DOOR" : "[F] OPEN DOOR";
           return buy ? `${core}  ·  6 — Buy Station` : core;
         }
         if (buy) return "6 — Buy Station";

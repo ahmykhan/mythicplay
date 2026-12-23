@@ -101,6 +101,10 @@ export class Actor {
   /** gas-mask filter seconds remaining (0 = no mask); host decrements it in the zone */
   gasMask = 0;
   alive = true;
+  /** still riding the transport (air === PLANE): damage + targeting gates read this */
+  invulnerable = false;
+  /** muzzle activity within the last 0.2 s (synced explicitly in snapshots) */
+  isFiring = false;
   /** team modes: knocked down but still in the fight */
   downed = false;
   downedOnce = false;
@@ -213,6 +217,10 @@ export class Actor {
   }
 
   animate(dt: number, time: number, camera: THREE.Vector3) {
+    // infil safety derives from air state every frame: touchdown (incl.
+    // quick-drop ground spawns) can never leave a fighter stuck invulnerable
+    this.invulnerable = this.air === PLANE;
+    this.isFiring = time - this.lastShot < 0.2;
     this.stanceT = damp(this.stanceT, this.stance, 9, dt);
     this.leanT = damp(this.leanT, this.lean, 12, dt);
     const s = this.soldier;
@@ -277,6 +285,8 @@ export class Actor {
       this.veh >= 0 ? this.seat : -1,
       Math.round(this.cash), Math.round(this.counterT), this.suppressed ? 1 : 0,
       this.phantom ? 1 : 0,
+      this.air === PLANE ? 1 : 0,
+      time - this.lastShot < 0.2 ? 1 : 0,
     ];
   }
 
@@ -295,6 +305,8 @@ export class Actor {
     this.aiming = d[12] === 1;
     this.suppressed = d[26] === 1;
     this.phantom = d[27] === 1;
+    this.invulnerable = d[28] === 1;
+    this.isFiring = d[29] === 1;
     this.reload = d[13];
     this.veh = d[14];
     this.seat = d[23] ?? -1;

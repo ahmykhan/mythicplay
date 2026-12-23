@@ -359,6 +359,32 @@ function engineLoop(name, { pps, dur = 2, formantF, formantG, puffHz = 750, bark
   return normalize(loopXfade(out, total, xf), -7);
 }
 
+function tireFlatLoop(name) {
+  const r = mulberry(hashStr(name));
+  const dur = 1.2;
+  const xf = 0.3;
+  const N = secs(dur + xf);
+  const out = new Float32Array(N);
+  const w = white(r, N);
+  // rim scrape: gritty bandpassed + highpassed noise bed
+  const scrape = bp(w, 2800, 1.1);
+  const grit = hp(w, 4200);
+  // rubber flop: low thumps pulsing ~9x/s with a slow wobble so the loop
+  // never lands on the same beat twice
+  const flop = lp(white(r, N), 300);
+  for (let i = 0; i < N; i++) {
+    const t = i / SR;
+    const thump = Math.pow(Math.max(0, Math.sin(TAU * 9 * t + 0.6 * Math.sin(TAU * 0.7 * t))), 6);
+    out[i] = scrape[i] * 0.5 + grit[i] * 0.22 + flop[i] * (0.25 + thump * 1.1);
+  }
+  // rim chatter ticks sprinkled through the scrape
+  for (let k = 0; k < 46; k++) {
+    const t = r() * (dur + xf);
+    tick(out, r, { at: t, f: 3800 + r() * 2600, q: 2.5, dur: 0.01, g: 0.08 + r() * 0.12, type: "highpass" });
+  }
+  return normalize(loopXfade(out, dur, xf), -8);
+}
+
 function tireSkidLoop(name) {
   const r = mulberry(hashStr(name));
   const dur = 2;
@@ -951,6 +977,7 @@ const RENDERERS = {
   suv_rev: () => engineLoop("suv_rev", { pps: 120, formantF: 430, formantG: 0.45, puffHz: 900, jitter: 0.02 }),
   atv_loop: () => engineLoop("atv_loop", { pps: 47, formantF: 500, formantG: 0.35, puffHz: 800, barkF: 720, jitter: 0.05, missEvery: 7 }),
   tire_skid: () => tireSkidLoop("tire_skid"),
+  tire_flat_loop: () => tireFlatLoop("tire_flat_loop"),
 self_revive_loop: () => selfReviveLoop("self_revive_loop"),
   car_crash: () => oneShot("car_crash", 0.85, (o, r) => {
     thud(o, r, { f: 300, dur: 0.3, g: 1.0 });
@@ -1073,6 +1100,16 @@ self_revive_loop: () => selfReviveLoop("self_revive_loop"),
     tick(o, r, { at: 0.01, f: 700, q: 1.2, dur: 0.05, g: 0.6 });
     grains(o, r, { at: 0.02, count: 14, fMin: 900, fMax: 3200, dur: 0.3, g: 0.5, q: 2.5 });
   }),
+  tire_pop: () => oneShot("tire_pop", 0.38, (o, r) => {
+    const w = white(r, secs(0.36));
+    // bead-seat crack: full-band snap in the first 15 ms
+    seg(o, env(hp(w, 900), { attack: 0.0005, tau: 0.012 }), 0, 1.0);
+    thud(o, r, { f: 240, dur: 0.09, g: 0.8 }); // rubber body thump
+    // pssshh: escaping air, bright hiss decaying over ~0.3 s
+    seg(o, env(bp(w, 2400, 0.7), { attack: 0.001, tau: 0.16 }), 0.005, 0.75);
+    seg(o, env(lp(w, 700), { attack: 0.004, tau: 0.1 }), 0.02, 0.5);
+    grains(o, r, { at: 0.01, count: 9, fMin: 1800, fMax: 5200, dur: 0.12, g: 0.35, q: 2 }); // debris ticks
+  }),
   door_open: () => oneShot("door_open", 0.85, (o, r) => {
     tick(o, r, { f: 1900, q: 2, dur: 0.03, g: 0.5 });
     creak(o, r, { f: 560, q: 6, dur: 0.7, g: 0.5 });
@@ -1109,7 +1146,7 @@ self_revive_loop: () => selfReviveLoop("self_revive_loop"),
   }),
 };
 
-const LOOPS = new Set(["suv_idle", "suv_rev", "atv_loop", "tire_skid", "fire_loop", "crate_hum", "plane_interior_loop", "plane_exterior_loop", "skydive_wind_loop", "chute_flutter_loop"]);
+const LOOPS = new Set(["suv_idle", "suv_rev", "atv_loop", "tire_skid", "tire_flat_loop", "fire_loop", "crate_hum", "plane_interior_loop", "plane_exterior_loop", "skydive_wind_loop", "chute_flutter_loop"]);
 const SLOTS = Object.keys(RENDERERS).sort();
 
 /* ------------------------------------------------------------------ output */

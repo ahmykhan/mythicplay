@@ -11,7 +11,7 @@ import { FIELD_KILL_CREDIT, FIELD_RECHARGE, SILENT_STEP_DUR, type FieldKind } fr
 import type { Action, Input } from "./input";
 import type { LootType } from "./models";
 import { loadoutSlots, type Loadout } from "./loadout";
-import { raycastVehicles, seatOccupant, type Vehicle } from "./vehicles";
+import { raycastTires, raycastVehicles, seatOccupant, type Vehicle } from "./vehicles";
 import type { Pickups } from "./pickups";
 import { ARC_SEGMENTS, simulateArc, type Knives } from "./props";
 import type { Nade, Perk, Req } from "./types";
@@ -1171,6 +1171,7 @@ export class LocalPlayer {
       this.prevVehSpeed = spdNow;
       audio.engine(Math.min(1, v.speed / 19), 1, 0, 0, Math.max(0, move.y), v.kind);
       audio.screech(v.driftAmt, 1, 0, 0);
+      audio.tireFlat(v.flatCount > 0 ? Math.min(1, v.speed / 14) * 0.95 : 0, 0);
     } else {
       const sd = v.spec.seats[me.seat];
       if (input.consume("crouch")) this.leanToggle = !this.leanToggle;
@@ -1295,6 +1296,7 @@ export class LocalPlayer {
     if (wasDriver) {
       this.d.audio.engine(0, 0);
       this.d.audio.screech(0, 0);
+      this.d.audio.tireFlat(0);
     }
     this.d.audio.carDoor();
     if (this.plateT >= 0) {
@@ -1368,13 +1370,28 @@ export class LocalPlayer {
     me.reload = -1;
   }
 
-  /** Door you're looking at (3.4 m) or standing next to (3 m), or -1. */
+  /** Interactable door: within 2.6 m of its centre and inside the view cone
+   *  (forward · to-door > 0.35). Centre-distance based, so the leaf's own
+   *  collider can never block the [F] prompt or press. */
   doorTarget() {
     const me = this.me;
     this.aimBasis();
-    const eye = this.v1.set(me.pos.x, me.pos.y + eyeHeight(me.stanceT), me.pos.z);
-    const aimed = this.d.world.aimDoor(eye, this.forward, 3.4);
-    return aimed >= 0 ? aimed : this.d.world.nearDoor(me.pos.x, me.pos.z, 3.0);
+    let best = -1;
+    let bd = 2.6 * 2.6;
+    const doors = this.d.world.doors;
+    for (let i = 0; i < doors.length; i++) {
+      const d = doors[i];
+      if (d.state === "broken") continue;
+      const dx = d.x - me.pos.x;
+      const dz = d.z - me.pos.z;
+      const dd = dx * dx + dz * dz;
+      if (dd >= bd) continue;
+      const len = Math.sqrt(dd);
+      if (len > 0.05 && (this.forward.x * dx + this.forward.z * dz) / len <= 0.35) continue;
+      bd = dd;
+      best = i;
+    }
+    return best;
   }
 
   /** sprint/tac-sprint held right now (F on a shut door becomes a burst) */
@@ -1746,42 +1763,32 @@ export class LocalPlayer {
       const di = this.doorTarget();
       if (di >= 0) {
         const door = world.doors[di];
-        if (door.state === "closed" && me.stanceT > 0.5) {
-          // crouch-peek: ease the leaf ajar instead of swinging it wide
-          this.d.door(di, false, true);
-          audio.doorCreak(0.7, 0, door.steel);
-        } else {
-          this.d.door(di);
-          audio.doorCreak(door.open ? 0.5 : 0.85, 0, door.steel);
-        }
+        this.d.door(di);
+        audio.doorCreak(door.open ? 0.5 : 0.85, 0, door.steel);
       }
     }
-    // Warzone-style doors: walking up to a shut door swings it open; sprinting
-    // into one shoulders it off its hinges (loud breach, bots investigate).
-    // Crouch/prone approaches stay manual so the F peek-ajar still works.
-    if (me.veh < 0 && me.stance === 0 && me.speed > 0.2) {
-      const di = world.nearDoor(me.pos.x, me.pos.z, 1.7);
-      if (di >= 0 && (di !== this.autoDoorIdx || this.t - this.autoDoorAt > 1.2)) {
-        const door = world.doors[di];
-        if (door.state === "closed") {
-          const dx = door.x - me.pos.x;
-          const dz = door.z - me.pos.z;
-          const len = Math.hypot(dx, dz) || 1;
-          const toward = (this.velX * dx + this.velZ * dz) / len;
-          const facing = (Math.sin(this.yaw) * dx + Math.cos(this.yaw) * dz) / len;
-          if (toward > 0.5 || facing > 0.72) {
-            this.autoDoorIdx = di;
-            this.autoDoorAt = this.t;
-            if (this.sprinting || this.tacSprint) {
+    // Sprint door-bash: at speed (> 5.5 m/s — sprint, tac-sprint or slide),
+    // a shut door within 1.25 m in your path bursts wide with no slowdown
+    // and no F press; walked-up doors stay manual ([F]).
+    if (me.veh < 0 && me.alive && me.air === GROUND && !me.downed) {
+      const spd = Math.hypot(this.velX, this.velZ);
+      if (spd > 5.5) {
+        const di = world.nearDoor(me.pos.x, me.pos.z, 1.25);
+        if (di >= 0 && (di !== this.autoDoorIdx || this.t - this.autoDoorAt > 0.8)) {
+          const door = world.doors[di];
+          if (door.state === "closed") {
+            const dx = door.x - me.pos.x;
+            const dz = door.z - me.pos.z;
+            const len = Math.hypot(dx, dz) || 1;
+            if ((this.velX * dx + this.velZ * dz) / (len * spd) > 0.3) {
+              this.autoDoorIdx = di;
+              this.autoDoorAt = this.t;
               this.d.door(di, true);
               audio.doorBurst();
               this.shake = Math.max(this.shake, 0.16); // shoulder punch
               const cp = this.v1.set(door.x, me.pos.y + 1.2, door.z);
               this.d.effects.burst(cp, door.steel ? 0x8a959e : 0x8a6a48, 8, 2.2, 0.06);
               this.d.effects.splinters(cp, this.v2.set(Math.sin(this.yaw), 0.25, Math.cos(this.yaw)).normalize(), door.steel);
-            } else {
-              this.d.door(di);
-              audio.doorCreak(0.85, 0, door.steel);
             }
           }
         }
@@ -2220,13 +2227,23 @@ export class LocalPlayer {
       }
       return;
     }
+    // a melee swing pops a tire outright (40 dmg > 35 hp)
+    const th = raycastTires(this.d.vehicles, eye, this.forward, 2.7, me.veh);
+    if (th) {
+      this.d.marker("hit");
+      this.d.req({ k: "tireHit", v: th.i, w: th.w, dmg: 40, x: th.point.x, y: th.point.y, z: th.point.z });
+      this.d.effects.puff(th.point, 0x2b2b2b, 0.35, 0.55, 0.35, 0.7, 1.8);
+      this.d.audio.meleeHit(0.85, 0, 0);
+      this.meleeRoll = dir * 0.06;
+      return;
+    }
     const di = this.doorTarget();
     if (di >= 0) {
       const door = this.d.world.doors[di];
-      if (!door.steel && door.state === "closed") {
+      if (door.state === "closed") {
         this.v2.set(door.x, me.pos.y + 1.1, door.z);
         this.d.req({
-          k: "doorHit", i: di, dmg: 65,
+          k: "doorHit", i: di, dmg: Math.ceil(door.maxHp / 2) + 1,
           x: this.v2.x, y: this.v2.y, z: this.v2.z,
           dx: this.forward.x, dy: this.forward.y, dz: this.forward.z, lock: true,
         });
@@ -2687,6 +2704,7 @@ export class LocalPlayer {
     const muzzle = this.viewMuzzle.getWorldPosition(new THREE.Vector3());
     const struck = new Map<Actor, { damage: number; head: boolean; pos: THREE.Vector3 }>();
     const vehDmg = new Map<number, { dmg: number; point: THREE.Vector3 }>();
+    const tireDmg = new Map<number, { dmg: number; point: THREE.Vector3; v: number; w: number }>();
     const doorDmg = new Map<number, { dmg: number; x: number; y: number; z: number; dx: number; dy: number; dz: number; lock: boolean }>();
     const ends: [number, number, number][] = [];
     const dir = new THREE.Vector3();
@@ -2767,9 +2785,20 @@ export class LocalPlayer {
             this.d.req({ k: "glass", i: paneIdx, u, v, heavy, dir: [dir.x, dir.y, dir.z] });
           }
         }
-        // vehicle hulls eat bullets outright (the cabin is cover) — the
-        // leaned-out passenger's head past the inset hitbox stays targetable
+        // tires are checked BEFORE the chassis box: a wheel hit pops rubber,
+        // not hull — vehicle hulls still eat bullets outright (cabin cover)
+        const th = raycastTires(this.d.vehicles, origin, dir, best, me.veh);
         const vh = raycastVehicles(this.d.vehicles, origin, dir, best, me.veh);
+        if (th && th.t < best && (!vh || th.t <= vh.t)) {
+          end.copy(origin).addScaledVector(dir, th.t);
+          const tdist = th.point.distanceTo(me.pos);
+          const key = th.i * 4 + th.w;
+          const prevT = tireDmg.get(key);
+          tireDmg.set(key, { dmg: (prevT?.dmg ?? 0) + damageAt(def, tdist) * mult * glassMult, point: th.point, v: th.i, w: th.w });
+          effects.puff(th.point, 0x2b2b2b, 0.3, 0.5, 0.35, 0.7, 1.8);
+          effects.burst(th.point, 0x555049, 4, 2.2, 0.045);
+          break;
+        }
         if (vh && vh.t < best) {
           end.copy(origin).addScaledVector(dir, vh.t);
           const vdist = vh.point.distanceTo(me.pos);
@@ -2843,6 +2872,10 @@ export class LocalPlayer {
     for (const [vi, hit] of vehDmg) {
       if (hit.dmg > 0) this.d.marker("veh");
       this.d.req({ k: "vehHit", v: vi, dmg: hit.dmg, x: hit.point.x, y: hit.point.y, z: hit.point.z });
+    }
+    for (const [, hit] of tireDmg) {
+      if (hit.dmg > 0) this.d.marker("hit");
+      this.d.req({ k: "tireHit", v: hit.v, w: hit.w, dmg: hit.dmg, x: hit.point.x, y: hit.point.y, z: hit.point.z });
     }
     for (const [di, hit] of doorDmg) {
       const res = world.damageDoor(di, hit.dmg, hit.lock);

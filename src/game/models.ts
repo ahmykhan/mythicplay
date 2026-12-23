@@ -1557,10 +1557,11 @@ function vehicleWheel(r: number, w: number) {
   return spin;
 }
 
-function vehicleFinish(group: THREE.Group, spin: THREE.Group[], steer: THREE.Group[], bars: THREE.Group[] = []) {
+function vehicleFinish(group: THREE.Group, spin: THREE.Group[], steer: THREE.Group[], squash: THREE.Group[] = [], bars: THREE.Group[] = []) {
   group.rotation.order = "YXZ";
   group.userData.spin = spin;
   group.userData.steer = steer;
+  group.userData.squash = squash;
   group.userData.bars = bars;
   group.traverse((o) => {
     if (o instanceof THREE.Mesh) {
@@ -1601,20 +1602,25 @@ export function createATV() {
   group.add(body);
   const spin: THREE.Group[] = [];
   const steer: THREE.Group[] = [];
+  const squash: THREE.Group[] = [];
   for (const [x, z, front] of [[0.52, 0.72, true], [-0.52, 0.72, true], [0.52, -0.72, false], [-0.52, -0.72, false]] as const) {
     const w = vehicleWheel(0.34, 0.24);
     // wheels share the charrable material
     (w.children[0] as THREE.Mesh).material = mat;
-    w.position.set(x, 0.34, z);
+    // squash wrapper (never spins): scale.y here flattens a burst tire
+    const sq = new THREE.Group();
+    sq.position.set(x, 0.34, z);
+    sq.add(w);
+    squash.push(sq);
     if (front) {
       const pivot = new THREE.Group();
-      pivot.position.copy(w.position);
-      w.position.set(0, 0, 0);
-      pivot.add(w);
+      pivot.position.copy(sq.position);
+      sq.position.set(0, 0, 0);
+      pivot.add(sq);
       group.add(pivot);
       steer.push(pivot);
     } else {
-      group.add(w);
+      group.add(sq);
     }
     spin.push(w);
   }
@@ -1633,7 +1639,7 @@ export function createATV() {
     bars.add(grip);
   }
   group.add(bars);
-  return vehicleFinish(group, spin, steer, [bars]);
+  return vehicleFinish(group, spin, steer, squash, [bars]);
 }
 
 /** 4-seat soft-top SUV: open window apertures between pillars for lean-outs. */
@@ -1684,19 +1690,23 @@ export function createSUV() {
   group.add(body);
   const spin: THREE.Group[] = [];
   const steer: THREE.Group[] = [];
+  const squash: THREE.Group[] = [];
   for (const [x, z, front] of [[0.82, 1.42, true], [-0.82, 1.42, true], [0.82, -1.42, false], [-0.82, -1.42, false]] as const) {
     const w = vehicleWheel(0.42, 0.3);
     (w.children[0] as THREE.Mesh).material = mat;
-    w.position.set(x, 0.42, z);
+    const sq = new THREE.Group();
+    sq.position.set(x, 0.42, z);
+    sq.add(w);
+    squash.push(sq);
     if (front) {
       const pivot = new THREE.Group();
-      pivot.position.copy(w.position);
-      w.position.set(0, 0, 0);
-      pivot.add(w);
+      pivot.position.copy(sq.position);
+      sq.position.set(0, 0, 0);
+      pivot.add(sq);
       group.add(pivot);
       steer.push(pivot);
     } else {
-      group.add(w);
+      group.add(sq);
     }
     spin.push(w);
   }
@@ -1704,5 +1714,5 @@ export function createSUV() {
   const spare = new THREE.Mesh(paint(new THREE.CylinderGeometry(0.4, 0.4, 0.24, 14).rotateX(Math.PI / 2), 0x171717), mat);
   spare.position.set(0, 0.95, -2.32);
   group.add(spare);
-  return vehicleFinish(group, spin, steer);
+  return vehicleFinish(group, spin, steer, squash);
 }

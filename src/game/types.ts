@@ -93,7 +93,10 @@ export type Ev =
   | { k: "trophy"; id: number; owner: number; x: number; y: number; z: number; veh: number }
   | { k: "trophyHit"; id: number; left: number }
   | { k: "respawn"; id: number; x: number; y: number; z: number }
-  | { k: "doorHit"; i: number; x: number; y: number; z: number; dx: number; dy: number; dz: number; frac: number; broke: boolean; lock: boolean };
+  | { k: "doorHit"; i: number; x: number; y: number; z: number; dx: number; dy: number; dz: number; frac: number; broke: boolean; lock: boolean }
+  | { k: "doorState"; i: number; angle: number; bashed: boolean; broken?: boolean }
+  | { k: "tirePop"; v: number; w: number; x: number; y: number; z: number }
+  | { k: "hitConfirm"; by: number; id: number; armorHit: boolean; armorBreak: boolean; headshot: boolean; killed: boolean };
 
 /** Requests a player sends to the host. */
 export type Req =
@@ -116,7 +119,8 @@ export type Req =
   | { k: "strikeCall"; x: number; z: number; yaw: number }
   | { k: "contractPay"; amt: number; plates: number }
   | { k: "contractFlare"; x: number; y: number; z: number }
-  | { k: "trophy"; x: number; y: number; z: number; veh: number };
+  | { k: "trophy"; x: number; y: number; z: number; veh: number }
+  | { k: "tireHit"; v: number; w: number; dmg: number; x: number; y: number; z: number };
 
 export interface Snapshot {
   mt: number;

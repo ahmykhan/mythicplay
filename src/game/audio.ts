@@ -79,6 +79,7 @@ const ALL_SLOTS = [
   "cash_pickup", "buy_confirm", "contract_accept", "contract_complete", "jet_flyby", "airstrike_brrrt",
   "arena_buzzer", "arena_win", "redeploy_alert", "self_revive_loop", "alert_sense",
   "scanner_sweep", "scanner_ping", "silent_step_on", "pod_deploy", "pod_intercept", "crate_deploy",
+  "tire_pop", "tire_flat_loop",
 ];
 /** Loaded first so combat audio is ready immediately after unlock. */
 const PRIORITY_SLOTS = [
@@ -86,11 +87,11 @@ const PRIORITY_SLOTS = [
   "hit_flesh", "hit_armor", "armor_break", "hit_headshot", "kill_confirm", "squad_wipe",
   "bolt_click", "footstep_concrete", "footstep_dirt", "explosion_close", "explosion_far",
 ];
-const LOOP_SLOTS = new Set(["suv_idle", "suv_rev", "atv_loop", "tire_skid", "fire_loop", "crate_hum", "plane_interior_loop", "plane_exterior_loop", "skydive_wind_loop", "chute_flutter_loop", "self_revive_loop"]);
+const LOOP_SLOTS = new Set(["suv_idle", "suv_rev", "atv_loop", "tire_skid", "tire_flat_loop", "fire_loop", "crate_hum", "plane_interior_loop", "plane_exterior_loop", "skydive_wind_loop", "chute_flutter_loop", "self_revive_loop"]);
 const COMBAT_SLOTS = new Set([
   "gun_ar", "gun_ump", "gun_smg", "gun_shotgun", "gun_sniper", "gun_pistol", "gun_suppressed",
   "hit_flesh", "hit_armor", "armor_break", "hit_headshot", "kill_confirm", "squad_wipe",
-  "explosion_close", "explosion_far", "car_crash",
+  "explosion_close", "explosion_far", "car_crash", "tire_pop",
   "knife_throw", "knife_impact_flesh", "knife_impact_hard", "melee_swing", "melee_hit",
 ]);
 const MAX_COMBAT_VOICES = 24;
@@ -1162,8 +1163,8 @@ export class AudioEngine {
   /* ---------------------------------------------------------------- doors */
 
   /** Sprint-burst door: wood crack + latch snap. */
-  doorBurst(pan = 0) {
-    if (!this.play("door_bash", 0.9, pan, { combat: true })) {
+  doorBurst(pan = 0, vol = 0.9) {
+    if (!this.play("door_bash", vol, pan, { combat: true })) {
       this.burst({ dur: 0.16, gain: 0.45, freq: 900, sweep: 220, pan });
       this.burst({ dur: 0.05, gain: 0.25, freq: 2800, type: "highpass", delay: 0.02, pan });
     }
@@ -1174,6 +1175,19 @@ export class AudioEngine {
     if (!this.play("door_open", vol * 0.55, pan, { rate: steel ? 1.06 : 0.94 })) {
       this.burst({ dur: 0.34, gain: 0.09 * vol, freq: steel ? 900 : 480, sweep: steel ? 1500 : 300, type: "bandpass", q: 7, pan });
     }
+  }
+
+  /** Tire blowout: sharp crack + rushing air. */
+  tirePop(vol = 1, pan = 0) {
+    if (!this.play("tire_pop", vol, pan, { combat: true })) {
+      this.burst({ dur: 0.08, gain: 0.4 * vol, freq: 2600, type: "highpass", pan });
+      this.burst({ dur: 0.28, gain: 0.25 * vol, freq: 1100, sweep: 250, type: "bandpass", q: 1, pan });
+    }
+  }
+
+  /** Driving on a flat: rubber-flop + rim-scrape loop; level follows speed. */
+  tireFlat(level: number, pan = 0) {
+    this.loopBed("tire_flat_loop", level, pan, "tireflat", 0.45);
   }
 
   /** Bullet/explosion strike on a door: woody thock-crack or hollow steel clang. */

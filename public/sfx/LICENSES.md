@@ -11,7 +11,7 @@ recordings are used.
 
 Build note: outbound access to public CC0 hosts (kenney.nl, freesound.org)
 was unavailable from the build environment, so no downloaded CC0 packs were
-used; all 78 slots are original bakes.
+used; all 80 slots are original bakes.
 
 ## Assets
 
@@ -90,8 +90,10 @@ used; all 78 slots are original bakes.
 - `stim_inject` — Original Procedural Acoustic Bake
 - `suv_idle` (loop) — Original Procedural Acoustic Bake
 - `suv_rev` (loop) — Original Procedural Acoustic Bake
+- `tire_flat_loop` (loop) — Original Procedural Acoustic Bake
+- `tire_pop` — Original Procedural Acoustic Bake
 - `tire_skid` (loop) — Original Procedural Acoustic Bake
 - `uav_ping` — Original Procedural Acoustic Bake
 - `weapon_swap` — Original Procedural Acoustic Bake
 
-Total payload: 1288 KB across 78 slots.
+Total payload: 1324 KB across 80 slots.

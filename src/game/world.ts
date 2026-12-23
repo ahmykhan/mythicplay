@@ -96,7 +96,9 @@ export interface Ladder {
   nx: number; nz: number;
 }
 
-const DOOR_OPEN_ANG = 1.85;
+const DOOR_OPEN_ANG = 1.658; // 95°: full F-press swing
+const DOOR_BASH_ANG = 2.007; // 115°: sprint-bash fling
+const DOOR_COLLIDER_OFF = 0.4363; // 25°: a leaf stops blocking past this swing
 const DOOR_WOOD_HP = 110;
 const DOOR_STEEL_HP = 240;
 const doorMat = new THREE.MeshLambertMaterial({ vertexColors: true });
@@ -2672,7 +2674,7 @@ export class World {
         if (d.state === "broken") continue;
         if (d.bashT > 0) {
           d.bashT -= dtc;
-          d.angVel += ((d.angle - d.ang) * 90 - d.angVel * 10) * dtc;
+          d.angVel += ((d.angle - d.ang) * 240 - d.angVel * 22) * dtc;
           d.ang += d.angVel * dtc;
           if (d.bashT <= 0) d.angVel = 0;
         } else {
@@ -2682,6 +2684,10 @@ export class World {
         if (d.shake > 0.02) d.shake = Math.max(0, d.shake - dtc * 3.2);
         const shudder = d.shake > 0.02 ? Math.sin(this.time * 65) * d.shake * 0.05 : 0;
         d.group.rotation.y = d.baseYaw + d.ang + shudder;
+        // the pathing collider follows the swing: a leaf blocks only while
+        // it still covers the doorway (within 25° of shut) — broken never does
+        const blocked = Math.abs(d.ang) <= DOOR_COLLIDER_OFF;
+        d.collider.maxY = blocked ? d.baseY + d.leafH + 0.25 : d.collider.minY - 1;
         d.amount = d.angle !== 0 ? clamp(Math.abs(d.ang / d.angle), 0, 1.3) : 0;
       }
     }
@@ -2747,12 +2753,24 @@ export class World {
     }
   }
 
-  /** Snapshot encoding: 0 closed, 1 ajar, 2 open, 3 broken, 4 bashed-open (outward). */
+  /** Snapshot encoding (sign only; the doorState event carries the exact
+   *  angle): 0 closed, 1 ajar, 2 open-inward, 3 broken, 4 open-outward. */
   doorFlag(d: Door): number {
     if (d.state === "broken") return 3;
     if (d.state === "ajar") return 1;
-    if (d.state === "open") return d.angle === d.inAngle ? 2 : 4;
+    if (d.state === "open") return Math.sign(d.angle) === Math.sign(d.inAngle) ? 2 : 4;
     return 0;
+  }
+
+  /** Swing sign that flings a leaf AWAY from (px,pz): the free edge ends on
+   *  the far side of the wall plane from the player. Falls back to the
+   *  leaf's inward swing when the player stands in the doorway plane. */
+  private awayAngle(d: Door, px: number, pz: number, mag: number) {
+    const nx = Math.sin(d.baseYaw);
+    const nz = Math.cos(d.baseYaw);
+    const side = (px - d.group.position.x) * nx + (pz - d.group.position.z) * nz;
+    const sign = side > 0.02 ? 1 : side < -0.02 ? -1 : Math.sign(d.inAngle) || 1;
+    return sign * mag;
   }
 
   private applyDoorState(d: Door, state: DoorState) {
@@ -2776,14 +2794,24 @@ export class World {
     }
   }
 
-  setDoor(i: number, open: boolean) {
+  setDoor(i: number, open: boolean, px?: number, pz?: number) {
+    const d = this.doors[i];
+    if (!d || d.state === "broken") return;
+    if (open && px !== undefined && pz !== undefined) {
+      d.angle = this.awayAngle(d, px, pz, DOOR_OPEN_ANG);
+      if (d.partner >= 0 && this.doors[d.partner]) {
+        const p = this.doors[d.partner];
+        p.angle = this.awayAngle(p, px, pz, DOOR_OPEN_ANG);
+      }
+    }
     this.setDoorBoth(i, open ? "open" : "closed");
   }
 
-  toggleDoor(i: number) {
+  toggleDoor(i: number, px?: number, pz?: number) {
     const d = this.doors[i];
     if (!d || d.state === "broken") return;
-    this.setDoorBoth(i, d.state === "closed" ? "open" : "closed");
+    if (d.state === "closed") this.setDoor(i, true, px, pz);
+    else this.setDoorBoth(i, "closed");
   }
 
   /** Crouch-peek: ease a closed leaf ajar (~25°); release closes it again. */
@@ -2798,18 +2826,39 @@ export class World {
    * Sprint bash: spring-fling a closed leaf open (paired doubles burst
    * outward together). Returns true when the door was shut and burst.
    */
-  bashDoor(i: number): boolean {
+  bashDoor(i: number, px?: number, pz?: number): boolean {
     const d = this.doors[i];
     if (!d || d.state !== "closed") return false;
     const leaves = d.partner >= 0 ? [d, this.doors[d.partner]] : [d];
     for (const leaf of leaves) {
       if (!leaf) continue;
-      if (leaf.partner >= 0) leaf.angle = -leaf.inAngle;
+      leaf.angle =
+        px !== undefined && pz !== undefined
+          ? this.awayAngle(leaf, px, pz, DOOR_BASH_ANG)
+          : -Math.sign(leaf.inAngle || 1) * DOOR_BASH_ANG;
       this.applyDoorState(leaf, "open");
-      leaf.angVel = leaf.angle * 9;
-      leaf.bashT = 0.55;
+      leaf.angVel = leaf.angle * 7;
+      leaf.bashT = 0.3;
     }
     return true;
+  }
+
+  /** Apply the host's exact door verdict (doorState event): the swing angle
+   *  is authoritative and ahead of the coarse snapshot flags. */
+  setDoorExact(i: number, angle: number, bashed: boolean, broken?: boolean) {
+    const d = this.doors[i];
+    if (!d) return;
+    if (broken) {
+      this.breakDoor(i);
+      return;
+    }
+    if (d.state === "broken") return;
+    d.angle = angle;
+    this.applyDoorState(d, Math.abs(angle) > 0.01 ? "open" : "closed");
+    if (bashed && Math.abs(angle) > 0.01) {
+      d.angVel = angle * 7;
+      d.bashT = 0.3;
+    }
   }
 
   /** Apply a snapshot door flag (engine receiveSnapshot path). */
@@ -2818,8 +2867,16 @@ export class World {
     if (!d) return;
     if (flag === 3) { this.breakDoor(i); return; }
     if (d.state === "broken") return;
-    d.angle = flag === 4 ? -d.inAngle : d.inAngle;
-    this.applyDoorState(d, flag === 2 || flag === 4 ? "open" : flag === 1 ? "ajar" : "closed");
+    const want: DoorState = flag === 2 || flag === 4 ? "open" : flag === 1 ? "ajar" : "closed";
+    if (want === "open") {
+      // flags encode swing DIRECTION only: keep the exact magnitude a
+      // doorState event already delivered (bashed leaves rest at 115°)
+      const sgn = flag === 4 ? -Math.sign(d.inAngle || 1) : Math.sign(d.inAngle || 1);
+      if (d.state !== "open" || Math.sign(d.angle) !== sgn || d.angle === 0) {
+        d.angle = sgn * DOOR_OPEN_ANG;
+      }
+    }
+    this.applyDoorState(d, want);
   }
 
   /** Blow a leaf off its hinges: slab hidden, collider permanently gone. */

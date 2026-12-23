@@ -188,7 +188,7 @@ export class Match {
   }
 
   damage(target: Actor, amount: number, by: Actor | null, head: boolean, weapon: string, piercing = false) {
-    if (this.over || !target.alive || target.air === PLANE) return;
+    if (this.over || !target.alive || target.air === PLANE || target.invulnerable) return;
     if (this.inCountdown(target) || (by && this.inCountdown(by))) return; // gates still locked
     if (by && by !== target && by.team === target.team) return;
     if (head && target.helmet) amount *= 0.65;
@@ -214,6 +214,16 @@ export class Match {
         x: at.x, y: at.y, z: at.z,
         dx: (target.pos.x - by.pos.x) * inv, dz: (target.pos.z - by.pos.z) * inv,
         head, broke: armorBefore > 0 && target.armor <= 0,
+      });
+    }
+    if (by && by !== target) {
+      // attacker confirmation: own hitmarker feedback (the victim's hp/armor
+      // ride the regular snapshot, as always)
+      this.d.emit({
+        k: "hitConfirm", by: by.id, id: target.id,
+        armorHit: absorbed > 0,
+        armorBreak: armorBefore > 0 && target.armor <= 0 && absorbed > 0,
+        headshot: head, killed: target.hp <= 0,
       });
     }
     if (target.hp > 0) return;
@@ -365,7 +375,7 @@ export class Match {
     if (r.k === "hit") {
       const t = this.d.actors[r.t];
       const def = WEAPONS[WEAPON_ORDER[r.w]];
-      if (t && def && a.air === GROUND) this.damage(t, clamp(r.dmg, 0, 300), a, r.head, r.weapon ?? def.name);
+      if (t && def && a.air !== PLANE) this.damage(t, clamp(r.dmg, 0, 300), a, r.head, r.weapon ?? def.name);
     } else if (r.k === "knifeHit") {
       // throwing-knife impact: host-authoritative and completely silent — no
       // shot event and no lastShot stamp, so no red firing dot ever appears.
@@ -443,7 +453,7 @@ export class Match {
       if (d && d.state !== "broken" && Math.hypot(d.x - a.pos.x, d.z - a.pos.z) < 5) {
         if (r.loud) {
           // deliberate breach: fling it open and alert bots within 22m to the noise
-          if (d.state === "closed" && !this.d.world.bashDoor(r.i)) this.d.world.setDoor(r.i, true);
+          if (d.state === "closed" && !this.d.world.bashDoor(r.i, a.pos.x, a.pos.z)) this.d.world.setDoor(r.i, true, a.pos.x, a.pos.z);
           const at = new THREE.Vector3(d.x, a.pos.y, d.z);
           if (a.silentT <= 0) {
             for (const b of this.bots.values()) {
@@ -452,7 +462,9 @@ export class Match {
           }
         } else if (r.ajar) {
           this.d.world.setDoorAjar(r.i, true);
-        } else this.d.world.toggleDoor(r.i);
+        } else this.d.world.toggleDoor(r.i, a.pos.x, a.pos.z);
+        // unified door verdict: every peer converges on this exact swing
+        this.d.emit({ k: "doorState", i: r.i, angle: d.open ? d.angle : 0, bashed: !!r.loud && d.state === "open" });
       }
     } else if (r.k === "glass") {
       // host-authoritative stage transition (bullet crack/break, grenade, body crash);
@@ -478,12 +490,23 @@ export class Match {
       if (d && d.state !== "broken" && a.pos.distanceTo(this.tmpV.set(r.x, r.y, r.z)) < 160) {
         const res = this.d.world.damageDoor(r.i, clamp(r.dmg, 0, 250), !!r.lock);
         this.d.emit({ k: "doorHit", i: r.i, x: r.x, y: r.y, z: r.z, dx: r.dx, dy: r.dy, dz: r.dz, frac: res.frac, broke: res.broke, lock: res.lock });
+        if (res.broke) this.d.emit({ k: "doorState", i: r.i, angle: 0, bashed: false, broken: true });
       }
     } else if (r.k === "vehHit") {
       // host owns hull HP: validate loosely (range + sane damage), then apply
       const v = this.d.vehicles[r.v];
       if (v && !v.exploded && a.pos.distanceTo(v.pos) < 320) {
         if (v.applyDamage(clamp(r.dmg, 0, 250))) this.explodeVehicle(r.v, a);
+      }
+    } else if (r.k === "tireHit") {
+      // host owns tire health: a pop broadcasts so every peer squashes the wheel
+      const v = this.d.vehicles[r.v];
+      const w = Math.round(r.w);
+      if (v && !v.exploded && w >= 0 && w <= 3 && a.pos.distanceTo(v.pos) < 320) {
+        if (v.damageTire(w, clamp(r.dmg, 0, 250))) {
+          v.tireWorld(w, this.tmpV);
+          this.d.emit({ k: "tirePop", v: r.v, w, x: this.tmpV.x, y: this.tmpV.y, z: this.tmpV.z });
+        }
       }
     } else if (r.k === "fieldUse") {
       this.useField(a);
@@ -1359,7 +1382,11 @@ export class Match {
       mt,
       a: this.d.actors.map((a) => a.pack(mt)),
       z: [z.current.x, z.current.z, z.current.r, z.next.x, z.next.z, z.next.r, z.shrinking ? 1 : 0, z.finished ? 1 : 0, Math.max(0, z.timer)],
-      v: this.d.vehicles.map((v) => [v.pos.x, v.pos.z, v.yaw, v.driverId, v.speed, Math.round(v.pos.y * 100) / 100, Math.round(v.hp), Math.round(v.fuel)]),
+      v: this.d.vehicles.map((v) => [
+        v.pos.x, v.pos.z, v.yaw, v.driverId, v.speed, Math.round(v.pos.y * 100) / 100, Math.round(v.hp), Math.round(v.fuel),
+        Math.round(v.tireHp[0]), Math.round(v.tireHp[1]), Math.round(v.tireHp[2]), Math.round(v.tireHp[3]),
+        (v.flat[0] ? 1 : 0) | (v.flat[1] ? 2 : 0) | (v.flat[2] ? 4 : 0) | (v.flat[3] ? 8 : 0),
+      ]),
       d: this.d.world.doors.map((d) => this.d.world.doorFlag(d)),
     };
   }
