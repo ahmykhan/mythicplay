@@ -233,6 +233,8 @@ export interface HudState {
   canJump: boolean;
   chuteReady: boolean;
   vehicle: "enter" | "driving" | null;
+  /** contextual enter prompt: "[E] DRIVE" (driver free) / "[E] DRIVE · [F] RIDE" / "[F] RIDE" (driver taken) */
+  vehiclePrompt: string | null;
   speed: number;
   /** sprint is locked on by tapping Shift */
   sprintLock: boolean;
@@ -241,6 +243,8 @@ export interface HudState {
   doorPrompt: string | null;
   /** "[F] OPEN SUPPLY CRATE" while standing at an unopened crate, else null */
   cratePrompt: string | null;
+  /** "[F] SOUND HORN" / "[F] BRAKE TRAIN" / "[F] REFILL AMMO" while at a train lever/station */
+  trainPrompt: string | null;
   /** "[F] USE ASCENDER" / "[F] RIDE ZIPLINE" / "[Space] DETACH" traversal prompt, else null */
   zipPrompt: string | null;
   /** ground-weapon card while aiming at one on the floor, else null */

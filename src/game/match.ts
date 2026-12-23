@@ -36,6 +36,7 @@ import { BURN_TIME, DISABLED_FRAC, raycastVehicles, type Vehicle } from "./vehic
 import type { Ev, MatchSetup, Req, Snapshot } from "./types";
 import { TAU, clamp, mulberry32, rand } from "./utils";
 import type { World } from "./world";
+import { AMMO_LOCAL, BUY_LOCAL, CAR_LENGTHS, FLATBED_CRATE_LOCAL, LEVER_BRAKE, LEVER_HORN, TrainSim, fromCarLocal, trainCarLocal, type RailFrame } from "./train";
 import {
   AIRSPACE_CD, BINOC_RANGE, DRONE_ALT, DRONE_DUR, DRONE_HP, JET_WARN_S, LOADOUT_CRUSH_DMG,
   LOADOUT_DESCENT_S, MORTAR_DMG, MORTAR_LIFE_S, MORTAR_RADIUS, MORTAR_VEH_DMG,
@@ -111,9 +112,18 @@ export class Match {
   private readonly landAnnounced = new Set<number>();
   /** actors currently on a cable (motor-noise hear edge detection) */
   private readonly zipHeard = new Set<number>();
+  /** host-authoritative freight train (synced to clients as track arc `ts`) */
+  readonly train: TrainSim;
+  private readonly trainHitCd = new Map<number, number>();
+  private trainHornCd = 0;
+  private lastZonePhase = 0;
+  private readonly trainFrame: RailFrame = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 };
+  private readonly trainPt = { x: 0, y: 0, z: 0 };
+  private readonly trainLoc = { x: 0, y: 0, z: 0 };
 
   constructor(d: Deps) {
     this.d = d;
+    this.train = new TrainSim(d.world.railPath);
     const { setup, world, cfg, actors } = d;
     const rng = mulberry32(setup.seed ^ 0x51ab);
     this.window = jumpWindow(setup.path);
@@ -714,6 +724,27 @@ export class Match {
         c.used.add(a.id);
         this.d.emit({ k: "crateRefill", id: a.id, crate: r.id });
       }
+    } else if (r.k === "trainHorn") {
+      this.train.frame(0, this.trainFrame);
+      if (this.time >= this.trainHornCd) {
+        fromCarLocal(this.trainFrame, LEVER_HORN.x, LEVER_HORN.y, LEVER_HORN.z, this.trainPt);
+        if (a.pos.distanceTo(this.tmpV.set(this.trainPt.x, this.trainPt.y, this.trainPt.z)) < 3.2) {
+          this.trainHornCd = this.time + 1.2;
+          this.d.emit({ k: "trainHorn", x: this.trainFrame.x, y: this.trainFrame.y + 3.2, z: this.trainFrame.z });
+        }
+      }
+    } else if (r.k === "trainBrake") {
+      this.train.frame(0, this.trainFrame);
+      fromCarLocal(this.trainFrame, LEVER_BRAKE.x, LEVER_BRAKE.y, LEVER_BRAKE.z, this.trainPt);
+      if (a.pos.distanceTo(this.tmpV.set(this.trainPt.x, this.trainPt.y, this.trainPt.z)) < 3.2) {
+        this.train.brake = !this.train.brake;
+        this.d.emit({ k: "trainBrakeSfx", on: this.train.brake, x: this.trainFrame.x, y: this.trainFrame.y + 2, z: this.trainFrame.z });
+      }
+    } else if (r.k === "trainAmmo") {
+      this.train.carPoint(AMMO_LOCAL.car, AMMO_LOCAL.x, AMMO_LOCAL.y + 0.6, AMMO_LOCAL.z, this.trainPt);
+      if (a.pos.distanceTo(this.tmpV.set(this.trainPt.x, this.trainPt.y, this.trainPt.z)) < 3.4) {
+        this.d.emit({ k: "trainAmmo", id: a.id });
+      }
     } else if (r.k === "mend") {
       if (a.perk2 === "rapidmend") a.lastHurt = this.time - 6; // plate finished: regen bypass
     } else if (r.k === "airdrop") {
@@ -792,9 +823,13 @@ export class Match {
   /** Buy Station purchase: host validates station range, wallet and conditions. */
   private buyItem(a: Actor, item: BuyItemId, _x?: number, _z?: number, _yaw?: number) {
     const fail = (reason: string) => this.d.emit({ k: "buyFail", id: a.id, item, reason });
-    const nearStation = BUY_STATIONS.some(
+    const nearFixed = BUY_STATIONS.some(
       (s) => Math.hypot(s.x - a.pos.x, s.z - a.pos.z) < 4.5 && Math.abs(a.pos.y - this.d.world.getHeight(s.x, s.z)) < 4,
     );
+    // mobile buy station inside the moving tactical boxcar
+    this.train.carPoint(BUY_LOCAL.car, BUY_LOCAL.x, BUY_LOCAL.y + 0.5, BUY_LOCAL.z, this.trainPt);
+    const nearStation = nearFixed ||
+      (Math.hypot(this.trainPt.x - a.pos.x, this.trainPt.z - a.pos.z) < 4.6 && Math.abs(a.pos.y - this.trainPt.y) < 4);
     if (!nearStation) return fail("No Buy Station here");
     const price = BUY_PRICES[item];
     if (a.cash < price) return fail("Not enough cash");
@@ -1268,7 +1303,7 @@ export class Match {
         end.y += rand(-0.5, 1.1);
         end.z += rand(-miss, miss);
         const dir = end.sub(m).normalize();
-        const stop = this.d.world.raycast(m, dir, range + rand(3, 12));
+        const stop = this.d.world.raycast(m, dir, range + rand(3, 12), 0, true); // bot fire passes fences
         end.copy(m).addScaledVector(dir, stop);
       }
       ends.push([end.x, end.y, end.z]);
@@ -1282,8 +1317,68 @@ export class Match {
     if (hit) this.damage(target, damage * dmgMult, a, false, WEAPONS[weapon].name);
   };
 
+  /** Freight train: advance the consist, keep the flatbed legendary crate
+   *  posed, refresh it once per circle, and strike anyone standing in the
+   *  locomotive's path (warning horn + knockback/crush damage). */
+  private trainTick(dt: number) {
+    const tr = this.train;
+    tr.update(dt);
+    const pk = this.d.pickups;
+    if (pk && pk.trainCrateId >= 0) {
+      const f = tr.frame(1, this.trainFrame);
+      fromCarLocal(f, FLATBED_CRATE_LOCAL.x, FLATBED_CRATE_LOCAL.y, FLATBED_CRATE_LOCAL.z, this.trainPt);
+      pk.moveCrate(pk.trainCrateId, this.trainPt.x, this.trainPt.y, this.trainPt.z, f.yaw);
+    }
+    const phase = this.d.zone.phaseIndex;
+    if (phase !== this.lastZonePhase) {
+      this.lastZonePhase = phase;
+      if (pk && pk.trainCrateId >= 0 && pk.crates[pk.trainCrateId]?.open) {
+        pk.resetCrate(pk.trainCrateId);
+        this.d.emit({ k: "crateReset", id: pk.trainCrateId });
+      }
+    }
+    if (this.over || tr.speed < 3) return;
+    const f = tr.frame(0, this.trainFrame);
+    fromCarLocal(f, 0, 1.1, CAR_LENGTHS[0] / 2, this.trainPt);
+    const fx = Math.sin(f.yaw), fz = Math.cos(f.yaw);
+    const rx = Math.cos(f.yaw), rz = -Math.sin(f.yaw);
+    const loc = this.trainLoc;
+    for (const a of this.d.actors) {
+      if (!a.alive || a.veh >= 0 || a.air === PLANE) continue;
+      // riders aboard the consist are never "in front of the loco"
+      trainCarLocal(tr, 0, a.pos.x, a.pos.y, a.pos.z, loc);
+      if (Math.abs(loc.x) < 1.7 && Math.abs(loc.z) < CAR_LENGTHS[0] / 2 + 0.4 && loc.y > -0.6 && loc.y < 4.4) continue;
+      const relX = a.pos.x - this.trainPt.x, relZ = a.pos.z - this.trainPt.z;
+      const along = relX * fx + relZ * fz;
+      const lat = relX * rx + relZ * rz;
+      if (along < -0.4 || along > 3.4 || Math.abs(lat) > 1.7) continue;
+      if (Math.abs(a.pos.y - this.trainPt.y) > 3.2) continue;
+      const cd = this.trainHitCd.get(a.id) ?? -10;
+      if (this.time - cd < 3) continue;
+      this.trainHitCd.set(a.id, this.time);
+      if (this.time >= this.trainHornCd) {
+        this.trainHornCd = this.time + 1.6;
+        this.d.emit({ k: "trainHorn", x: f.x, y: f.y + 2.5, z: f.z });
+      }
+      this.damage(a, 45, null, false, "Train");
+      const side = lat >= 0 ? 1 : -1;
+      let pushX = fx + rx * side * 0.45;
+      let pushZ = fz + rz * side * 0.45;
+      const pinv = 1 / Math.max(0.5, Math.hypot(pushX, pushZ));
+      pushX *= pinv; pushZ *= pinv;
+      if (a.bot) {
+        a.pos.x += pushX * 2.4;
+        a.pos.z += pushZ * 2.4;
+        a.pos.y += 0.4;
+      } else {
+        this.d.emit({ k: "trainHit", id: a.id, dx: pushX, dz: pushZ });
+      }
+    }
+  }
+
   update(dt: number, mt: number) {
     this.time = mt;
+    this.trainTick(dt);
     // redeploy balloons re-inflate on the host clock
     for (const b of this.d.world.balloons) {
       if (!b.ready && this.time >= b.readyAt) {
@@ -1699,6 +1794,7 @@ export class Match {
         (v.flat[0] ? 1 : 0) | (v.flat[1] ? 2 : 0) | (v.flat[2] ? 4 : 0) | (v.flat[3] ? 8 : 0),
       ]),
       d: this.d.world.doors.map((d) => this.d.world.doorFlag(d)),
+      ts: [this.train.s, Math.round(this.train.speed * 100) / 100, this.train.brake ? 1 : 0],
     };
   }
 }

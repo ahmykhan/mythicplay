@@ -521,6 +521,91 @@ function droneHumLoop(name) {
   return normalize(loopXfade(out, dur, xf), -11);
 }
 
+function trainChugLoop(name) {
+  const r = mulberry(hashStr(name));
+  const dur = 1.6;
+  const xf = 0.3;
+  const N = secs(dur + xf);
+  const out = new Float32Array(N);
+  const w = white(r, N);
+  const br = brown(r, N);
+  const pk = pink(r, N);
+  // diesel rumble bed: brown-noise body + firing fundamental + exhaust formant
+  seg(out, flat(lp(br, 240), 0.05), 0, 0.9);
+  seg(out, flat(sineConst(47, dur + xf, { attack: 0.05, tau: 1e9 }), 0.05), 0, 0.55);
+  seg(out, flat(bp(lp(br, 700), 210, 1.2), 0.05), 0, 0.4);
+  // steel roller rumble
+  seg(out, flat(bp(pk, 320, 0.8), 0.05), 0, 0.55);
+  seg(out, flat(lp(pk, 1400), 0.05), 0, 0.14);
+  seg(out, flat(bp(w, 1900, 0.7), 0.05), 0, 0.05);
+  // rail-joint clack-clack: bogie pairs (two joints per 1.6 s loop)
+  for (const t0 of [0.02, 0.82]) {
+    tick(out, r, { at: t0, f: 900, q: 1.1, dur: 0.05, g: 0.95 });
+    tick(out, r, { at: t0 + 0.11, f: 740, q: 1.1, dur: 0.05, g: 0.8 });
+    tick(out, r, { at: t0, f: 2600, q: 2.2, dur: 0.03, g: 0.5 });
+    tick(out, r, { at: t0 + 0.11, f: 2250, q: 2.2, dur: 0.03, g: 0.42 });
+    thud(out, r, { at: t0, f: 150, dur: 0.14, g: 0.5 });
+    thud(out, r, { at: t0 + 0.11, f: 130, dur: 0.12, g: 0.4 });
+  }
+  // exhaust chug pulsation (~9.4 Hz) over the whole bed
+  for (let i = 0; i < N; i++) {
+    const t = i / SR;
+    const chug = 0.8 + 0.2 * Math.sin(TAU * 9.4 * t) + 0.07 * Math.sin(TAU * 18.8 * t + 1.3);
+    out[i] *= chug;
+  }
+  return normalize(loopXfade(out, dur, xf), -8);
+}
+
+function waterfallLoop(name) {
+  const r = mulberry(hashStr(name));
+  const dur = 2.0;
+  const xf = 0.35;
+  const N = secs(dur + xf);
+  const out = new Float32Array(N);
+  const pk = pink(r, N);
+  const br = brown(r, N);
+  const w = white(r, N);
+  // deep cascading roar: pink-noise body + brown sub-rumble, broadband rush
+  // on top, airy mist hiss above — slow surge so the falls breathe.
+  seg(out, flat(lp(pk, 520), 0.05), 0, 0.95);
+  seg(out, flat(lp(br, 230), 0.05), 0, 0.75);
+  seg(out, flat(bp(pk, 880, 0.55), 0.05), 0, 0.55);
+  seg(out, flat(lp(w, 3200), 0.05), 0, 0.3);
+  seg(out, flat(bp(w, 4300, 0.45), 0.05), 0, 0.16); // mist spray air
+  seg(out, flat(bp(pk, 2100, 0.8), 0.05), 0, 0.22);
+  for (let i = 0; i < N; i++) {
+    const t = i / SR;
+    out[i] *= 0.86 + 0.14 * Math.sin(TAU * 1.5 * t) + 0.05 * Math.sin(TAU * 3.7 * t + 1.2);
+  }
+  return normalize(loopXfade(out, dur, xf), -9);
+}
+
+function fountainLoop(name) {
+  const r = mulberry(hashStr(name));
+  const dur = 1.6;
+  const xf = 0.25;
+  const N = secs(dur + xf);
+  const out = new Float32Array(N);
+  const pk = pink(r, N);
+  const w = white(r, N);
+  // stone-basin splash bed: soft pink wash + bright trickle band
+  seg(out, flat(lp(pk, 1300), 0.05), 0, 0.42);
+  seg(out, flat(bp(pk, 2600, 0.7), 0.05), 0, 0.3);
+  seg(out, flat(bp(w, 3800, 0.6), 0.05), 0, 0.16);
+  seg(out, flat(lp(w, 2400), 0.05), 0, 0.1);
+  // bubbling droplets: short resonant ticks scattered through the loop
+  for (let i = 0; i < 46; i++) {
+    const at = r() * (dur + 0.1);
+    tick(out, r, { at, f: 1600 + r() * 3400, q: 5 + r() * 4, dur: 0.03 + r() * 0.03, g: 0.25 + r() * 0.4 });
+  }
+  // occasional plip drops into the basin
+  for (const t0 of [0.18, 0.71, 1.23]) {
+    thud(out, r, { at: t0, f: 1500 + r() * 500, dur: 0.055, g: 0.4 });
+    tick(out, r, { at: t0 + 0.012, f: 3200, q: 4, dur: 0.03, g: 0.3 });
+  }
+  return normalize(loopXfade(out, dur, xf), -12);
+}
+
 function planeInteriorLoop(name) {
   const r = mulberry(hashStr(name));
   const dur = 6;
@@ -1282,6 +1367,53 @@ self_revive_loop: () => selfReviveLoop("self_revive_loop"),
     thud(o, r, { at: 0.12, f: 140, dur: 0.08, g: 0.35 });          // settling knock
   }),
   drone_hum_loop: () => droneHumLoop("drone_hum_loop"),
+  train_chug_loop: () => trainChugLoop("train_chug_loop"),
+  waterfall_loop: () => waterfallLoop("waterfall_loop"),
+  fountain_loop: () => fountainLoop("fountain_loop"),
+  train_horn: () => oneShot("train_horn", 1.45, (o, r) => {
+    const w = white(r, secs(1.45));
+    // multi-tone airhorn chord (cluster of brass fundamentals + harmonics),
+    // fast attack, sustained blast, ~0.4 s release
+    const freqs = [185.0, 233.1, 311.1, 466.2];
+    const gains = [0.62, 0.85, 0.7, 0.45];
+    for (let fi = 0; fi < freqs.length; fi++) {
+      const f = freqs[fi], fg = gains[fi];
+      for (const [g, m] of [[1, 1], [2, 0.42], [3, 0.2], [0.5, 0.3]]) {
+        const partial = new Float32Array(o.length);
+        for (let i = 0; i < o.length; i++) {
+          const t = i / SR;
+          const atk = Math.min(1, t / 0.07);
+          const rel = t > 1.02 ? Math.max(0, (1.45 - t) / 0.43) : 1;
+          const sag = 1 - 0.012 * Math.max(0, (t - 1.02) / 0.43); // pitch sag on release
+          partial[i] = Math.sin(TAU * f * m * sag * t) * atk * rel * rel;
+        }
+        seg(o, partial, 0, fg * g);
+      }
+    }
+    seg(o, env(bp(w, 900, 0.8), { attack: 0.05, tau: 0.9 }), 0, 0.1); // breath
+    const d = drive(o, 1.35);
+    for (let i = 0; i < o.length; i++) o[i] = o[i] * 0.55 + d[i] * 0.6;
+  }),
+  train_brake: () => oneShot("train_brake", 0.9, (o, r) => {
+    const w = white(r, secs(0.9));
+    // wheel/brake-shoe screech: gliding dissonant partials with vibrato
+    for (const [mul, g] of [[1, 0.75], [1.51, 0.4], [2.27, 0.22]]) {
+      const partial = new Float32Array(o.length);
+      let phase = 0;
+      for (let i = 0; i < o.length; i++) {
+        const t = i / SR;
+        const f = (t < 0.38 ? 2450 + 800 * (t / 0.38) : 3250 - 1400 * ((t - 0.38) / 0.52)) * mul;
+        const vib = 1 + 0.018 * Math.sin(TAU * 13 * t + mul * 2);
+        phase += (TAU * f * vib) / SR;
+        const envv = Math.min(1, t / 0.06) * (t > 0.62 ? Math.max(0, (0.9 - t) / 0.28) : 1);
+        partial[i] = Math.sin(phase) * envv;
+      }
+      seg(o, partial, 0, g);
+    }
+    seg(o, env(bp(w, 2700, 3), { attack: 0.04, tau: 0.55 }), 0, 0.5);   // screech body noise
+    seg(o, env(hp(w, 4200), { attack: 0.3, tau: 0.16 }), 0.18, 0.55);    // air-release hiss burst
+    thud(o, r, { at: 0.03, f: 140, dur: 0.16, g: 0.6 });                 // brake shoes bite
+  }),
   radio_squelch: () => oneShot("radio_squelch", 0.22, (o, r) => {
     const w = white(r, secs(0.22));
     // headset squelch tail: gated static burst with click edges
@@ -1329,7 +1461,7 @@ self_revive_loop: () => selfReviveLoop("self_revive_loop"),
   }),
 };
 
-const LOOPS = new Set(["suv_idle", "suv_rev", "atv_loop", "tire_skid", "tire_flat_loop", "low_hp_breath_loop", "fire_loop", "crate_hum", "plane_interior_loop", "plane_exterior_loop", "skydive_wind_loop", "chute_flutter_loop", "zip_motor_loop", "drone_hum_loop"]);
+const LOOPS = new Set(["suv_idle", "suv_rev", "atv_loop", "tire_skid", "tire_flat_loop", "low_hp_breath_loop", "fire_loop", "crate_hum", "plane_interior_loop", "plane_exterior_loop", "skydive_wind_loop", "chute_flutter_loop", "zip_motor_loop", "drone_hum_loop", "train_chug_loop", "waterfall_loop", "fountain_loop"]);
 const SLOTS = Object.keys(RENDERERS).sort();
 
 /* ------------------------------------------------------------------ output */

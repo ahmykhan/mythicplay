@@ -779,3 +779,117 @@ export function reticleTexture(kind: "dot" | "holo" | "2x" | "mil"): THREE.Canva
   reticleCache.set(kind, tex);
   return tex;
 }
+
+/**
+ * Chain-link diamond wire mesh: transparent ground, bright woven wires.
+ * Used with alphaTest 0.45 + DoubleSide — crisp see-through fence panels
+ * whose colliders carry `bullet: false` (solid to movement, open to fire).
+ */
+export const chainlinkTexture = () =>
+  make(128, (g, s) => {
+    g.clearRect(0, 0, s, s);
+    const step = 16;
+    g.lineWidth = 3;
+    for (const dir of [1, -1]) {
+      g.strokeStyle = "rgba(214,222,228,0.98)";
+      g.beginPath();
+      for (let k = -s; k <= 2 * s; k += step) {
+        g.moveTo(k, 0);
+        g.lineTo(k + dir * s, s);
+      }
+      g.stroke();
+      // darker weave shadow offset by 1px sells the woven-wire read
+      g.strokeStyle = "rgba(90,100,108,0.85)";
+      g.lineWidth = 1;
+      g.beginPath();
+      for (let k = -s; k <= 2 * s; k += step) {
+        g.moveTo(k + 2, 0);
+        g.lineTo(k + 2 + dir * s, s);
+      }
+      g.stroke();
+      g.lineWidth = 3;
+    }
+    // knot dots at crossings
+    g.fillStyle = "rgba(226,233,238,1)";
+    for (let y = 0; y <= s; y += step / 2) {
+      for (let x = (y % step === 0 ? 0 : step / 2); x <= s; x += step) {
+        g.beginPath();
+        g.arc(x, y, 1.6, 0, Math.PI * 2);
+        g.fill();
+      }
+    }
+  });
+
+/**
+ * Waterfall sheet: vertical foam streaks over a translucent blue body,
+ * alpha fading at the side edges (wraps vertically by scrolling offset).
+ */
+export const waterfallTexture = () =>
+  make(256, (g, s) => {
+    g.clearRect(0, 0, s, s);
+    // body
+    const body = g.createLinearGradient(0, 0, 0, s);
+    body.addColorStop(0, "rgba(170,220,235,0.55)");
+    body.addColorStop(0.7, "rgba(150,210,232,0.72)");
+    body.addColorStop(1, "rgba(225,246,250,0.92)");
+    g.fillStyle = body;
+    g.fillRect(0, 0, s, s);
+    // streaks
+    for (let i = 0; i < 340; i++) {
+      const x = Math.random() * s;
+      const w = 1 + Math.random() * 3.2;
+      const a = 0.12 + Math.random() * 0.55;
+      const y0 = Math.random() * s * 0.4;
+      const len = s * (0.45 + Math.random() * 0.55);
+      g.fillStyle = `rgba(255,255,255,${a})`;
+      g.fillRect(x, y0 - len * 0.3, w, len);
+      g.fillStyle = `rgba(190,228,242,${a * 0.7})`;
+      g.fillRect(x + w + 1, y0, Math.max(1, w * 0.6), len * 0.8);
+    }
+    // foam bursts clustered toward the bottom third
+    for (let i = 0; i < 260; i++) {
+      const x = Math.random() * s;
+      const y = s * 0.62 + Math.random() * s * 0.38;
+      const r = 1 + Math.random() * 4;
+      g.fillStyle = `rgba(255,255,255,${0.25 + Math.random() * 0.6})`;
+      g.beginPath();
+      g.arc(x, y, r, 0, Math.PI * 2);
+      g.fill();
+    }
+    // feather the side edges so the sheet melts into the cliff
+    const edge = g.createLinearGradient(0, 0, s, 0);
+    edge.addColorStop(0, "rgba(0,0,0,1)");
+    edge.addColorStop(0.16, "rgba(0,0,0,0)");
+    edge.addColorStop(0.84, "rgba(0,0,0,0)");
+    edge.addColorStop(1, "rgba(0,0,0,1)");
+    g.globalCompositeOperation = "destination-out";
+    g.fillStyle = edge;
+    g.fillRect(0, 0, s, s);
+    g.globalCompositeOperation = "source-over";
+  });
+
+/** Plunge-pool / stream foam: speckled white water that takes a turquoise tint. */
+export const foamTexture = () =>
+  make(256, (g, s) => {
+    g.fillStyle = "rgb(205,225,228)";
+    g.fillRect(0, 0, s, s);
+    speckle(g, s, 2600, 150, 255, 3);
+    g.lineWidth = 2;
+    for (let i = 0; i < 130; i++) {
+      const x = Math.random() * s;
+      const y = Math.random() * s;
+      const r = 4 + Math.random() * 26;
+      g.strokeStyle = `rgba(255,255,255,${0.1 + Math.random() * 0.3})`;
+      g.beginPath();
+      g.arc(x, y, r, Math.random() * Math.PI, Math.PI * (0.4 + Math.random()));
+      g.stroke();
+    }
+    for (let i = 0; i < 500; i++) {
+      const x = Math.random() * s;
+      const y = Math.random() * s;
+      g.fillStyle = `rgba(255,255,255,${0.2 + Math.random() * 0.5})`;
+      g.beginPath();
+      g.arc(x, y, 0.8 + Math.random() * 2.4, 0, Math.PI * 2);
+      g.fill();
+    }
+  });

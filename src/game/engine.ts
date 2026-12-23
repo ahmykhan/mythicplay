@@ -26,6 +26,7 @@ import { ClientSession, HostSession } from "./net";
 import { VoiceChat, type VoiceRosterPeer, type VoiceSnap } from "./voice";
 import type { Peer } from "peerjs";
 import { Pickups } from "./pickups";
+import { BUY_LOCAL, FLATBED_CRATE_LOCAL, TrainRig, fromCarLocal, type RailFrame } from "./train";
 import { Grenades, Knives } from "./props";
 import { DISABLED_FRAC, VEHICLE_SPOTS, spawnVehicle, type Vehicle } from "./vehicles";
 import { Soldier } from "./soldier";
@@ -35,7 +36,7 @@ import {
 import { createStore, type FeedEntry, type FriendStatus, type HudState, type Phase, type PopItem, type PopKind, type Results, type Settings, type Store, type Toast } from "./store";
 import type { ActorSeed, Ev, FriendPresenceState, LobbyPlayer, MatchMode, Nade, MatchSetup, NetMsg, Req, Snapshot, TacticalId } from "./types";
 import { damp, clamp, lerp, mulberry32, wrapAngle } from "./utils";
-import { SHOWCASE, World } from "./world";
+import { FALLS_POOL, SHOWCASE, World } from "./world";
 import { balloonCentre } from "./ziplines";
 import { Zone } from "./zone";
 
@@ -126,6 +127,9 @@ export class Game {
   private readonly grenades: Grenades;
   private readonly knives: Knives;
   private readonly vehicles: Vehicle[];
+  private readonly trainRig: TrainRig;
+  private readonly trainFrameTmp: RailFrame = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 };
+  private readonly trainBuyPt = { x: 0, y: 0, z: 0 };
   private readonly scratchV = new THREE.Vector3();
   private readonly hero = new Soldier("player", "rifle");
   private readonly plane = createPlane();
@@ -265,9 +269,9 @@ export class Game {
       friends: [], friendsBusy: false, friendInvite: null, joinCode: roomCodeFromUrl(),
       mode: "campaign", level: 1, themeName: "", score: 0, kills: 0, alive: 0, teamsAlive: 0, health: 100, armor: 0, armorAbs: 0, plateFlash: 0, uavActive: false, stimActive: false, stims: 0, uavCharges: 0, cash: 0, gasMask: 0, hasSelfRevive: false, counterActive: false, strikeHeld: 0, streak: null, binocState: "none", banner: null, radarJammed: false, droneActive: false, loadoutPicker: false, nearLoadoutCrate: false, strikeCd: 0, binoc: false, binocDist: 0, contractKind: "", contractT: 0, contractBars: 0, contractProg: -1, buyNear: -1, advancedUav: false, uavStack: 0, trophies: 1, perk1: "", perk2: "", perk3: "", fieldKind: "silent", fieldFrac: 1, silentT: 0, scannerBat: 1, nearCrate: false, scannerUp: false, buyOpen: false, buyStation: "", duos: false, redeployReady: false, respawnIn: -1, stamina: 1, armorBreakAt: 0, inGas: false, helmet: false,
       medkits: 0, frags: 0, smokes: 0, molotovs: 0, flashes: 0, knives: 0, knifeInv: 0, flash: 0, infilStage: 0, inPlane: 0, fallSpeed: 0, airDive: 0, lethal: "frag", tactical: "smoke", weapon: "rifle", arsenal: [], reload: -1, heal: -1, scoped: false, optic: "reddot", scopeK: 0, scopeSwayX: 0, scopeSwayY: 0, aimK: 0,
-      aiming: false, stance: 0, lean: 0, air: GROUND, altitude: 0, canJump: false, chuteReady: false, vehicle: null, speed: 0,
+      aiming: false, stance: 0, lean: 0, air: GROUND, altitude: 0, canJump: false, chuteReady: false, vehicle: null, vehiclePrompt: null, speed: 0,
       sliding: false, sprintLock: false, buyPrompt: false,
-      doorPrompt: null, cratePrompt: null, zipPrompt: null, groundWep: null, loadout: this.loadout, stateName: "idle",
+      doorPrompt: null, cratePrompt: null, trainPrompt: null, zipPrompt: null, groundWep: null, loadout: this.loadout, stateName: "idle",
       plates: 0, plating: -1, downed: -1, bleedFrac: 0, lowHp: 0, chutePrompt: false, arenaText: "", fadeK: 0, selfRevive: -1, reviving: false, invOpen: false, team: [],
       zoneLabel: "", zoneWarn: false, outside: false, location: "", mapOpen: false, needsClick: false, dying: false, spectating: null,
       feed: [], toast: null, marker: null, sense: { left: 0, right: 0, bottom: 0 }, pop: [], results: null, menuOpen: false, sandboxGuns: this.sandboxGuns,
@@ -285,6 +289,8 @@ export class Game {
     this.zone = new Zone(this.scene);
     this.zone.setPois(this.world.pois);
     this.pickups = new Pickups(this.scene, this.world, this.effects);
+    this.trainRig = new TrainRig(this.world.railPath, this.scene);
+    this.pickups.addTrainCrate();
     this.grenades = new Grenades(this.scene, this.world, this.effects, (kind, pos, owner) => this.onBoom(kind, pos, owner), (pos) => {
       const d = pos.distanceTo(this.camera.position);
       this.audio.glass(clamp(1 - d / 70, 0.08, 1), this.panTo(pos.x, pos.z));
@@ -902,7 +908,7 @@ export class Game {
         vehicles: this.vehicles, actors: this.actors, knives: this.knives, crateAt: (x, y, z) => this.crateAtPoint(x, y, z), req: (r) => this.request(r), marker: (kind) => this.mark(kind),
         dmg: (pos, amount, head) => this.dmgNums.push({ pos: pos.clone(), text: String(Math.round(amount)), head, t: this.mt }),
         door: (i, loud, ajar) => this.toggleDoor(i, loud, ajar),
-        pickups: this.pickups,
+        pickups: this.pickups, train: this.trainRig,
         aerialSpectate: () =>
           this.setup?.surge && this.respawnDeadline > 0 && this.local && !this.local.me.alive
             ? this.zone.current
@@ -1171,6 +1177,7 @@ export class Game {
         snap.cd = d;
       }
     });
+    if (s.ts) this.trainRig.sim.setFromSnap(s.ts[0], s.ts[1], s.ts[2] === 1);
     const z = s.z;
     this.zone.setRemote(z[0], z[1], z[2], z[3], z[4], z[5], z[6] === 1, z[7] === 1, z[8]);
     s.d.forEach((flag, i) => {
@@ -1250,6 +1257,44 @@ export class Game {
     const l = this.local;
     if (!l) return 0;
     return -Math.sin(wrapAngle(Math.atan2(x - l.me.pos.x, z - l.me.pos.z) - l.yaw)) * 0.8;
+  }
+
+  /** Pose the freight consist from the (host-synced) sim, ride the flatbed
+   *  legendary crate along, and run the rolling chug bed within 120 m. */
+  private updateTrainVisual(dt: number) {
+    const rig = this.trainRig;
+    rig.pose(dt);
+    if (this.pickups.trainCrateId >= 0) {
+      const f = rig.frame(1, this.trainFrameTmp);
+      fromCarLocal(f, FLATBED_CRATE_LOCAL.x, FLATBED_CRATE_LOCAL.y, FLATBED_CRATE_LOCAL.z, this.trainBuyPt);
+      this.pickups.moveCrate(this.pickups.trainCrateId, this.trainBuyPt.x, this.trainBuyPt.y, this.trainBuyPt.z, f.yaw);
+    }
+    const me = this.local?.me;
+    if (me && me.alive) {
+      const f = rig.frame(0, this.trainFrameTmp);
+      const d = Math.hypot(f.x - me.pos.x, f.y + 2 - me.pos.y, f.z - me.pos.z);
+      const lvl = clamp(1 - d / 120, 0, 1) * clamp(rig.sim.speed / 3, 0, 1);
+      this.audio.trainChug(lvl, this.panTo(f.x, f.z), 0.55 + clamp(rig.sim.speed / 11.5, 0, 1) * 0.6);
+    } else {
+      this.audio.trainChug(0);
+    }
+  }
+
+  /** Spatial water beds: waterfall roar (<=110 m) + fountain splash (<=55 m). */
+  private updateWaterAudio() {
+    const me = this.local?.me;
+    if (!me || !me.alive) {
+      this.audio.waterfall(0);
+      this.audio.fountain(0);
+      return;
+    }
+    const df = Math.hypot(FALLS_POOL.x - me.pos.x, FALLS_POOL.z - me.pos.z);
+    const lf = clamp(1 - df / 110, 0, 1);
+    this.audio.waterfall(lf * lf, lf > 0 ? this.panTo(FALLS_POOL.x, FALLS_POOL.z) : 0);
+    const fp = this.world.fountainPos;
+    const dn = Math.hypot(fp.x - me.pos.x, fp.z - me.pos.z);
+    const ln = clamp(1 - dn / 55, 0, 1);
+    this.audio.fountain(ln * ln, ln > 0 ? this.panTo(fp.x, fp.z) : 0);
   }
 
   /* ------------------------------------------------------- Buy Stations */
@@ -1352,6 +1397,13 @@ export class Game {
   private nearBuyStation(maxR = 2.6, only = -1): number {
     const me = this.local?.me;
     if (!me || !me.alive || me.downed || me.air !== GROUND || me.veh >= 0) return -1;
+    // mobile buy station in the moving boxcar: sentinel index BUY_STATIONS.length
+    if (only < 0 || only === BUY_STATIONS.length) {
+      this.trainRig.carPoint(BUY_LOCAL.car, BUY_LOCAL.x, BUY_LOCAL.y + 0.5, BUY_LOCAL.z, this.trainBuyPt);
+      if (Math.hypot(this.trainBuyPt.x - me.pos.x, this.trainBuyPt.z - me.pos.z) < Math.max(maxR, 3.2) &&
+        Math.abs(me.pos.y - this.trainBuyPt.y) < 3.5) return BUY_STATIONS.length;
+    }
+    if (only >= BUY_STATIONS.length) return -1;
     const from = only >= 0 ? only : 0;
     const to = only >= 0 ? only + 1 : BUY_STATIONS.length;
     for (let i = from; i < to; i++) {
@@ -1370,7 +1422,7 @@ export class Game {
     } else if (!this.store.get().touch) {
       this.input.requestLock();
     }
-    this.store.set({ buyOpen: open, buyStation: open && idx >= 0 ? BUY_STATIONS[idx].name : "" });
+    this.store.set({ buyOpen: open, buyStation: open && idx >= 0 ? (BUY_STATIONS[idx]?.name ?? "FREIGHT TRAIN") : "" });
   }
 
   private setLoadoutPicker(open: boolean) {
@@ -1598,6 +1650,32 @@ export class Game {
             this.audio.tirePop(clamp(1 - dd / 60, 0.08, 1), Math.sin(rel));
           }
         }
+        break;
+      }
+      case "trainHorn": {
+        if (me) {
+          const dd = Math.hypot(e.x - me.pos.x, e.y - me.pos.y, e.z - me.pos.z);
+          if (dd < 130) this.audio.trainHorn(clamp(1 - dd / 130, 0.1, 1), this.panTo(e.x, e.z), dd);
+        }
+        break;
+      }
+      case "trainBrakeSfx": {
+        if (me) {
+          const dd = Math.hypot(e.x - me.pos.x, e.y - me.pos.y, e.z - me.pos.z);
+          if (dd < 130) this.audio.trainBrakeSfx((e.on ? 1 : 0.35) * clamp(1 - dd / 130, 0.08, 1), this.panTo(e.x, e.z), dd);
+        }
+        break;
+      }
+      case "trainHit": {
+        if (me && e.id === me.id) this.local?.trainKnock(e.dx, e.dz, 13);
+        break;
+      }
+      case "trainAmmo": {
+        if (me && e.id === me.id) this.local?.crateRefillSelf();
+        break;
+      }
+      case "crateReset": {
+        this.pickups.resetCrate(e.id);
         break;
       }
       case "hitConfirm": {
@@ -2598,8 +2676,13 @@ export class Game {
       this.applySnapshots();
     }
     const frame = this.frameInfo();
+    // client/menu: predict the consist locally (host state overwrites via snapshots / copy below)
+    if (!this.match) this.trainRig.sim.update(dt);
     local?.update(dt, frame);
     this.match?.update(dt, this.mt);
+    if (this.match) this.trainRig.sim.copyFrom(this.match.train);
+    this.updateTrainVisual(dt);
+    this.updateWaterAudio();
     // Detention Arena upkeep: cage anim, gate timing, countdown pin, fade arc
     for (const c of this.cagePool) c.update(dt, this.mt);
     // canvas grade: downed desaturation wins over the visual preset
@@ -2943,6 +3026,7 @@ export class Game {
       vehicles: this.vehicles.filter((v) => v.driverId < 0).map((v) => v.pos),
       path: airborne || this.mt < jumpWindow(this.setup!.path)[1] + 10 ? this.setup!.path : null,
       plane: this.mt < jumpWindow(this.setup!.path)[1] + 10 ? { x: this.planePos.x, z: this.planePos.z, yaw: flightYaw(this.setup!.path) } : undefined,
+      train: (() => { const f = this.trainRig.frame(0, this.trainFrameTmp); return { x: f.x, z: f.z, yaw: f.yaw }; })(),
       pois: this.world.pois,
       footprints: this.world.buildingFootprints(),
       crates: this.pickups.crates.filter((c) => !c.open).map((c) => ({ x: c.x, z: c.z, gold: c.gold, open: c.open })),
@@ -3363,6 +3447,12 @@ export class Game {
       canJump: local.canJump && me.air === PLANE,
       chuteReady: local.canRedeploy,
       vehicle: me.veh >= 0 ? "driving" : local.nearVehicle >= 0 ? "enter" : null,
+      vehiclePrompt:
+        me.veh < 0 && local.nearVehicle >= 0 && me.alive && !me.downed
+          ? local.driverSeatOpen(local.nearVehicle)
+            ? "E:DRIVE|F:RIDE"
+            : "F:RIDE"
+          : null,
       speed: Math.round(me.speed * 3.6),
       sprintLock: this.input.sprintLocked,
       sliding: local.sliding,
@@ -3401,6 +3491,7 @@ export class Game {
         return null;
       })(),
       cratePrompt: local.crateTarget >= 0 && me.alive && !me.downed && me.air === GROUND && me.veh < 0 ? "[F] OPEN SUPPLY CRATE" : null,
+      trainPrompt: me.alive && !me.downed ? local.trainTargetLabel : null,
       zipPrompt: local.zipPrompt,
       groundWep: (() => {
         if (local.groundWepTarget < 0) return null;
