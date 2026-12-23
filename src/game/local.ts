@@ -398,6 +398,8 @@ export class LocalPlayer {
   private camEyeY = 0;
   /** height where the current uncontrolled fall began (0 = grounded/none) */
   private fallStartY = 0;
+  /** true from plane-exit until touchdown: skydive landings never take fall damage */
+  private skyFall = false;
   /** critical-health audio state (hysteresis: on at <=35 HP, off above 65) */
   private lowHpOn = false;
   private beatT = 0;
@@ -1130,6 +1132,7 @@ export class LocalPlayer {
         this.airVel.z = cy * PLANE_SPEED * 0.85;
         me.air = FALL;
         this.fallStartY = me.pos.y;
+        this.skyFall = true;
         this.ejectRollT = 0.35;
       }
       this.state = "fall";
@@ -1242,6 +1245,7 @@ export class LocalPlayer {
     this.velX = 0;
     this.velZ = 0;
     this.fallStartY = 0;
+    this.skyFall = false;
     this.mantleT = 0;
     this.slideT = 0;
     this.zipStowT = 0.14; // gun stows for a beat while the glove clamps on
@@ -1449,15 +1453,17 @@ export class LocalPlayer {
       this.d.audio.chuteOpen();
     }
     if (landed) {
-      // uncontrolled freefall above ~9 m bites on touchdown (host applies it)
-      if (wasFalling && this.fallStartY > 0) {
+      // uncontrolled freefall above ~9 m bites on touchdown (host applies it);
+      // parachute landings never reach here (wasFalling) and skydives are exempt
+      if (wasFalling && this.fallStartY > 0 && !this.skyFall) {
         const fallH = this.fallStartY - me.pos.y;
         if (fallH > 9) {
-          this.d.req({ k: "fallDmg", dmg: Math.min(70, Math.round((fallH - 9) * 7)) });
-          this.shake = Math.max(this.shake, 0.3);
+          this.d.req({ k: "fallDmg", dmg: Math.min(150, Math.round((fallH - 9) * 9)) });
+          this.shake = Math.max(this.shake, clamp((fallH - 9) / 14, 0.3, 0.85));
         }
       }
       this.fallStartY = 0;
+      this.skyFall = false;
       me.landedAt = f.mt;
       this.fallY = Number.NaN;
       this.airVel.x = 0;

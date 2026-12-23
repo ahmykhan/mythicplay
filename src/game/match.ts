@@ -600,7 +600,7 @@ export class Match {
       if (a.alive) this.d.emit({ k: "infilLand", id: from });
     } else if (r.k === "fallDmg") {
       // host-validated landing damage: only in the beat after a touchdown
-      const dmg = clamp(r.dmg, 0, 70);
+      const dmg = clamp(r.dmg, 0, 150);
       if (dmg > 0 && this.time - a.landedAt < 1.2) {
         this.damage(a, dmg, null, false, "Fall Damage", true);
       }
@@ -1085,6 +1085,31 @@ export class Match {
     return this.d.world.raycastHit(this.tmpV3.set(x, y + 0.5, z), UP_DIR, maxUp, 0, true) !== null;
   }
 
+  /** bot freefall tops (host-side): same >9 m rule as human fall damage */
+  private readonly botFallTop = new Map<number, number>();
+
+  private applyBotFallDamage() {
+    for (const b of this.bots.values()) {
+      const ba = b.actor;
+      if (!ba.alive) {
+        this.botFallTop.delete(ba.id);
+        continue;
+      }
+      if (ba.air === FALL) {
+        const cur = this.botFallTop.get(ba.id);
+        if (cur === undefined || ba.pos.y > cur) this.botFallTop.set(ba.id, ba.pos.y);
+      } else if (ba.air === GROUND) {
+        const top = this.botFallTop.get(ba.id);
+        if (top === undefined) continue;
+        this.botFallTop.delete(ba.id);
+        const fallH = top - ba.pos.y;
+        if (fallH > 9) this.damage(ba, Math.min(150, Math.round((fallH - 9) * 9)), null, false, "Fall Damage", true);
+      } else {
+        this.botFallTop.delete(ba.id); // entering PLANE/CHUTE/ZIP: landing is exempt
+      }
+    }
+  }
+
   private applyAirstrikes(mt: number) {
     for (let i = this.strikes.length - 1; i >= 0; i--) {
       const s = this.strikes[i];
@@ -1330,6 +1355,7 @@ export class Match {
     this.updateRespawns(dt);
     this.duelTick(dt);
     this.applyAirstrikes(mt);
+    this.applyBotFallDamage();
     this.applyMortars(mt);
     this.applyLoadoutDrops(mt);
     this.expireDrones(mt);
