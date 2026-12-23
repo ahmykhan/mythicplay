@@ -32,7 +32,8 @@ class FakeCanvas {
 
 const THREE = await import("three");
 const { World } = await import("../src/game/world");
-const { TrainSim, TRAIN_SPEED, STATION_SLOW, TRAIN_ACCEL, collideTrainWalls, raycastTrainCars, trainCarLocal, fromCarLocal } = await import("../src/game/train");
+const { TrainSim, TRAIN_SPEED, STATION_SLOW, TRAIN_ACCEL, collideTrainWalls, raycastTrainCars, trainCarLocal, trainNearCrossing, wrapS } = await import("../src/game/train");
+const { Vehicle } = await import("../src/game/vehicles");
 const { MOVE } = await import("../src/game/config");
 
 const scene = new THREE.Scene();
@@ -144,6 +145,64 @@ for (const poi of wAny.pois) {
   if (edge < worstPoiD) { worstPoiD = edge; worstPoi = poi.name; }
 }
 console.log(`INFO  closest POI disc edge to track: ${worstPoi} at ${worstPoiD.toFixed(1)} m (buildings sit inside discs, probed clear at placement)`);
+
+// 8. level crossings exist at grade and their lamps/bells have units
+check("level crossings detected", world.crossings.length >= 2 && world.crossingUnits.length === world.crossings.length,
+  `${world.crossings.length} crossings: ${world.crossings.map((c) => `s=${c.s} (${c.x.toFixed(0)},${c.z.toFixed(0)})`).join(" | ")}`);
+
+// 9. ballast running surface: bed-top at centreline, off-corridor clear, open spans exempt
+if (world.crossings.length) {
+  const c = world.crossings[0];
+  const bh = world.railBallastHeight(c.x, c.z);
+  const want = pts[c.s].y - 0.05;
+  check("ballast height at crossing centreline", Math.abs(bh - want) < 0.08, `railBallastHeight=${bh.toFixed(3)} want=${want.toFixed(3)}`);
+  const farPt = [[0, -170], [170, 130], [-190, 40], [60, -190]].find(([x, z]) => world.railClear(x, z, 20));
+  check("ballast height off-corridor is -Infinity", !!farPt && world.railBallastHeight(farPt[0], farPt[1]) === -Infinity,
+    farPt ? `at (${farPt[0]},${farPt[1]})` : "no far test point found");
+  if (path.bridgeSpans.length) {
+    const sp = path.bridgeSpans[0];
+    const mid = pts[Math.round((sp.s0 + sp.s1) / 2)];
+    check("ballast height exempt over open bridge span", world.railBallastHeight(mid.x, mid.z) === -Infinity,
+      `mid-span s=${Math.round((sp.s0 + sp.s1) / 2)}`);
+  }
+  // 10. crossing activation window (110 m approach, off after the consist clears)
+  const sim2 = new TrainSim(path);
+  sim2.s = wrapS(c.s - 100, path.length);
+  const near100 = trainNearCrossing(sim2, c.s);
+  sim2.s = wrapS(c.s - 20, path.length);
+  const covering = trainNearCrossing(sim2, c.s);
+  sim2.s = wrapS(c.s + 200, path.length);
+  const cleared = trainNearCrossing(sim2, c.s);
+  check("crossing activates <110 m, clears after consist", near100 && covering && !cleared,
+    `100m-out=${near100} covering=${covering} 200m-past=${cleared}`);
+}
+
+// 11. drive-over simulation: SUV + ATV at full throttle across the tracks —
+//     no snagging, flipping, dead stops, or vertical teleports
+const driveTest = (kind: "suv" | "atv", c: { x: number; z: number; roadYaw: number }, side: 1 | -1) => {
+  const dx = Math.sin(c.roadYaw) * side, dz = Math.cos(c.roadYaw) * side;
+  const v = new Vehicle(scene, world, kind, c.x - dx * 15, c.z - dz * 15, c.roadYaw + (side > 0 ? 0 : Math.PI));
+  let maxDy = 0, maxSpeed = 0, ok = true, prevY = v.pos.y;
+  for (let i = 0; i < 240; i++) {
+    v.step(1 / 60, 1, 0, false);
+    v.sync(1 / 60);
+    if (!Number.isFinite(v.pos.x + v.pos.y + v.pos.z + v.speed)) ok = false;
+    maxDy = Math.max(maxDy, Math.abs(v.pos.y - prevY));
+    prevY = v.pos.y;
+    maxSpeed = Math.max(maxSpeed, Math.abs(v.speed));
+  }
+  const crossed = (v.pos.x - c.x) * dx + (v.pos.z - c.z) * dz > 2;
+  return { ok, crossed, maxDy, maxSpeed };
+};
+if (world.crossings.length) {
+  const c = world.crossings[0];
+  const suv = driveTest("suv", c, 1);
+  check("SUV full-speed track crossing is smooth", suv.ok && suv.crossed && suv.maxSpeed > 6 && suv.maxDy < 0.35,
+    `crossed=${suv.crossed} maxSpeed=${suv.maxSpeed.toFixed(1)} maxDy/tick=${suv.maxDy.toFixed(3)}`);
+  const atv = driveTest("atv", c, -1);
+  check("ATV full-speed track crossing is smooth", atv.ok && atv.crossed && atv.maxSpeed > 6 && atv.maxDy < 0.4,
+    `crossed=${atv.crossed} maxSpeed=${atv.maxSpeed.toFixed(1)} maxDy/tick=${atv.maxDy.toFixed(3)}`);
+}
 
 console.log(failures === 0 ? "\nAUDIT-RAIL PASS" : `\nAUDIT-RAIL FAIL (${failures})`);
 process.exit(failures === 0 ? 0 : 1);

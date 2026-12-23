@@ -521,6 +521,47 @@ function droneHumLoop(name) {
   return normalize(loopXfade(out, dur, xf), -11);
 }
 
+
+/** Tire ba-dump over steel rails + wooden ties (one-shot, 0.28 s): paired
+ *  low thumps a suspension-stroke apart, bright rail ticks, gravel spray. */
+function railCrossingClunk(name) {
+  return oneShot(name, 0.28, (out, r) => {
+    const br = brown(r, out.length);
+    seg(out, env(lp(br, 260), { attack: 0.001, tau: 0.05 }), 0, 0.35); // chassis groan bed
+    thud(out, r, { at: 0.0, f: 165, dur: 0.09, g: 0.95 });              // first axle
+    thud(out, r, { at: 0.12, f: 140, dur: 0.1, g: 0.85 });              // second axle (ba-DUMP)
+    tick(out, r, { at: 0.004, f: 2500, q: 2.0, dur: 0.028, g: 0.5 });   // steel rail tick
+    tick(out, r, { at: 0.124, f: 2150, q: 2.0, dur: 0.028, g: 0.45 });
+    seg(out, sineConst(1875, 0.09, { tau: 0.028 }), 0.008, 0.22);       // rail ring ping
+    seg(out, sineConst(1560, 0.09, { tau: 0.026 }), 0.128, 0.18);
+    grains(out, r, { at: 0.01, count: 7, fMin: 350, fMax: 1000, dur: 0.07, g: 0.32, q: 1.4 }); // gravel spray
+  });
+}
+
+/** Mechanical crossing warning bell (seamless 1.20 s loop): crisp metallic
+ *  strikes every 0.3 s (4 per loop) — period divides the loop, decay < period,
+ *  so the crossfade wrap is inaudible. */
+function crossingBellLoop(name) {
+  const r = mulberry(hashStr(name));
+  const dur = 1.2;
+  const xf = 0.25;
+  const N = secs(dur + xf);
+  const out = new Float32Array(N);
+  const partials = [
+    [1318, 0.11, 0.5], [1760, 0.07, 0.32], [2217, 0.045, 0.2], [2960, 0.03, 0.12], [880, 0.14, 0.16],
+  ];
+  for (let k = 0; k < 5; k++) {
+    const at = k * 0.3;
+    for (const [f, tau, g] of partials) seg(out, sineConst(f, 0.29, { tau }), at, g);
+    tick(out, r, { at, f: 3300, q: 1.6, dur: 0.018, g: 0.35 });   // striker clack
+    tick(out, r, { at: at + 0.004, f: 5200, q: 2.5, dur: 0.012, g: 0.2 });
+  }
+  // faint mechanism whir under the strikes
+  const w = white(r, N);
+  seg(out, env(bp(w, 2400, 0.8), { attack: 0.02, tau: 2 }), 0, 0.03);
+  return normalize(loopXfade(out, dur, xf), -6);
+}
+
 function trainChugLoop(name) {
   const r = mulberry(hashStr(name));
   const dur = 1.6;
@@ -1368,6 +1409,8 @@ self_revive_loop: () => selfReviveLoop("self_revive_loop"),
   }),
   drone_hum_loop: () => droneHumLoop("drone_hum_loop"),
   train_chug_loop: () => trainChugLoop("train_chug_loop"),
+  rail_crossing_clunk: () => railCrossingClunk("rail_crossing_clunk"),
+  crossing_bell_loop: () => crossingBellLoop("crossing_bell_loop"),
   waterfall_loop: () => waterfallLoop("waterfall_loop"),
   fountain_loop: () => fountainLoop("fountain_loop"),
   train_horn: () => oneShot("train_horn", 1.45, (o, r) => {
@@ -1461,7 +1504,7 @@ self_revive_loop: () => selfReviveLoop("self_revive_loop"),
   }),
 };
 
-const LOOPS = new Set(["suv_idle", "suv_rev", "atv_loop", "tire_skid", "tire_flat_loop", "low_hp_breath_loop", "fire_loop", "crate_hum", "plane_interior_loop", "plane_exterior_loop", "skydive_wind_loop", "chute_flutter_loop", "zip_motor_loop", "drone_hum_loop", "train_chug_loop", "waterfall_loop", "fountain_loop"]);
+const LOOPS = new Set(["suv_idle", "suv_rev", "atv_loop", "tire_skid", "tire_flat_loop", "low_hp_breath_loop", "fire_loop", "crate_hum", "plane_interior_loop", "plane_exterior_loop", "skydive_wind_loop", "chute_flutter_loop", "zip_motor_loop", "drone_hum_loop", "train_chug_loop", "waterfall_loop", "fountain_loop", "crossing_bell_loop"]);
 const SLOTS = Object.keys(RENDERERS).sort();
 
 /* ------------------------------------------------------------------ output */

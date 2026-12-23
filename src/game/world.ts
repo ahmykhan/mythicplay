@@ -371,6 +371,14 @@ export class World {
   readonly railPath: RailPath;
   /** live moving-consist sim consulted by raycastHit (set by the engine) */
   trainSimRef: TrainSim | null = null;
+  /** road×rail level crossings at grade (s = arc index along the loop) */
+  readonly crossings: { x: number; y: number; z: number; s: number; yaw: number; roadYaw: number }[] = [];
+  /** flashing-lamp material pairs per crossing (animated by the engine) */
+  readonly crossingUnits: { x: number; y: number; z: number; s: number; a: THREE.MeshBasicMaterial; b: THREE.MeshBasicMaterial }[] = [];
+  /** per-sample flags: deck rides >2.2 m over natural ground (open bridge spans) */
+  private railOpenSpan = new Uint8Array(0);
+  /** spatial buckets of rail samples for ballast-height queries */
+  private readonly railBuckets = new Map<number, number[]>();
   readonly lootSpots: THREE.Vector3[] = [];
   readonly lootCrates: LootCrateSpot[] = [];
   readonly mapCanvas: HTMLCanvasElement;
@@ -434,7 +442,9 @@ export class World {
     // the heightfield flush under the ballast (see gradeRailCorridor) BEFORE
     // the terrain mesh, structures or vegetation sample any height
     this.railPath = new RailPath((x, z) => this.getHeight(x, z), this.getHeight(STATION_POS.x, STATION_POS.z) + 0.42);
+    this.buildRailIndex();
     this.gradeRailCorridor();
+    this.buildCrossings();
     this.buildTerrain();
     this.buildStructures();
     buildRailWorld(this, this.railPath);
@@ -535,10 +545,7 @@ export class World {
     // over natural ground (open ravine/river spans) does the earth stay open
     // below; everywhere else (incl. levee crests the smoothed deck cuts
     // through) the corridor still grades flush under the ballast
-    const openSpan = new Uint8Array(pts.length);
-    for (let i = 0; i < pts.length; i++) {
-      if (pts[i].y - this.rawHeight(pts[i].x, pts[i].z) > 2.2) openSpan[i] = 1;
-    }
+    const openSpan = this.railOpenSpan;
     for (let j = 0; j <= N; j++) {
       for (let i = 0; i <= N; i++) {
         const x = -HALF + i * CELL, z = -HALF + j * CELL;
@@ -564,6 +571,81 @@ export class World {
         else this.heights[k] = lerp(target, this.heights[k], smoothstep(5, 14, d));
       }
     }
+  }
+
+  /** Per-sample open-span flags + spatial buckets for ballast queries. */
+  private buildRailIndex() {
+    const pts = this.railPath.pts;
+    this.railOpenSpan = new Uint8Array(pts.length);
+    for (let i = 0; i < pts.length; i++) {
+      if (pts[i].y - this.rawHeight(pts[i].x, pts[i].z) > 2.2) this.railOpenSpan[i] = 1;
+      const k = (Math.floor(pts[i].x / 14) + 64) * 128 + (Math.floor(pts[i].z / 14) + 64);
+      let arr = this.railBuckets.get(k);
+      if (!arr) { arr = []; this.railBuckets.set(k, arr); }
+      arr.push(i);
+    }
+  }
+
+  /**
+   * Ballast running-surface height at (x,z) for vehicle wheel probes: the
+   * gravel bed top (railY − 0.05) inside the corridor, blending down to the
+   * graded terrain across the shoulder (3.2–6.5 m). −Infinity off-corridor
+   * and over open bridge spans (vehicles pass freely underneath there).
+   * Decorative rails/ties carry no colliders — tracks are pure drivable
+   * terrain height through this blend, so crossings never snag a chassis.
+   */
+  railBallastHeight(x: number, z: number): number {
+    const pts = this.railPath.pts;
+    const cx = Math.floor(x / 14), cz = Math.floor(z / 14);
+    let best = Infinity, bestIdx = -1;
+    for (let bx = cx - 1; bx <= cx + 1; bx++) {
+      for (let bz = cz - 1; bz <= cz + 1; bz++) {
+        const arr = this.railBuckets.get((bx + 64) * 128 + (bz + 64));
+        if (!arr) continue;
+        for (const idx of arr) {
+          if (this.railOpenSpan[idx]) continue;
+          const dx = pts[idx].x - x, dz = pts[idx].z - z;
+          const d2 = dx * dx + dz * dz;
+          if (d2 < best) { best = d2; bestIdx = idx; }
+        }
+      }
+    }
+    if (bestIdx < 0) return -Infinity;
+    const d = Math.sqrt(best);
+    if (d > 6.5) return -Infinity;
+    const top = pts[bestIdx].y - 0.05;
+    if (d <= 3.2) return top;
+    return lerp(top, this.getHeight(x, z), smoothstep(3.2, 6.5, d));
+  }
+
+  /** Road×rail intersections at grade: rail samples within road width whose
+   *  deck is not on an open bridge span, clustered into crossings. */
+  private buildCrossings() {
+    const pts = this.railPath.pts;
+    let run: number[] = [];
+    const flush = () => {
+      if (!run.length) return;
+      const mid = run[run.length >> 1];
+      const p = pts[mid];
+      let best = Infinity, ryaw = 0;
+      for (const [ax, az, bx, bz] of ROADS) {
+        const dx = bx - ax, dz = bz - az;
+        const t = clamp(((p.x - ax) * dx + (p.z - az) * dz) / (dx * dx + dz * dz), 0, 1);
+        const px = ax + dx * t - p.x, pz = az + dz * t - p.z;
+        const d = px * px + pz * pz;
+        if (d < best) { best = d; ryaw = Math.atan2(dx, dz); }
+      }
+      const f: { x: number; y: number; z: number; yaw: number; pitch: number } = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 };
+      this.railPath.frameAt(mid, f);
+      this.crossings.push({ x: p.x, y: p.y, z: p.z, s: mid, yaw: f.yaw, roadYaw: ryaw });
+      run = [];
+    };
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      if (!this.railOpenSpan[i] && roadDistance(p.x, p.z) < 3.4) run.push(i);
+      else if (run.length && i - run[run.length - 1] > 6) flush();
+    }
+    flush();
   }
 
   /** Exact height of the rendered terrain mesh at (x, z). */

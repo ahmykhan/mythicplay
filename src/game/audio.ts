@@ -84,6 +84,7 @@ const ALL_SLOTS = [
   "low_hp_breath_loop", "breath_recover", "slide_gravel", "zip_attach", "zip_detach", "zip_motor_loop",
   "train_chug_loop", "train_horn", "train_brake",
   "waterfall_loop", "fountain_loop",
+  "rail_crossing_clunk", "crossing_bell_loop",
 ];
 /** Loaded first so combat audio is ready immediately after unlock. */
 const PRIORITY_SLOTS = [
@@ -91,7 +92,7 @@ const PRIORITY_SLOTS = [
   "hit_flesh", "hit_armor", "armor_break", "hit_headshot", "kill_confirm", "squad_wipe",
   "bolt_click", "footstep_concrete", "footstep_dirt", "explosion_close", "explosion_far",
 ];
-const LOOP_SLOTS = new Set(["suv_idle", "suv_rev", "atv_loop", "tire_skid", "tire_flat_loop", "low_hp_breath_loop", "fire_loop", "crate_hum", "plane_interior_loop", "plane_exterior_loop", "skydive_wind_loop", "chute_flutter_loop", "self_revive_loop", "zip_motor_loop", "drone_hum_loop", "train_chug_loop", "waterfall_loop", "fountain_loop"]);
+const LOOP_SLOTS = new Set(["suv_idle", "suv_rev", "atv_loop", "tire_skid", "tire_flat_loop", "low_hp_breath_loop", "fire_loop", "crate_hum", "plane_interior_loop", "plane_exterior_loop", "skydive_wind_loop", "chute_flutter_loop", "self_revive_loop", "zip_motor_loop", "drone_hum_loop", "train_chug_loop", "waterfall_loop", "fountain_loop", "crossing_bell_loop"]);
 const COMBAT_SLOTS = new Set([
   "gun_ar", "gun_ump", "gun_smg", "gun_shotgun", "gun_sniper", "gun_pistol", "gun_suppressed",
   "hit_flesh", "hit_armor", "armor_break", "hit_headshot", "kill_confirm", "squad_wipe",
@@ -994,6 +995,18 @@ export class AudioEngine {
     if (!this.play("train_horn", vol, pan, { dist })) {
       this.burst({ dur: 0.9, gain: 0.25 * vol, freq: 233, sweep: 180, type: "bandpass", q: 1.2, pan });
     }
+  }
+
+  /** Tire ba-dump crossing steel rails + wooden ties (vol by impact). */
+  railClunk(vol = 1, pan = 0) {
+    if (!this.play("rail_crossing_clunk", vol, pan)) {
+      this.burst({ dur: 0.22, gain: 0.3 * vol, freq: 320, sweep: 130, type: "lowpass", q: 0.8, pan });
+    }
+  }
+
+  /** Crossing warning bell bed (per-crossing key; level 0 when the train clears). */
+  crossingBell(idx: number, level: number, pan = 0) {
+    this.loopBed("crossing_bell_loop", level, pan, `bell${idx}`, 0.5);
   }
 
   /** Air-brake screech + release hiss (vol/pan/dist from the locomotive). */

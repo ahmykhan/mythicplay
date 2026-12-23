@@ -679,6 +679,88 @@ export function raycastTrainCars(
   return best;
 }
 
+/* ------------------------------------------- onboard bot decks & cover spots */
+
+/** Walkable deck rectangle in car-local space (floor or roof level). */
+export interface CarDeckRect { x0: number; x1: number; z0: number; z1: number; y: number }
+
+/** Per-car deck levels onboard bots may stand on (cab floor, hood, roofs…). */
+export const CAR_DECKS: CarDeckRect[][] = [
+  [
+    { x0: -0.95, x1: 0.95, z0: -5.3, z1: -1.0, y: 1.02 },
+    { x0: -0.95, x1: 0.95, z0: -0.4, z1: 5.3, y: 2.3 },
+    { x0: -1.1, x1: 1.1, z0: -5.4, z1: -0.9, y: 3.66 },
+  ],
+  [{ x0: -1.15, x1: 1.15, z0: -5.2, z1: 5.2, y: 1.12 }],
+  [
+    { x0: -0.95, x1: 0.95, z0: -5.4, z1: 5.4, y: 1.02 },
+    { x0: -1.15, x1: 1.15, z0: -5.5, z1: 5.5, y: 3.66 },
+  ],
+  [
+    { x0: -0.55, x1: 0.55, z0: -5.2, z1: 5.2, y: 1.02 },
+    { x0: -1.15, x1: 1.15, z0: -5.4, z1: 5.4, y: 3.52 },
+  ],
+  [
+    { x0: -0.95, x1: 0.95, z0: 0.8, z1: 4.4, y: 1.02 },
+    { x0: -1.05, x1: 1.05, z0: -4.6, z1: 0.5, y: 1.05 },
+    { x0: -1.1, x1: 1.1, z0: 0.6, z1: 4.6, y: 3.3 },
+  ],
+];
+
+/** Cover stand-points (car-local) per car: behind flatbed crates, boxcar door
+ *  corners, munitions pallets, caboose platform corners. */
+export const CAR_COVER: { x: number; y: number; z: number }[][] = [
+  [
+    { x: -0.7, y: 1.02, z: -2.6 }, { x: 0.7, y: 1.02, z: -2.6 },
+    { x: 0, y: 1.02, z: -4.9 }, { x: 0, y: 2.3, z: 3.8 },
+  ],
+  [
+    { x: -0.6, y: 1.12, z: -4.75 }, { x: 0.7, y: 1.12, z: -0.55 },
+    { x: -0.67, y: 1.12, z: 2.35 }, { x: 0.8, y: 1.12, z: 4.95 },
+  ],
+  [
+    { x: -0.8, y: 1.02, z: -4.95 }, { x: 0.8, y: 1.02, z: -4.95 },
+    { x: -0.8, y: 1.02, z: 4.95 }, { x: 0.8, y: 1.02, z: 4.95 },
+    { x: 0.35, y: 1.02, z: -3.3 },
+  ],
+  [
+    { x: -0.25, y: 1.02, z: -2.4 }, { x: 0.25, y: 1.02, z: -2.4 },
+    { x: -0.25, y: 1.02, z: 2.2 }, { x: 0, y: 1.02, z: 4.7 },
+  ],
+  [
+    { x: -0.7, y: 1.02, z: 2.8 }, { x: 0.7, y: 1.02, z: 2.8 },
+    { x: 0, y: 1.05, z: -2.6 }, { x: 0, y: 1.05, z: -4.3 },
+  ],
+];
+
+/**
+ * Clamp a car-local point into the deck rectangle nearest its level, inset by
+ * radius r. Picks the rect whose height is closest to ly; writes back into
+ * `out` (local coords, out.y = deck height). Returns false if the car has no
+ * decks (never for the live consist).
+ */
+export function clampToDeck(car: number, lx: number, ly: number, lz: number, r: number, out: { x: number; y: number; z: number }) {
+  const decks = CAR_DECKS[car];
+  let best = decks[0], bd = Infinity;
+  for (const d of decks) {
+    const dd = Math.abs(d.y - ly);
+    if (dd < bd) { bd = dd; best = d; }
+  }
+  out.x = clamp(lx, best.x0 + r, best.x1 - r);
+  out.z = clamp(lz, best.z0 + r, best.z1 - r);
+  out.y = best.y;
+  return best;
+}
+
+/** Level-crossing activation: loco within 110 m ahead of arc position s, or
+ *  the consist (loco..caboose tail) currently covering s. */
+export function trainNearCrossing(sim: TrainSim, s: number): boolean {
+  const len = sim.path.length;
+  const fwd = wrapS(s - sim.s, len);
+  const consistLen = 4 * CAR_PITCH + CAR_LENGTHS[4];
+  return fwd < 110 || fwd > len - consistLen;
+}
+
 /* ----------------------------------------------------------------- mesh utils */
 
 const geoTmpM = new THREE.Matrix4();
@@ -1179,6 +1261,68 @@ export function buildRailWorld(world: World, path: RailPath): RailPath {
   if (postParts.length) {
     const posts = new THREE.Mesh(merge(postParts), trackMat);
     world.group.add(posts);
+  }
+
+  // ---- road level crossings: flush timber planks + flashing crossbucks ----
+  {
+    const plankParts: ReturnType<typeof tbox>[] = [];
+    const postParts: ReturnType<typeof tbox>[] = [];
+    const xbox = (parts: ReturnType<typeof tbox>[], w: number, h: number, d: number, color: number,
+      px: number, py: number, pz: number, yaw: number, pitch: number, roll: number) => {
+      const g = new THREE.BoxGeometry(w, h, d);
+      geoTmpQ.setFromEuler(geoTmpE.set(pitch, yaw, roll, "YXZ"));
+      geoTmpM.compose(new THREE.Vector3(px, py, pz), geoTmpQ, new THREE.Vector3(1, 1, 1));
+      g.applyMatrix4(geoTmpM);
+      parts.push(paint(g, color));
+    };
+    const lampGeo = new THREE.CylinderGeometry(0.115, 0.115, 0.06, 12);
+    for (const cr of world.crossings) {
+      const f: RailFrame = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 };
+      path.frameAt(cr.s, f);
+      const rvx = Math.cos(cr.yaw), rvz = -Math.sin(cr.yaw); // rail lateral (right)
+      const rdx = Math.sin(cr.roadYaw), rdz = Math.cos(cr.roadYaw); // road direction
+      // flush timber planks across the rails (top just under the railhead)
+      for (let k = -2; k <= 2; k++) {
+        const ox = Math.sin(cr.yaw) * k * 1.03, oz = Math.cos(cr.yaw) * k * 1.03;
+        plankParts.push(tbox(7.2, 0.16, 0.92, cr.x + ox, cr.y - 0.05, cr.z + oz, cr.yaw, f.pitch, k % 2 ? 0x6e5136 : 0x7d5f40));
+      }
+      const matA = new THREE.MeshBasicMaterial({ color: 0x2a0805 });
+      const matB = new THREE.MeshBasicMaterial({ color: 0x2a0805 });
+      world.crossingUnits.push({ x: cr.x, y: cr.y, z: cr.z, s: cr.s, a: matA, b: matB });
+      for (const sgn of [1, -1]) {
+        const px = cr.x + rdx * sgn * 4.9 + rvx * sgn * 3.0;
+        const pz = cr.z + rdz * sgn * 4.9 + rvz * sgn * 3.0;
+        const gy = world.getHeight(px, pz);
+        const fy = sgn > 0 ? cr.roadYaw : cr.roadYaw + Math.PI; // face approaching traffic
+        const fx = Math.sin(fy), fz = Math.cos(fy);
+        const rxv = Math.cos(fy), rzv = -Math.sin(fy);
+        const at = (dr: number, df: number, y: number) => [px + rxv * dr + fx * df, gy + y, pz + rzv * dr + fz * df] as const;
+        let q = at(0, 0, 1.7);
+        xbox(postParts, 0.09, 3.4, 0.09, 0x3a4046, q[0], q[1] - 0.25, q[2], fy, 0, 0); // pole
+        q = at(0, 0.07, 3.08);
+        xbox(postParts, 1.5, 0.22, 0.05, 0xe8e2d0, q[0], q[1], q[2], fy, 0, 0.72);       // crossbuck arms
+        xbox(postParts, 1.5, 0.22, 0.05, 0xe8e2d0, q[0], q[1], q[2], fy, 0, -0.72);
+        q = at(0, 0.05, 2.52);
+        xbox(postParts, 0.66, 0.3, 0.1, 0x23262a, q[0], q[1], q[2], fy, 0, 0);            // lamp housing
+        q = at(0, -0.14, 2.78);
+        xbox(postParts, 0.3, 0.38, 0.2, 0x8a3324, q[0], q[1], q[2], fy, 0, 0);             // bell mechanism box
+        for (const [side, mat] of [[-1, matA], [1, matB]] as const) {
+          const lp = at(side * 0.17, 0.13, 2.52);
+          const disc = new THREE.Mesh(lampGeo, mat);
+          disc.position.set(lp[0], lp[1], lp[2]);
+          disc.rotation.order = "YXZ";
+          disc.rotation.y = fy;
+          disc.rotation.x = Math.PI / 2;
+          world.group.add(disc);
+        }
+      }
+    }
+    if (plankParts.length) world.group.add(new THREE.Mesh(merge(plankParts), trackMat));
+    if (postParts.length) {
+      const posts = new THREE.Mesh(merge(postParts), trackMat);
+      posts.castShadow = true;
+      world.group.add(posts);
+    }
   }
 
   // ---- steel truss bridges over the ravines ----

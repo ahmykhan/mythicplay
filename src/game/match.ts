@@ -34,9 +34,9 @@ import type { LootType } from "./models";
 import type { Pickups } from "./pickups";
 import { BURN_TIME, DISABLED_FRAC, raycastVehicles, type Vehicle } from "./vehicles";
 import type { Ev, MatchSetup, Req, Snapshot } from "./types";
-import { TAU, clamp, mulberry32, rand } from "./utils";
+import { TAU, clamp, mulberry32, rand , wrapAngle } from "./utils";
 import type { World } from "./world";
-import { AMMO_LOCAL, BUY_LOCAL, CAR_LENGTHS, FLATBED_CRATE_LOCAL, LEVER_BRAKE, LEVER_HORN, TrainSim, collideTrainWalls, fromCarLocal, trainCarLocal, type RailFrame } from "./train";
+import { AMMO_LOCAL, BUY_LOCAL, CAR_LENGTHS, FLATBED_CRATE_LOCAL, LEVER_BRAKE, LEVER_HORN, STATION_POS, TrainSim, collideTrainWalls, fromCarLocal, trainCarLocal, wrapS, type RailFrame } from "./train";
 import {
   AIRSPACE_CD, BINOC_RANGE, DRONE_ALT, DRONE_DUR, DRONE_HP, JET_WARN_S, LOADOUT_CRUSH_DMG,
   LOADOUT_DESCENT_S, MORTAR_DMG, MORTAR_LIFE_S, MORTAR_RADIUS, MORTAR_VEH_DMG,
@@ -115,6 +115,16 @@ export class Match {
   /** host-authoritative freight train (synced to clients as track arc `ts`) */
   readonly train: TrainSim;
   private readonly trainHitCd = new Map<number, number>();
+  private frameIdx = 0;
+  /** train-squad roster (2 riders tasked with boarding) + retired riders */
+  private readonly trainSquad = new Set<number>();
+  private readonly squadDone = new Set<number>();
+  private squadTimer = 0;
+  /** previous per-car frames for the exact onboard-bot delta carry */
+  private readonly ridePrev: RailFrame[] = Array.from({ length: 5 }, () => ({ x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }));
+  private ridePrevInit = false;
+  /** anti-stuck watchdog position/time samples per bot id */
+  private readonly botWatch = new Map<number, { x: number; z: number; t: number }>();
   /** match-time of the last trainTick (advanceTrain runs it strictly first) */
   private trainFrameMt = -1;
   private trainHornCd = 0;
@@ -1322,9 +1332,192 @@ export class Match {
   /** Freight train: advance the consist, keep the flatbed legendary crate
    *  posed, refresh it once per circle, and strike anyone standing in the
    *  locomotive's path (warning horn + knockback/crush damage). */
+  /**
+   * Train-aware bot layer, staggered so each bot gets a full rail check every
+   * 4th frame ((botId + frameIdx) % 4 === 0) — flat CPU at 60 FPS, zero
+   * hot-loop allocations:
+   *  - train-squad roster (2 riders) with station-platform rendezvous,
+   *    rear-ramp / boxcar-doorway boarding at slow-pass speed;
+   *  - onboard bail-outs (gas far away, or a strike/mortar warning on the car);
+   *  - 55 m locomotive danger corridor: sprint-clear perpendicular evasion;
+   *  - anti-stuck watchdog near the corridor (lateral unstick hop + new goal).
+   */
+  private trainBotSystems(dt: number, mt: number) {
+    const tr = this.train;
+    const world = this.d.world;
+    const zone = this.d.zone.current;
+    // --- squad roster: keep two riders tasked (replacements after bail/death) ---
+    this.squadTimer -= dt;
+    if (this.squadTimer <= 0) {
+      this.squadTimer = 9;
+      let active = 0;
+      for (const id of this.trainSquad) {
+        const b = this.bots.get(id);
+        if (b && b.actor.alive && !this.squadDone.has(id)) active++;
+      }
+      if (active < 2) {
+        const sx = STATION_POS.x, sz = STATION_POS.z;
+        const cands = [...this.bots.values()]
+          .filter((b) => b.actor.alive && b.onTrainCarIndex < 0 && b.actor.air === GROUND && !this.trainSquad.has(b.actor.id) && !this.squadDone.has(b.actor.id))
+          .sort((p, q) =>
+            (p.actor.pos.x - sx) ** 2 + (p.actor.pos.z - sz) ** 2 - ((q.actor.pos.x - sx) ** 2 + (q.actor.pos.z - sz) ** 2));
+        for (const b of cands) {
+          if (active >= 2) break;
+          const a = b.actor;
+          if (Math.hypot(a.pos.x - sx, a.pos.z - sz) > 340) break;
+          this.trainSquad.add(a.id);
+          b.forcedGoal = new THREE.Vector3(sx + 4, world.getHeight(sx + 4, sz + 2.6), sz + 2.6);
+          active++;
+        }
+      }
+    }
+    const p = this.trainPt;
+    const f = this.trainFrame;
+    for (const b of this.bots.values()) {
+      const a = b.actor;
+      if (!a.alive) {
+        if (b.onTrainCarIndex >= 0 || this.trainSquad.has(a.id)) this.squadDone.add(a.id);
+        continue;
+      }
+      // squad seekers always hold the platform rendezvous goal (combat and
+      // watchdog clearGoal() wipes it; re-assert here — combat still wins in think)
+      if (b.onTrainCarIndex < 0 && this.trainSquad.has(a.id) && !this.squadDone.has(a.id) && !b.forcedGoal && a.air === GROUND && a.veh < 0) {
+        b.forcedGoal = new THREE.Vector3(STATION_POS.x + 4, world.getHeight(STATION_POS.x + 4, STATION_POS.z + 2.6), STATION_POS.z + 2.6);
+      }
+      // --- boarding: squad bots grab the rear ramp / boxcar doorway at slow pass ---
+      if (b.onTrainCarIndex < 0 && this.trainSquad.has(a.id) && !this.squadDone.has(a.id) && a.air === GROUND && tr.speed <= 11.5) {
+        let boarded = false;
+        tr.carPoint(4, 0, 1.05, -6.3, p); // rear boarding ramp foot
+        if (Math.hypot(a.pos.x - p.x, a.pos.z - p.z) < 2.9 && Math.abs(a.pos.y - p.y) < 2.4) {
+          this.boardBot(b, 4, 0, -4.3, 1.05);
+          boarded = true;
+        }
+        if (!boarded) {
+          outer: for (const sgn of [1, -1]) {
+            for (const lz of [3.3, -3.3]) {
+              tr.carPoint(2, sgn * 1.55, 1.02, lz, p); // open boxcar doorways
+              if (Math.hypot(a.pos.x - p.x, a.pos.z - p.z) < 2.7 && Math.abs(a.pos.y - p.y) < 2.4) {
+                this.boardBot(b, 2, sgn * -0.7, lz, 1.02);
+                break outer;
+              }
+            }
+          }
+        }
+      }
+      // --- bail-out: safe circle far away, or a strike/mortar warning on our car ---
+      if (b.onTrainCarIndex >= 0) {
+        tr.frame(b.onTrainCarIndex, f);
+        let danger = Math.hypot(f.x - zone.x, f.z - zone.z) > zone.r + 70;
+        if (!danger) {
+          for (const s of this.strikes) if (s.hitAt > mt && Math.hypot(a.pos.x - s.x, a.pos.z - s.z) < 17) { danger = true; break; }
+        }
+        if (!danger) {
+          for (const m of this.mortars) if (Math.hypot(a.pos.x - m.x, a.pos.z - m.z) < 15) { danger = true; break; }
+        }
+        if (danger) this.bailBot(b, zone);
+        continue;
+      }
+      // --- staggered danger corridor + anti-stuck watchdog (1 in 4 per frame) ---
+      if ((a.id + this.frameIdx) % 4 !== 0) continue;
+      if (a.air !== GROUND || a.veh >= 0 || a.downed) continue;
+      const nearS = world.railPath.nearestS(a.pos.x, a.pos.z);
+      const pt = world.railPath.pts[nearS];
+      const latD = Math.hypot(a.pos.x - pt.x, a.pos.z - pt.z);
+      if (tr.speed > 5 && latD < 5) {
+        const ahead = wrapS(nearS - tr.s, world.railPath.length);
+        if (ahead < 55) {
+          tr.path.frameAt(nearS, f);
+          const rx = Math.cos(f.yaw), rz = -Math.sin(f.yaw);
+          const lat = (a.pos.x - pt.x) * rx + (a.pos.z - pt.z) * rz;
+          const sgn = lat >= 0 ? 1 : -1;
+          b.nudge(rx * sgn, rz * sgn, 1.25); // sprint-clear, perpendicular off the tracks
+          b.clearGoal();
+          continue;
+        }
+      }
+      const rec = this.botWatch.get(a.id);
+      if (!rec) { this.botWatch.set(a.id, { x: a.pos.x, z: a.pos.z, t: mt }); continue; }
+      if (mt - rec.t >= 1.2) {
+        const disp = Math.hypot(a.pos.x - rec.x, a.pos.z - rec.z);
+        rec.x = a.pos.x; rec.z = a.pos.z; rec.t = mt;
+        if (disp < 0.35 && a.speed < 0.4 && latD < 11) {
+          // wedged on an embankment / pier / parked car: lateral hop + fresh goal
+          const sgn = a.id % 2 ? 1 : -1;
+          b.nudge(Math.cos(a.yaw) * sgn, -Math.sin(a.yaw) * sgn, 0.85);
+          if (!this.trainSquad.has(a.id)) b.clearGoal();
+        }
+      }
+    }
+  }
+
+  /** Snap a squad bot onto a car deck (entry local point) and mark it riding. */
+  private boardBot(b: Bot, car: number, lx: number, lz: number, deckY: number) {
+    const a = b.actor;
+    b.onTrainCarIndex = car;
+    b.rideX = lx;
+    b.rideZ = lz;
+    b.boardY = deckY;
+    b.clearGoal();
+    this.train.carPoint(car, lx, deckY, lz, a.pos);
+    a.air = GROUND;
+    this.train.frame(car, this.ridePrev[car]); // carry delta starts from HERE
+    this.ridePrevInit = true;
+  }
+
+  /** Leap clear of the moving consist (side doorway / rear platform side). */
+  private bailBot(b: Bot, zone: { x: number; z: number; r: number }) {
+    const a = b.actor;
+    const car = b.onTrainCarIndex;
+    const side = b.rideX >= 0 ? 1 : -1;
+    this.train.frame(car, this.trainFrame);
+    this.train.carPoint(car, side * 1.9, b.boardY, b.rideZ, a.pos);
+    b.onTrainCarIndex = -1;
+    b.clearGoal();
+    // touchdown away from the hull, biased toward the safe circle
+    const rx = Math.cos(this.trainFrame.yaw), rz = -Math.sin(this.trainFrame.yaw);
+    b.drop.set(
+      a.pos.x + rx * side * 9 + (zone.x - a.pos.x) * 0.12,
+      a.pos.y,
+      a.pos.z + rz * side * 9 + (zone.z - a.pos.z) * 0.12,
+    );
+    a.air = FALL;
+    this.squadDone.add(a.id);
+  }
+
   private trainTick(dt: number) {
     const tr = this.train;
     tr.update(dt);
+    // onboard bots ride the exact per-tick car delta (same transform as the
+    // local player), applied strictly after the sim step, before bot updates
+    {
+      let anyRide = false;
+      for (const b of this.bots.values()) if (b.onTrainCarIndex >= 0) { anyRide = true; break; }
+      if (anyRide && this.ridePrevInit) {
+        for (const b of this.bots.values()) {
+          const car = b.onTrainCarIndex;
+          if (car < 0) continue;
+          const a = b.actor;
+          tr.frame(car, this.trainFrame);
+          const prev = this.ridePrev[car];
+          const dyaw = wrapAngle(this.trainFrame.yaw - prev.yaw);
+          const rx = a.pos.x - prev.x, rz = a.pos.z - prev.z;
+          const ca = Math.cos(dyaw), sa = Math.sin(dyaw);
+          a.pos.x = this.trainFrame.x + rx * ca + rz * sa;
+          a.pos.z = this.trainFrame.z - rx * sa + rz * ca;
+          a.pos.y += this.trainFrame.y - prev.y;
+          a.yaw = wrapAngle(a.yaw + dyaw);
+        }
+      }
+      // prev frames refresh EVERY tick (5 cheap interpolations) so a bot
+      // boarding at any moment carries from a current, never stale, frame
+      for (let car = 0; car < 5; car++) {
+        tr.frame(car, this.trainFrame);
+        const pf = this.ridePrev[car];
+        pf.x = this.trainFrame.x; pf.y = this.trainFrame.y; pf.z = this.trainFrame.z;
+        pf.yaw = this.trainFrame.yaw; pf.pitch = this.trainFrame.pitch;
+      }
+      this.ridePrevInit = true;
+    }
     const pk = this.d.pickups;
     if (pk && pk.trainCrateId >= 0) {
       const f = tr.frame(1, this.trainFrame);
@@ -1362,7 +1555,7 @@ export class Match {
         this.trainHornCd = this.time + 1.6;
         this.d.emit({ k: "trainHorn", x: f.x, y: f.y + 2.5, z: f.z });
       }
-      this.damage(a, 75, null, false, "Train");
+      this.damage(a, a.bot ? 85 : 75, null, false, "Train");
       const side = lat >= 0 ? 1 : -1;
       // knock cleanly SIDEWAYS off the tracks (slight forward bias), never
       // shoved along into the consist or trapped inside the engine mesh
@@ -1398,7 +1591,8 @@ export class Match {
       const pz2 = (fz * 0.35 + rz * side) * (1 / Math.max(0.5, Math.hypot(fx * 0.35 + rx * side, fz * 0.35 + rz * side)));
       v.velX = px2 * 12 + v.velX * 0.25;
       v.velZ = pz2 * 12 + v.velZ * 0.25;
-      if (v.applyDamage(140)) this.explodeVehicle(i, null);
+      v.damageTire(loc.x >= 0 ? 0 : 1, 999); // front tire blown clean off by the impact
+      if (v.applyDamage(150)) this.explodeVehicle(i, null);
     }
   }
 
@@ -1435,8 +1629,10 @@ export class Match {
     const { world, zone, actors, cfg, pickups, emit } = this.d;
     const ctx: BotContext = {
       time: mt, mt, world, actors, zone: zone.current, plane: planeAt(this.d.setup.path, mt, this.plane), planeYaw: flightYaw(this.d.setup.path),
-      canAttack: this.canAttack, shoot: this.botShoot,
+      canAttack: this.canAttack, shoot: this.botShoot, train: this.train,
     };
+    this.frameIdx++;
+    if (!this.over) this.trainBotSystems(dt, mt);
     for (const bot of this.bots.values()) if (!this.over) bot.update(dt, ctx);
     // moving-train hulls are solid for bots too (walls/ends/nose push-out;
     // doorways and the rear ramp stay open). Remote humans run the same

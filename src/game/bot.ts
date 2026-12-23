@@ -3,6 +3,7 @@ import { MAX_ARMOR, PLATE_ARMOR, WEAPONS, damageAt, type EnemyKind, type LevelCo
 import { Actor, CHUTE, FALL, GROUND, PLANE, bodyHeight, descend, eyeHeight } from "./actor";
 import { clamp, pick, rand, randInt, wrapAngle } from "./utils";
 import { WATER_Y, type World } from "./world";
+import { CAR_COVER, CAR_DECKS, clampToDeck, fromCarLocal, trainCarLocal, trainSupport, type TrainSim, type TrainSupport } from "./train";
 
 export interface BotContext {
   time: number;
@@ -14,6 +15,8 @@ export interface BotContext {
   planeYaw: number;
   canAttack: (bot: Bot, target: Actor) => boolean;
   shoot: (bot: Bot, target: Actor, hit: boolean, damage: number) => void;
+  /** moving-consist sim (onboard riding, ground support); null in menus/tests */
+  train: TrainSim | null;
 }
 
 export const BOT_WEAPON: Record<EnemyKind, WeaponId> = { grunt: "rifle", rusher: "shotgun", sniper: "sniper", heavy: "rifle" };
@@ -70,6 +73,39 @@ export class Bot {
   private readonly routeTarget = new THREE.Vector3();
   private readonly eye = new THREE.Vector3();
   private readonly aim = new THREE.Vector3();
+  /** onboard train state (match-owned boarding/carry/bail; -1 = on foot) */
+  onTrainCarIndex = -1;
+  rideX = 0;
+  rideZ = 0;
+  boardY = 1.02;
+  /** match-assigned objective (station platform rendezvous for the train squad) */
+  forcedGoal: THREE.Vector3 | null = null;
+  /** urgent perpendicular evasion (loco corridor / anti-stuck watchdog) */
+  evadeT = 0;
+  evadeX = 0;
+  evadeZ = 0;
+  private peekT = 0;
+  private ridePatrolX = 0;
+  private ridePatrolZ = 0;
+  private readonly rideFrame = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 };
+  private readonly rideSup: TrainSupport = { top: 0, car: -1, ceiling: Infinity };
+  private readonly rideLoc = { x: 0, y: 0, z: 0 };
+  private readonly rideBack = { x: 0, y: 0, z: 0 };
+  private readonly ridePt = { x: 0, y: 0, z: 0 };
+
+  /** Sprint-clear in a world direction for a few seconds (corridor evasion / unstick). */
+  nudge(x: number, z: number, dur: number) {
+    const d = Math.hypot(x, z) || 1;
+    this.evadeX = x / d;
+    this.evadeZ = z / d;
+    this.evadeT = Math.max(this.evadeT, dur);
+  }
+
+  /** Drop any current navigation goal (watchdog/board/bail transitions). */
+  clearGoal() {
+    this.waypoint = null;
+    this.forcedGoal = null;
+  }
 
   addPlate() {
     this.plates = Math.min(6, this.plates + 1);
@@ -160,6 +196,7 @@ export class Bot {
       }
       a.speed = dt > 0 ? moved / dt : 0;
       a.pos.y = Math.max(ctx.world.supportHeight(a.pos.x, a.pos.z, a.pos.y), WATER_Y - 1.15);
+      if (ctx.train && trainSupport(ctx.train, a.pos.x, a.pos.y + 1, a.pos.z, this.rideSup) && this.rideSup.top > a.pos.y) a.pos.y = this.rideSup.top;
       return;
     }
     if (a.air === FALL || a.air === CHUTE) {
@@ -265,6 +302,7 @@ export class Bot {
     let face: number | null = null;
     let stance = 0;
     a.pitch = 0;
+    const riding = this.onTrainCarIndex >= 0 && !!ctx.train;
     a.aiming = false;
     a.poseTac = false;
     a.posePlating = false;
@@ -345,6 +383,20 @@ export class Bot {
         this.waypoint = null;
         this.rescueMate = false;
       }
+    } else if (!platingNow && this.forcedGoal && !riding) {
+      // match-assigned objective (train-squad platform rendezvous)
+      const dx = this.forcedGoal.x - a.pos.x;
+      const dz = this.forcedGoal.z - a.pos.z;
+      const dist = Math.hypot(dx, dz);
+      face = Math.atan2(dx, dz);
+      if (dist > 1.4) {
+        mx = dx / dist;
+        mz = dz / dist;
+        speed = this.cfg.speed * SPEED[this.kind];
+      } else this.forcedGoal = null; // arrived — the match grabs the passing ramp/door
+    } else if (!platingNow && riding) {
+      // onboard movement is overridden below (deck-local steering)
+      speed = 0;
     } else if (!platingNow && !this.waypoint) {
       this.waitTime -= dt;
       if (this.waitTime <= 0) {
@@ -366,11 +418,55 @@ export class Bot {
       }
     }
 
+    // onboard: deck-local steering overrides world goal steering — cover
+    // points in combat (with a crouch/peek cycle), deck patrol otherwise.
+    // Carried by the exact car delta in match.ts before this update.
+    if (riding && ctx.train && !platingNow) {
+      const car = this.onTrainCarIndex;
+      let gx: number, gz: number;
+      const inCombat = this.state === "combat" && !!t;
+      if (inCombat) {
+        let bd = Infinity;
+        gx = this.rideX; gz = this.rideZ;
+        for (const s of CAR_COVER[car]) {
+          if (Math.abs(s.y - this.boardY) > 0.4) continue;
+          const dd = (s.x - this.rideX) ** 2 + (s.z - this.rideZ) ** 2;
+          if (dd < bd) { bd = dd; gx = s.x; gz = s.z; }
+        }
+      } else {
+        if (Math.hypot(this.ridePatrolX - this.rideX, this.ridePatrolZ - this.rideZ) < 0.6) {
+          const decks = CAR_DECKS[car];
+          let rect = decks[0], rd = Infinity;
+          for (const d of decks) { const dd = Math.abs(d.y - this.boardY); if (dd < rd) { rd = dd; rect = d; } }
+          this.ridePatrolX = rand(rect.x0 + 0.5, rect.x1 - 0.5);
+          this.ridePatrolZ = rand(rect.z0 + 0.5, rect.z1 - 0.5);
+        }
+        gx = this.ridePatrolX; gz = this.ridePatrolZ;
+      }
+      ctx.train.frame(car, this.rideFrame);
+      fromCarLocal(this.rideFrame, gx, this.boardY, gz, this.rideBack);
+      const dx = this.rideBack.x - a.pos.x, dz = this.rideBack.z - a.pos.z;
+      const dist = Math.hypot(dx, dz);
+      if (inCombat && dist < 0.55) {
+        // holding cover: peek cycle — crouch behind crate/wall, stand for volleys
+        mx = mz = 0;
+        speed = 0;
+        this.peekT += dt;
+        stance = (this.peekT % 2.8) < 1.5 ? 1 : 0;
+      } else {
+        mx = dx / (dist || 1);
+        mz = dz / (dist || 1);
+        speed = this.cfg.speed * SPEED[this.kind] * (inCombat ? 0.85 : 0.5);
+        stance = 0;
+        face = null;
+      }
+    }
+
     // never linger outside the playzone
     const zx = zone.x - a.pos.x;
     const zz = zone.z - a.pos.z;
     const zd = Math.hypot(zx, zz);
-    if (!platingNow && zd > Math.max(1, zone.r - 2.5)) {
+    if (!riding && !platingNow && zd > Math.max(1, zone.r - 2.5)) {
       const zaim = this.aimPoint(world, zone.x, world.getHeight(zone.x, zone.z), zone.z);
       const zax = zaim.x - a.pos.x;
       const zaz = zaim.z - a.pos.z;
@@ -386,6 +482,17 @@ export class Bot {
     if (stance === 2) speed = Math.min(speed, 1);
     // wading drag (river/pool/stream), mirrors the local player
     if (ctx.world.wadeDepth(a.pos.x, a.pos.z, a.pos.y) > 0.12) speed *= 0.62;
+    // urgent evasion (loco corridor / anti-stuck): full sprint perpendicular
+    if (this.evadeT > 0) {
+      this.evadeT -= dt;
+      if (!riding) {
+        mx = this.evadeX;
+        mz = this.evadeZ;
+        speed = this.cfg.speed * SPEED[this.kind] * 1.35;
+        stance = 0;
+        face = null;
+      }
+    }
     let moved = 0;
     const len = Math.hypot(mx, mz);
     if (speed > 0 && len > 0.01) {
@@ -400,7 +507,22 @@ export class Bot {
       }
       const px = a.pos.x;
       const pz = a.pos.z;
-      world.moveCircle(a.pos, mx * speed * dt, mz * speed * dt, 0.42, bodyHeight(a.stance));
+      if (riding && ctx.train) {
+        // onboard: step freely, then clamp strictly into the deck rectangle
+        // in car-local space — never through walls, never off the rear
+        a.pos.x += mx * speed * dt;
+        a.pos.z += mz * speed * dt;
+        trainCarLocal(ctx.train, this.onTrainCarIndex, a.pos.x, a.pos.y, a.pos.z, this.rideLoc);
+        clampToDeck(this.onTrainCarIndex, this.rideLoc.x, this.boardY, this.rideLoc.z, 0.42, this.ridePt);
+        this.rideX = this.ridePt.x;
+        this.rideZ = this.ridePt.z;
+        ctx.train.frame(this.onTrainCarIndex, this.rideFrame);
+        fromCarLocal(this.rideFrame, this.ridePt.x, this.ridePt.y, this.ridePt.z, this.rideBack);
+        a.pos.x = this.rideBack.x;
+        a.pos.z = this.rideBack.z;
+      } else {
+        world.moveCircle(a.pos, mx * speed * dt, mz * speed * dt, 0.42, bodyHeight(a.stance));
+      }
       moved = Math.hypot(a.pos.x - px, a.pos.z - pz);
       if (moved < speed * dt * 0.45) {
         this.stuck += dt;
@@ -415,7 +537,9 @@ export class Bot {
     }
     // follow floors/stairs/ramps, not just terrain, so bots can fight across
     // levels; stepping off an edge starts a fall instead of teleporting down
-    const sup = Math.max(world.supportHeight(a.pos.x, a.pos.z, a.pos.y), WATER_Y - 1.15);
+    let sup = Math.max(world.supportHeight(a.pos.x, a.pos.z, a.pos.y), WATER_Y - 1.15);
+    // moving-train surfaces carry onboard bots exactly like the player
+    if (ctx.train && trainSupport(ctx.train, a.pos.x, a.pos.y, a.pos.z, this.rideSup) && this.rideSup.top > sup) sup = this.rideSup.top;
     if (sup >= a.pos.y - 1.2) a.pos.y = sup;
     else a.pos.y = Math.max(sup, a.pos.y - 16 * dt);
     a.speed = dt > 0 ? moved / dt : 0;

@@ -26,7 +26,7 @@ import { ClientSession, HostSession } from "./net";
 import { VoiceChat, type VoiceRosterPeer, type VoiceSnap } from "./voice";
 import type { Peer } from "peerjs";
 import { Pickups } from "./pickups";
-import { BUY_LOCAL, FLATBED_CRATE_LOCAL, TRAIN_SPEED, TrainRig, fromCarLocal, type RailFrame } from "./train";
+import { BUY_LOCAL, FLATBED_CRATE_LOCAL, TRAIN_SPEED, TrainRig, fromCarLocal, trainNearCrossing, type RailFrame } from "./train";
 import { Grenades, Knives } from "./props";
 import { DISABLED_FRAC, VEHICLE_SPOTS, spawnVehicle, type Vehicle } from "./vehicles";
 import { Soldier } from "./soldier";
@@ -1278,6 +1278,18 @@ export class Game {
       this.audio.trainChug(lvl, this.panTo(f.x, f.z), 0.55 + clamp(rig.sim.speed / TRAIN_SPEED, 0, 1) * 0.6);
     } else {
       this.audio.trainChug(0);
+    }
+    // level crossings: alternating flash + bell while the consist is within
+    // 110 m of (or covering) the crossing; dark + silent once it clears
+    const phase = (this.mt * 1.3) % 1 < 0.5;
+    const cam = this.camera.position;
+    for (let i = 0; i < this.world.crossingUnits.length; i++) {
+      const u = this.world.crossingUnits[i];
+      const active = trainNearCrossing(rig.sim, u.s);
+      u.a.color.setHex(active && phase ? 0xff2a18 : 0x2a0805);
+      u.b.color.setHex(active && !phase ? 0xff2a18 : 0x2a0805);
+      const d = Math.hypot(u.x - cam.x, u.z - cam.z);
+      this.audio.crossingBell(i, active ? clamp(1 - d / 140, 0, 1) : 0, this.panTo(u.x, u.z));
     }
   }
 
@@ -2779,6 +2791,25 @@ export class Game {
         if (occ) occ.poseDrive = v.spec.seats[sIdx].poseDrive;
       }
       v.sync(dt);
+      // rail-crossing clunk: rising edge onto the ballast shoulder thumps
+      v.clunkCd -= dt;
+      {
+        const bh = this.world.railBallastHeight(v.pos.x, v.pos.z);
+        const onRail = bh > -Infinity && bh > this.world.getHeight(v.pos.x, v.pos.z) + 0.06;
+        if (onRail && !v.wasBallast && Math.abs(v.speed) > 2.5 && v.clunkCd <= 0) {
+          const d = Math.hypot(v.pos.x - this.camera.position.x, v.pos.z - this.camera.position.z);
+          this.audio.railClunk(clamp(1 - d / 45, 0, 1) * clamp(Math.abs(v.speed) / 9, 0.3, 1), this.panTo(v.pos.x, v.pos.z));
+          v.clunkCd = 0.5;
+        }
+        v.wasBallast = onRail;
+        // steel scrape sparks where the hull kisses a moving car wall
+        if (v.scrapeFlash > 0.5 && !v.exploded) {
+          v.tireWorld(0, this.scratchV);
+          this.scratchV.y = v.pos.y + 0.5;
+          this.effects.burst(this.scratchV, 0xffc46a, 5, 4.2, 0.045);
+          v.scrapeFlash = 0;
+        }
+      }
       this.vehicleSmoke(v, dt);
       // driving on bare rims throws orange sparks off the flat corners
       if (v.flatCount > 0 && !v.exploded) {
