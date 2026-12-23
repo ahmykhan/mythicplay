@@ -14,7 +14,13 @@ import type { World } from "./world";
 
 export type ZipKind = "ascender" | "zip" | "balloon";
 
-export const ZIP_GRAB_RANGE = 2.4;
+export const ZIP_GRAB_RANGE = 3.0;
+/** Crosshair acquisition: a cable the player is *looking at* this close
+ *  (perpendicular miss distance, m) and this near (along-ray, m) can be
+ *  grabbed even when the cable's low end hangs above reach — looking up at
+ *  a tripod tower used to show no prompt at all. */
+export const ZIP_RAY_MISS = 0.85;
+export const ZIP_RAY_RANGE = 8;
 export const ZIP_HANG = 1.55; // hands-to-feet drop under a horizontal cable
 export const ASCEND_SPEED = 13.5;
 export const RAPPEL_SPEED = 12;
@@ -84,6 +90,7 @@ export function zipDirAt(z: ZipAnchor, t: number, out: THREE.Vector3): THREE.Vec
 }
 
 const TMP0 = new THREE.Vector3();
+const TMP1 = new THREE.Vector3();
 
 /** Nearest point on the (sag-corrected) feet curve: fills out.t / out.d. */
 export function zipNearest(z: ZipAnchor, px: number, py: number, pz: number, out: { t: number; d: number }) {
@@ -101,6 +108,44 @@ export function zipNearest(z: ZipAnchor, px: number, py: number, pz: number, out
   const dz = pz - cz;
   out.t = t;
   out.d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+/**
+ * Crosshair acquisition: closest approach between the view ray
+ * (origin O, unit dir D) and the feet curve. Fills out.t (curve param of the
+ * closest sample), out.d (perpendicular miss distance) and out.along
+ * (distance along the ray). Samples the sag-corrected curve so mid-span
+ * sagging cables still register. Returns true when within ZIP_RAY_MISS /
+ * ZIP_RAY_RANGE of the ray.
+ */
+export function zipRayHit(
+  z: ZipAnchor,
+  ox: number, oy: number, oz: number,
+  dx: number, dy: number, dz: number,
+  out: { t: number; d: number; along: number },
+) {
+  let bestD2 = Infinity;
+  let bestT = 0;
+  let bestAlong = 0;
+  const STEPS = 24;
+  for (let i = 0; i <= STEPS; i++) {
+    const t = i / STEPS;
+    zipPointAt(z, t, TMP1);
+    const rx = TMP1.x - ox, ry = TMP1.y - oy, rz = TMP1.z - oz;
+    const along = rx * dx + ry * dy + rz * dz;
+    if (along < 0 || along > ZIP_RAY_RANGE) continue;
+    const px = rx - along * dx, py = ry - along * dy, pz = rz - along * dz;
+    const d2 = px * px + py * py + pz * pz;
+    if (d2 < bestD2) {
+      bestD2 = d2;
+      bestT = t;
+      bestAlong = along;
+    }
+  }
+  out.t = bestT;
+  out.d = Math.sqrt(bestD2);
+  out.along = bestAlong;
+  return out.d <= ZIP_RAY_MISS;
 }
 
 /** Hull centre of a balloon canopy (sway is small; hit tests use this base point). */

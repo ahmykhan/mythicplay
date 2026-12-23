@@ -159,7 +159,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
     tempered: "TMP", rapidmend: "MED", restock: "RST",
     phantom: "PHA", sixthsense: "SIX", amped: "FST",
   };
-  const FIELD_ABBR: Record<string, string> = { silent: "STEP", pod: "POD", crate: "CRATE" };
+  const FIELD_ABBR: Record<string, string> = { silent: "SILENT", pod: "POD", crate: "CRATE" };
   const fieldCard = (
     <button
       type="button"
@@ -577,7 +577,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
         <div className="absolute bottom-4 right-4 flex w-60 flex-col items-end gap-2">
           <div className="flex w-full gap-2">
             <div className="min-w-0 flex-1">{nadeCard}</div>
-            <div className="w-20 self-end">{fieldCard}</div>
+            <div className="w-[104px] shrink-0 self-end">{fieldCard}</div>
           </div>
           <div className="text-shadow flex items-baseline gap-2 leading-none">
             <span className="text-sm font-bold tracking-[0.2em] text-white/70">{def.name} · {def.mode}</span>
@@ -655,7 +655,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
           {hud.stims > 0 && (
             <div className="flex items-center gap-1 rounded-sm bg-black/55 px-1.5 py-1 text-sm font-bold text-[#4df3ff]">
               STIM ×{hud.stims}
-              {!touch && <kbd className="ml-0.5 rounded bg-white/15 px-1 text-[10px]">X</kbd>}
+              {!touch && <kbd className="ml-0.5 rounded bg-white/15 px-1 text-[10px]">L</kbd>}
             </div>
           )}
           {hud.uavCharges > 0 && !hud.uavActive && (
@@ -871,9 +871,16 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
       {playing && hud.sliding && (
         <div className="text-shadow absolute left-1/2 top-[60%] -translate-x-1/2 font-display text-2xl tracking-widest text-pubg">SLIDE</div>
       )}
-      {playing && hud.vehicle === "enter" && !touch && (
-        <div className="absolute left-1/2 top-[63%] -translate-x-1/2 whitespace-nowrap rounded-sm bg-black/70 px-3 py-1 text-sm font-bold">
-          <kbd className="key">E</kbd> Drive buggy
+      {playing && hud.vehicle === "enter" && !touch && hud.vehiclePrompt && (
+        <div className="absolute left-1/2 top-[63%] flex -translate-x-1/2 items-center gap-3 whitespace-nowrap rounded-sm bg-black/70 px-3 py-1 text-sm font-bold">
+          {hud.vehiclePrompt.split("|").map((tok) => {
+            const [key, label] = tok.split(":");
+            return (
+              <span key={tok} className="flex items-center gap-1.5">
+                <kbd className="key">{key}</kbd> {label}
+              </span>
+            );
+          })}
         </div>
       )}
       {playing && hud.vehicle === "driving" && (

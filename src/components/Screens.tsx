@@ -150,33 +150,73 @@ function toggleFullscreen() {
   else void document.documentElement.requestFullscreen?.().catch(() => undefined);
 }
 
-const KEYBOARD: [string, string][] = [
-  ["W A S D", "Move / steer / drive"],
-  ["Mouse  /  ← → ↑ ↓", "Look and aim"],
-  ["Left click  /  J", "Fire"],
-  ["Right click  /  K", "Aim down sights / scope"],
-  ["Q  /  E", "Peek left / right"],
-  ["Space", "Jump from plane · open chute · mantle low walls"],
-  ["I", "Inspect weapon"],
-  ["Alt / MMB", "Ping (double-tap enemy = danger)"],
-  ["Shift + C", "Slide"],
-  ["F", "Open / close doors · open airdrop"],
-  ["6", "Buy Station"],
-  ["0", "Mute audio"],
-  ["4", "Use armor plate"],
-  ["Shift  /  C  /  Z", "Sprint (tap Shift to lock) / crouch / prone"],
-  ["R  /  H", "Reload / medkit"],
-  ["G  /  T", "Throw lethal / tactical grenade (throwing knife: tap G)"],
-  ["B (hold)", "Talk on voice chat"],
-  ["Y", "Voice channel: everyone / team"],
-  ["5", "Change optic (iron / dot / holo / scopes)"],
-  ["X", "Use stim (speed & HP surge)"],
-  ["U", "Call in UAV"],
-  ["V  /  side mouse", "Melee — gun-butt combo / blade slash"],
-  ["Tab", "Inventory / squad status"],
-  ["E", "Enter or leave a buggy"],
-  ["1–4  /  Wheel", "Switch weapon"],
-  ["M  /  P or Esc", "Map / pause"],
+const KEYBOARD_CATS: [string, [string, string][]][] = [
+  [
+    "Move & look",
+    [
+      ["W A S D", "Move · steer a skydive · drive"],
+      ["Mouse", "Look and aim"],
+      ["Shift", "Sprint (tap to lock sprint on)"],
+      ["C / Z", "Crouch / go prone"],
+      ["Shift + C", "Slide (while sprinting)"],
+      ["Space", "Jump · mantle low walls · open chute · detach zipline"],
+      ["Q / E (hold)", "Peek left / right"],
+    ],
+  ],
+  [
+    "Combat",
+    [
+      ["Left click / J", "Fire"],
+      ["Right click / K", "Aim down sights / scope"],
+      ["R", "Reload"],
+      ["V / side mouse", "Melee — gun-butt combo / blade slash"],
+      ["1 · 2 / Wheel", "Switch weapon"],
+      ["5", "Killstreak — or cycle optic if none equipped"],
+      ["I", "Inspect weapon"],
+    ],
+  ],
+  [
+    "Interact & traverse",
+    [
+      ["F", "Use — doors · supply crates · ziplines & ascenders · balloons"],
+      ["F (at train)", "Sound horn · brake lever · refill ammo"],
+      ["Alt / middle-click", "Ping (double-tap an enemy = danger ping)"],
+    ],
+  ],
+  [
+    "Vehicle & train",
+    [
+      ["E", "Drive — climb into the driver's seat / get out"],
+      ["F", "Ride — climb in as a passenger"],
+      ["Tab (in vehicle)", "Switch seat"],
+      ["Ctrl + 1–4", "Jump straight to that seat"],
+      ["Shift (driving)", "Boost"],
+    ],
+  ],
+  [
+    "Gear & equipment",
+    [
+      ["G / T", "Throw lethal / tactical grenade (tap G = throwing knife)"],
+      ["H", "Use medkit"],
+      ["4", "Use armor plate"],
+      ["L", "Stim — speed & HP surge"],
+      ["X", "Field upgrade — Silent Step / Interceptor Pod / Munitions Crate"],
+      ["N", "Deploy trophy defense"],
+      ["U", "Call in UAV (charge)"],
+      ["6", "Buy Station menu"],
+      ["7 · 8 · 9", "Quick-buy health / armor / ammo"],
+      ["0", "Mute audio"],
+    ],
+  ],
+  [
+    "Squad & system",
+    [
+      ["B (hold) / Y", "Voice chat (push-to-talk) / switch ALL ↔ TEAM channel"],
+      ["Tab (on foot)", "Inventory & squad status"],
+      ["M", "Full map"],
+      ["P / Esc", "Pause & settings"],
+    ],
+  ],
 ];
 
 const TOUCH: [string, string][] = [
@@ -197,9 +237,9 @@ function HowToPlay() {
       <h3 className="mb-1 font-display text-xl text-pubg">{title}</h3>
       <dl className="space-y-1 text-sm">
         {rows.map(([k, v]) => (
-          <div key={k} className="flex justify-between gap-3 border-b border-white/10 pb-1">
-            <dt className="whitespace-pre font-bold">{k}</dt>
-            <dd className="text-right text-white/70">{v}</dd>
+          <div key={k} className="grid grid-cols-[118px_1fr] items-baseline gap-3 border-b border-white/10 pb-1">
+            <dt className="whitespace-nowrap font-bold text-white">{k}</dt>
+            <dd className="text-white/70">{v}</dd>
           </div>
         ))}
       </dl>
@@ -214,10 +254,11 @@ function HowToPlay() {
         and jumping at a low wall mantles you onto it. Thin walls can be shot through. Matches pay out coins (more for kills, placement
         and wins) — spend them on outfits and gun skins from the main menu.
       </p>
-      <div className="grid gap-4 sm:grid-cols-2">
-        {table("Keyboard & mouse", KEYBOARD)}
-        {table("Touch", TOUCH)}
+      <h3 className="mb-2 font-display text-xl text-pubg">Keyboard & mouse</h3>
+      <div className="grid gap-x-6 gap-y-4 sm:grid-cols-2">
+        {KEYBOARD_CATS.map(([title, rows]) => table(title, rows))}
       </div>
+      <div className="mt-4">{table("Touch", TOUCH)}</div>
       <h3 className="mb-1 mt-4 font-display text-xl text-[#7ab8ff]">Online</h3>
       <p className="text-sm text-white/70">
         Create a room and share the 4-letter code with up to {MAX_PLAYERS - 1} friends. The host picks <b>Solo</b> (no teams,

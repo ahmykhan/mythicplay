@@ -18,7 +18,7 @@ import { ARC_SEGMENTS, simulateArc, type Knives } from "./props";
 import type { Nade, Perk, Req } from "./types";
 import { TAU, clamp, damp, lerp, rand, wrapAngle } from "./utils";
 import { WATER_Y, type World } from "./world";
-import { ZIP_GRAB_RANGE, balloonRayHit, zipDirAt, zipNearest, zipPointAt, type ZipAnchor } from "./ziplines";
+import { ZIP_GRAB_RANGE, balloonRayHit, zipDirAt, zipNearest, zipPointAt, zipRayHit, type ZipAnchor } from "./ziplines";
 import { AMMO_LOCAL, CAR_LENGTHS, LEVER_BRAKE, LEVER_HORN, fromCarLocal, trainCarLocal, type RailFrame, type TrainRig } from "./train";
 
 const HEAL_TIME = 2.8;
@@ -434,6 +434,8 @@ export class LocalPlayer {
   /** HUD prompt text while a cable is in grab range or being ridden */
   zipPrompt: string | null = null;
   private zipNear = { t: 0, d: 0 };
+  private zipRay = { t: 0, d: 0, along: 0 };
+  private zipViewDir = new THREE.Vector3();
   private zipStowT = 0;
   private zipGripK = 0;
   private zipTilt = 0;
@@ -1295,6 +1297,23 @@ export class LocalPlayer {
         bt = this.zipNear.t;
       }
     }
+    if (bid < 0) {
+      // crosshair fallback: looking up at a tripod/balloon cable whose low
+      // end hangs above reach must still offer the grab (ray-vs-curve)
+      const cam = this.d.camera;
+      cam.getWorldDirection(this.zipViewDir);
+      let bestAlong = Infinity;
+      for (const z of this.d.world.zips) {
+        if (z.kind === "balloon" && !this.d.world.balloons[z.balloon]?.ready) continue;
+        if (zipRayHit(z, cam.position.x, cam.position.y, cam.position.z, this.zipViewDir.x, this.zipViewDir.y, this.zipViewDir.z, this.zipRay)) {
+          if (this.zipRay.along < bestAlong) {
+            bestAlong = this.zipRay.along;
+            bid = z.id;
+            bt = this.zipRay.t;
+          }
+        }
+      }
+    }
     if (bid >= 0) {
       this.zipTargetId = bid;
       this.zipTargetT = bt;
@@ -1730,11 +1749,20 @@ export class LocalPlayer {
     }
   }
 
+  /** True when nobody (teammate included) holds the driver's seat. */
+  driverSeatOpen(vi: number) {
+    return !seatOccupant(this.d.actors, vi, 0);
+  }
+
   /**
-   * F to enter: claim the closest open seat. An enemy holding Seat 0 blocks
-   * entry entirely — no hijacking the vehicle out from under its driver.
+   * Enter a vehicle — two distinct buttons, Warzone-style:
+   *  - E ("vehicle" action): DRIVE — take the driver's seat (Seat 0). If a
+   *    teammate already drives, E refuses with a hint instead of silently
+   *    dumping you in the back like the old closest-seat rule did.
+   *  - F ("use", via the interact chain): RIDE — closest open passenger seat.
+   * An enemy holding Seat 0 blocks entry entirely — no hijacking.
    */
-  private tryEnterVehicle() {
+  private tryEnterVehicle(preferDriver: boolean) {
     const me = this.me;
     const vi = this.nearVehicle;
     const v = this.d.vehicles[vi];
@@ -1745,7 +1773,30 @@ export class LocalPlayer {
       this.d.audio.swap();
       return;
     }
-    const seat = this.openSeatFor(v, vi);
+    if (preferDriver && drv) {
+      this.d.say("DRIVER SEATED", "Press F to ride as a passenger", "warn");
+      this.d.audio.swap();
+      return;
+    }
+    let seat = -1;
+    if (preferDriver) {
+      seat = 0;
+    } else {
+      // closest open passenger seat (never steal the driver's seat via F)
+      const tmp = new THREE.Vector3();
+      let bestD = Infinity;
+      for (let s = 1; s < v.spec.seats.length; s++) {
+        if (seatOccupant(this.d.actors, vi, s)) continue;
+        v.seatWorld(s, 0, tmp);
+        const n = v.doorNormal(s, this.v2);
+        const d = Math.hypot(tmp.x + n.x * 0.9 - me.pos.x, tmp.z + n.z * 0.9 - me.pos.z);
+        if (d < bestD) {
+          bestD = d;
+          seat = s;
+        }
+      }
+      if (seat < 0 && !drv) seat = 0; // empty vehicle: F still gets you in (as driver)
+    }
     if (seat < 0) return;
     me.veh = vi;
     me.seat = seat;
@@ -1784,7 +1835,7 @@ export class LocalPlayer {
   }
 
   /**
-   * F to exit: an ordered radial clearance probe — own door, opposite door,
+   * E to exit: an ordered radial clearance probe — own door, opposite door,
    * rear, front, then the roof as a last resort — so stepping out flush
    * against a wall never clips the player into solid geometry.
    */
@@ -2550,9 +2601,9 @@ export class LocalPlayer {
       if (!v.exploded && v.pos.distanceTo(me.pos) < 3.4 && this.openSeatFor(v, i) >= 0) this.nearVehicle = i;
     });
     if (input.consume("vehicle") && !f.blocked && this.nearVehicle >= 0 && this.aimT < 0.35) {
-      // E is the vehicle button now (F is doors): climb in. The aim gate keeps
-      // a lean-peek (held E while ADS) from climbing in by accident.
-      this.tryEnterVehicle();
+      // E = DRIVE (driver's seat), F = RIDE passenger (see tryEnterVehicle).
+      // The aim gate keeps a lean-peek (held E while ADS) from climbing in.
+      this.tryEnterVehicle(true);
     }
     if (input.consume("use") && !f.blocked) {
       if (this.zipTargetId >= 0) {
@@ -2570,6 +2621,8 @@ export class LocalPlayer {
         this.d.req({ k: "swapWep", id: this.groundWepTarget, atts: [att.optic, att.muzzle, att.mag] });
       } else if (this.crateTarget >= 0) {
         this.d.req({ k: "openCrate", id: this.crateTarget }); // host validates the range, then fountains the loot
+      } else if (this.nearVehicle >= 0) {
+        this.tryEnterVehicle(false); // F = ride passenger (E = drive, handled above)
       } else {
         const di = this.doorTarget();
         if (di >= 0) {

@@ -233,6 +233,8 @@ export interface HudState {
   canJump: boolean;
   chuteReady: boolean;
   vehicle: "enter" | "driving" | null;
+  /** contextual enter prompt: "[E] DRIVE" (driver free) / "[E] DRIVE · [F] RIDE" / "[F] RIDE" (driver taken) */
+  vehiclePrompt: string | null;
   speed: number;
   /** sprint is locked on by tapping Shift */
   sprintLock: boolean;
