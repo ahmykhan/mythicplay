@@ -4524,8 +4524,13 @@ export class LocalPlayer {
       py -= mwp * (blade ? 0.09 : 0.05);
       pz += mwp * 0.12 * amp;
     }
-    // plating: weapon drops down-right out of frame while the plate goes in
-    const hide = this.plateAnim.weaponHideAmount;
+    // plating/stim: weapon drops down-right out of frame while the plate
+    // goes in / the syringe jabs — without this the raised gun (both FP
+    // hands on it) plus the stim glove read as a glitchy third hand
+    const stimHide = this.stimAnimT > 0
+      ? smooth(clamp((1 - this.stimAnimT / 0.65) / 0.3, 0, 1)) * smooth(clamp(this.stimAnimT / 0.12, 0, 1))
+      : 0;
+    const hide = Math.max(this.plateAnim.weaponHideAmount, stimHide);
     if (hide > 0.001) {
       px += 0.14 * hide;
       py -= 0.28 * hide;
@@ -4622,7 +4627,7 @@ export class LocalPlayer {
       }
     }
     this.leftGripT = Math.max(0, this.leftGripT - dt);
-    const wantGrip = !this.tacSprint || this.aimT >= 0.35 || this.leftGripT > 0 || this.slideT > 0 || this.throwHold !== null || this.throwT > 0 || (this.reloadT > 0 && (rPose.handToMag > 0.05 || rPose.handToBolt > 0.05));
+    const wantGrip = this.stimAnimT <= 0 && (!this.tacSprint || this.aimT >= 0.35 || this.leftGripT > 0 || this.slideT > 0 || this.throwHold !== null || this.throwT > 0 || (this.reloadT > 0 && (rPose.handToMag > 0.05 || rPose.handToBolt > 0.05)));
     this.leftGrip = damp(this.leftGrip, wantGrip ? 1 : 0, wantGrip ? 30 : 8, dt);
     const swing = Math.sin(this.armPhase);
     const drop = Math.abs(Math.cos(this.armPhase));

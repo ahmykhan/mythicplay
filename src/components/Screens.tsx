@@ -157,10 +157,10 @@ const KEYBOARD_CATS: [string, [string, string][]][] = [
       ["W A S D", "Move · steer a skydive · drive"],
       ["Mouse", "Look and aim"],
       ["Shift", "Sprint (tap to lock sprint on)"],
-      ["C / Z", "Crouch / go prone"],
+      ["C / Ctrl", "Crouch / go prone"],
       ["Shift + C", "Slide (while sprinting)"],
       ["Space", "Jump · mantle low walls · open chute · detach zipline"],
-      ["Q / E (hold)", "Peek left / right"],
+      ["Alt / E (hold)", "Peek left / right"],
     ],
   ],
   [
@@ -180,7 +180,7 @@ const KEYBOARD_CATS: [string, [string, string][]][] = [
     [
       ["F", "Use — doors · supply crates · ziplines & ascenders · balloons"],
       ["F (at train)", "Sound horn · brake lever · refill ammo"],
-      ["Alt / middle-click", "Ping (double-tap an enemy = danger ping)"],
+      ["Middle mouse", "Ping (double-tap an enemy = danger ping)"],
     ],
   ],
   [
@@ -196,10 +196,10 @@ const KEYBOARD_CATS: [string, [string, string][]][] = [
   [
     "Gear & equipment",
     [
-      ["G / T", "Throw lethal / tactical grenade (tap G = throwing knife)"],
+      ["G / Q", "Throw lethal / tactical grenade (tap G = throwing knife)"],
       ["H", "Use medkit"],
       ["4", "Use armor plate"],
-      ["L", "Stim — speed & HP surge"],
+      ["B", "Stim — speed & HP surge"],
       ["X", "Field upgrade — Silent Step / Interceptor Pod / Munitions Crate"],
       ["N", "Deploy trophy defense"],
       ["U", "Call in UAV (charge)"],
@@ -211,7 +211,7 @@ const KEYBOARD_CATS: [string, [string, string][]][] = [
   [
     "Squad & system",
     [
-      ["B (hold) / Y", "Voice chat (push-to-talk) / switch ALL ↔ TEAM channel"],
+      ["Z (hold) / Y", "Voice chat (push-to-talk) / switch ALL ↔ TEAM channel"],
       ["Tab (on foot)", "Inventory & squad status"],
       ["M", "Full map"],
       ["P / Esc", "Pause & settings"],

@@ -149,7 +149,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
       >
         <Icon name="grenade" className="h-4 w-4 shrink-0 text-[#c9ced3]" />
         <span className="min-w-0 truncate">{nadeLabel(hud.tactical)}</span>
-        {!touch && <kbd className="shrink-0 rounded bg-white/15 px-1 text-[10px]">T</kbd>}
+        {!touch && <kbd className="shrink-0 rounded bg-white/15 px-1 text-[10px]">Q</kbd>}
       </button>
     </div>
   );
@@ -655,7 +655,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
           {hud.stims > 0 && (
             <div className="flex items-center gap-1 rounded-sm bg-black/55 px-1.5 py-1 text-sm font-bold text-[#4df3ff]">
               STIM ×{hud.stims}
-              {!touch && <kbd className="ml-0.5 rounded bg-white/15 px-1 text-[10px]">L</kbd>}
+              {!touch && <kbd className="ml-0.5 rounded bg-white/15 px-1 text-[10px]">B</kbd>}
             </div>
           )}
           {hud.uavCharges > 0 && !hud.uavActive && (
