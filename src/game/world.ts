@@ -1651,6 +1651,12 @@ export class World {
       const laneZ = cz - D / 2 + (i % 2 === 0 ? 1.05 : 3.15);
       const yTop = i + 1 < floors ? fy(i + 1) : fy(floors) + 0.25;
       this.buildStairs(bx, laneZ, 1.9, "x", sgn, fy(i), yTop, "concrete", 0x9a958a);
+      // landing platform at the flight top: closes the gap between the last
+      // tread and the slab edge so the dog-leg turn has floor to stand on
+      const runI = (yTop - fy(i)) * 1.45;
+      const topX = bx + sgn * runI;
+      const landCx = clamp(topX + sgn * 0.47, cx - W / 2 + 0.55, cx + partX - 0.55);
+      this.block("concrete", landCx, yTop - 0.11, cz - D / 2 + 2.2, 0.95, 0.26, 4.3, 0x9a958a);
     }
     const roofY = fy(floors) + 0.25;
     this.parapet(cx, cz, roofY, W, D, 1.1, mat, tint);
@@ -1687,7 +1693,7 @@ export class World {
     const T = 0.28;
     const faceSign = facade === "N" ? 1 : -1;
     const holeW = 2.3;
-    const holeD = Math.min(d - 0.8, 6.0);
+    const holeD = Math.min(d - 0.8, 5.5); // slab edge meets the top tread (run 4.71 from z=-d/2+1.0)
     this.slab(cx, cz, fy(0), w + 0.5, d + 0.5, "concrete", 0x9a958a);
     // foundation plinth, cornice ledge, facade drainpipes (merged trim)
     this.block("concrete", cx, base + 0.02, cz, w + 0.56, 0.55, d + 0.56, 0x7d7668, false);
