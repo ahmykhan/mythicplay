@@ -1151,7 +1151,13 @@ export class AudioEngine {
 
   /** Critical-health breathing bed: ragged breaths over a deep heartbeat. */
   lowHpBreath(level: number) {
-    this.loopBed("low_hp_breath_loop", level, 0, "lowhp", 0.55);
+    this.loopBed("low_hp_breath_loop", level, 0, "lowhp", 0.8);
+  }
+
+  /** Synthetic heartbeat: lub-dub thump pair for critical health (<25 HP). */
+  heartbeat(vol = 1) {
+    this.tone({ freq: 66, to: 40, dur: 0.14, gain: 0.5 * vol });
+    this.tone({ freq: 58, to: 36, dur: 0.12, gain: 0.34 * vol, delay: 0.19 });
   }
 
   /** Relieved exhale when health climbs back above the danger line. */

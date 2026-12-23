@@ -400,6 +400,7 @@ export class LocalPlayer {
   private fallStartY = 0;
   /** critical-health audio state (hysteresis: on at <=35 HP, off above 65) */
   private lowHpOn = false;
+  private beatT = 0;
   /** seconds since the parachute was cut, during which it won't auto-reopen */
   private chuteLock = 0;
   /** zipline/ascender/balloon interaction state */
@@ -1098,7 +1099,7 @@ export class LocalPlayer {
     const { input } = this.d;
     const me = this.me;
     this.t += dt;
-    this.updateSurvivalFeel();
+    this.updateSurvivalFeel(dt);
     if (!me.downed) this.selfReviveT = 0;
     this.updatePing();
     this.updateLook(dt, f);
@@ -1478,24 +1479,35 @@ export class LocalPlayer {
     if (me.air === FALL) this.updateWeapons(dt, f);
   }
 
-  /** Critical-health tension: <=35 HP brings in ragged breathing + heartbeat
-   *  and a 2.6 kHz world muffle; climbing back above 65 HP earns one long
-   *  relieved exhale and clear audio again. */
-  private updateSurvivalFeel() {
+  /** Critical-health tension: <=40 HP brings in ragged breathing, <25 HP a
+   *  heartbeat, plus a world muffle; climbing back above 55 HP earns one long
+   *  relieved exhale and clear audio again. Stops on death/knock (level 0). */
+  private updateSurvivalFeel(dt: number) {
     const me = this.me;
-    if (!this.lowHpOn && me.alive && !me.downed && me.hp <= 35) {
+    if (!this.lowHpOn && me.alive && !me.downed && me.hp <= 40) {
       this.lowHpOn = true;
       this.d.audio.setLowHp(true);
     } else if (this.lowHpOn && (!me.alive || me.downed)) {
       this.lowHpOn = false;
       this.d.audio.setLowHp(false);
-    } else if (this.lowHpOn && me.hp > 65) {
+    } else if (this.lowHpOn && me.hp > 55) {
       this.lowHpOn = false;
       this.d.audio.setLowHp(false);
       this.d.audio.breathRecover();
     }
-    const lvl = this.lowHpOn && me.alive && !me.downed ? clamp((35 - me.hp) / 35, 0, 1) : 0;
-    this.d.audio.lowHpBreath(this.lowHpOn ? 0.55 + lvl * 0.45 : 0);
+    const lvl = this.lowHpOn && me.alive && !me.downed ? clamp((40 - me.hp) / 40, 0, 1) : 0;
+    this.d.audio.lowHpBreath(this.lowHpOn ? 0.45 + lvl * 0.55 : 0);
+    // under 25 HP: heartbeat joins the breathing, faster and louder as HP falls
+    if (me.alive && !me.downed && me.hp < 25) {
+      this.beatT -= dt;
+      if (this.beatT <= 0) {
+        const k = clamp((25 - me.hp) / 25, 0, 1);
+        this.beatT = 0.95 - 0.4 * k;
+        this.d.audio.heartbeat(0.5 + 0.5 * k);
+      }
+    } else {
+      this.beatT = 0;
+    }
   }
 
   /* -------------------------------------------------------------- vehicles */
