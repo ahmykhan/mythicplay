@@ -410,6 +410,7 @@ export class LocalPlayer {
   /** ladder climb staging point (just outside the wall face) + active flag */
   private readonly mantleMid = new THREE.Vector3();
   private ladderClimb = false;
+  private ladderRung = -1;
   private breathT = 0;
   private breathCd = 0;
   private landDip = 0;
@@ -2169,8 +2170,9 @@ export class LocalPlayer {
       this.mantleFrom.copy(me.pos);
       this.mantleMid.set(lad.x + lad.nx * 0.55, lad.y1, lad.z + lad.nz * 0.55);
       this.mantleTo.set(lad.x - lad.nx * 0.95, lad.y1, lad.z - lad.nz * 0.95);
-      this.mantleArc = 0.3;
-      this.mantleT = Math.min(1.7, Math.max(0.45, (lad.y1 - me.pos.y) * 0.3));
+      this.mantleArc = 1.15; // arc clears the parapet while stepping over
+      this.ladderRung = -1;
+      this.mantleT = clamp((lad.y1 - me.pos.y) / 3.0, 0.6, 5.5); // ~3 m/s climb
       this.inspectT = 0;
       this.vy = 0;
       this.grounded = false;
@@ -2347,12 +2349,23 @@ export class LocalPlayer {
       this.mantleT -= dt;
       const k = smooth(clamp(1 - Math.max(0, this.mantleT) / this.mantleDur, 0, 1));
       if (this.ladderClimb) {
-        // rise vertically at the ladder line first, then step over the parapet
-        const ka = smooth(clamp(k / 0.3, 0, 1));
+        // phase A (k<0.62): move to the ladder line and rise the FULL height
+        // in 0.42 m rung steps (soft catch per rung + grip sound); only then
+        // phase B steps over the parapet — the old path cut diagonally
+        // through the parapet/wall because Y lagged the horizontal step-over
+        const ka = smooth(clamp(k / 0.62, 0, 1));
         const kx = smooth(clamp((k - 0.62) / 0.38, 0, 1));
         me.pos.x = lerp(lerp(this.mantleFrom.x, this.mantleMid.x, ka), this.mantleTo.x, kx);
         me.pos.z = lerp(lerp(this.mantleFrom.z, this.mantleMid.z, ka), this.mantleTo.z, kx);
-        me.pos.y = lerp(this.mantleFrom.y, this.mantleTo.y, k) + Math.sin(kx * Math.PI) * this.mantleArc;
+        const riseTotal = Math.max(0.01, this.mantleTo.y - this.mantleFrom.y);
+        const rungP = (ka * riseTotal) / 0.42;
+        const rungIdx = Math.floor(rungP);
+        if (rungIdx !== this.ladderRung) {
+          this.ladderRung = rungIdx;
+          if (rungIdx > 0 && this.mantleT > 0.1) this.d.audio.step(0.45);
+        }
+        const rungY = this.mantleFrom.y + (rungIdx + smooth(rungP - rungIdx)) * 0.42;
+        me.pos.y = Math.min(rungY, this.mantleTo.y) + Math.sin(kx * Math.PI) * this.mantleArc;
       } else {
         me.pos.lerpVectors(this.mantleFrom, this.mantleTo, k);
         me.pos.y += Math.sin(k * Math.PI) * this.mantleArc; // arc over the sill instead of clipping through it
@@ -2360,6 +2373,7 @@ export class LocalPlayer {
       me.speed = 0;
       if (this.mantleT <= 0) {
         this.ladderClimb = false;
+        this.ladderRung = -1;
         if (this.mantleDrop) {
           // window exit over a long drop: release into freefall (Space = chute)
           this.mantleDrop = false;

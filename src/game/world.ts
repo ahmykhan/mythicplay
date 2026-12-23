@@ -2097,7 +2097,7 @@ export class World {
     this.crateStack(p.x - 5, p.z - 20);
     this.crateStack(p.x + 30, p.z - 19);
     this.crate(p.x - 4, p.z - 4);
-    this.crate(p.x + 16, p.z + 6);
+    this.crate(p.x + 16, p.z + 9.5); // clear of the fountain basin (scenic pass)
     this.buildDowntownScenic(p, base);
   }
 
@@ -2139,6 +2139,13 @@ export class World {
     const ftex = Tex.foamTexture();
     ftex.repeat.set(2, 2);
     this.fountainTex = ftex;
+    // basin floor support: jump in over the rim and you land standing in
+    // the water (top just under the disc), instead of falling through the
+    // basin to the plaza slab and getting ejected by the wall cylinder
+    this.colliders.push({
+      t: "box", minX: FX - 3.1, maxX: FX + 3.1, minY: plazaTop - 0.2, maxY: plazaTop + 0.78,
+      minZ: FZ - 3.1, maxZ: FZ + 3.1,
+    });
     const fwater = new THREE.Mesh(
       new THREE.CircleGeometry(4.42, 24),
       new THREE.MeshBasicMaterial({ map: ftex, color: 0x86d2e6, transparent: true, opacity: 0.92, depthWrite: false }),
@@ -2259,12 +2266,13 @@ export class World {
       this.block("steel", OX, deckY + 2.58, midZ, 3.3, 0.14, deckLen + 0.6, 0x5c666e);
       const rise = deckY - (base + 0.12);
       const run = rise * 1.45;
-      // north landing + flight back west along the sidewalk
-      this.block("concrete", OX - 1.6, deckY - 0.13, p.z - 4.3, 5.8, 0.26, 2.5, 0xa8a294);
-      this.buildStairs(OX - 4.4 - run, p.z - 4.3, 2.2, "x", 1, base + 0.12, deckY, "concrete", 0xa8a294);
+      // north landing + flight back west along the sidewalk (kept clear
+      // of the tower-A facade plane so nothing embeds in the wall)
+      this.block("concrete", OX - 1.6, deckY - 0.13, p.z - 4.0, 5.8, 0.26, 2.2, 0xa8a294);
+      this.buildStairs(OX - 4.4 - run, p.z - 4.0, 2.2, "x", 1, base + 0.12, deckY, "concrete", 0xa8a294);
       // south landing + flight back west along the south sidewalk
-      this.block("concrete", OX - 1.6, deckY - 0.13, p.z + 8.3, 5.8, 0.26, 2.5, 0xa8a294);
-      this.buildStairs(OX - 4.4 - run, p.z + 8.3, 2.2, "x", 1, base + 0.12, deckY, "concrete", 0xa8a294);
+      this.block("concrete", OX - 1.6, deckY - 0.13, p.z + 8.45, 5.8, 0.26, 2.2, 0xa8a294);
+      this.buildStairs(OX - 4.4 - run, p.z + 8.45, 2.2, "x", 1, base + 0.12, deckY, "concrete", 0xa8a294);
       this.dropLoot(OX, deckY, midZ);
     }
 
@@ -2287,11 +2295,13 @@ export class World {
       this.chainlinkRun(x0, z0, x0, z1, 1.7, false, roofA);
       if (gateSide === "W") this.chainlinkRun(x1, z0, x1, z1, 1.7, false, roofA);
     };
-    // tower A west roof: twin HVAC units inside the cage
-    this.block("metal", p.x - 22.5, roofA + 0.55, p.z - 11, 2.4, 1.1, 1.7, 0x6d767e);
-    this.block("metal", p.x - 22.5, roofA + 1.25, p.z - 11, 1.2, 0.3, 1.2, 0x59616a, false);
-    cageA(p.x - 22.5, p.z - 11, 5.2, 4.2, "E");
-    this.dropLoot(p.x - 22.5, roofA, p.z - 8.2);
+    // tower A roof: twin HVAC units inside the cage — placed SE of the
+    // stairwell roof-exit hole (west end) so climbing out of the stairs
+    // never traps the player against the fence (screenshot bug)
+    this.block("metal", p.x - 20.5, roofA + 0.55, p.z - 8.4, 2.4, 1.1, 1.7, 0x6d767e);
+    this.block("metal", p.x - 20.5, roofA + 1.25, p.z - 8.4, 1.2, 0.3, 1.2, 0x59616a, false);
+    cageA(p.x - 20.5, p.z - 8.4, 5.2, 4.2, "E");
+    this.dropLoot(p.x - 20.5, roofA, p.z - 5.6);
     // tower B east roof: vent cabinet cage
     this.block("metal", p.x + 16.5, roofA + 0.5, p.z - 11, 1.8, 1.0, 1.4, 0x6d767e);
     cageA(p.x + 16.5, p.z - 11, 4.0, 3.4, "W");
@@ -3829,8 +3839,25 @@ export class World {
     return p ? p.name : "WILDERNESS";
   }
 
-  /** Pushes a standing cylinder out of every solid it overlaps. */
+  /**
+   * Pushes a standing cylinder out of every solid it overlaps. The delta is
+   * integrated in <=0.12 m substeps so a sprint-jump (or a falling vehicle)
+   * can never step clean over a 0.3 m wall in a single frame — that was
+   * the "jumped at the wall and glitched through it" tunneling bug.
+   */
   moveCircle(pos: THREE.Vector3, dx: number, dz: number, radius: number, height: number) {
+    const dist = Math.hypot(dx, dz);
+    const steps = Math.min(10, Math.max(1, Math.ceil(dist / 0.12)));
+    if (steps === 1) {
+      this.moveCircleStep(pos, dx, dz, radius, height);
+      return;
+    }
+    const sx = dx / steps;
+    const sz = dz / steps;
+    for (let i = 0; i < steps; i++) this.moveCircleStep(pos, sx, sz, radius, height);
+  }
+
+  private moveCircleStep(pos: THREE.Vector3, dx: number, dz: number, radius: number, height: number) {
     pos.x += dx;
     pos.z += dz;
     for (const c of this.queryColliders(pos.x - radius - 0.15, pos.z - radius - 0.15, pos.x + radius + 0.15, pos.z + radius + 0.15)) {
