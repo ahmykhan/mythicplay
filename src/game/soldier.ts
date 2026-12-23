@@ -450,7 +450,7 @@ export class Soldier {
     }
 
     // weapon
-    const armed = (ground || (drive && o.aiming)) && !o.downed; // leaned-out passengers hold their gun up; knocked = weapon down
+    const armed = (ground || fall || chute || (drive && o.aiming)) && !o.downed; // leaned-out passengers hold their gun up; knocked = weapon down
     this.gunHolder.visible = armed;
     const aim = o.aiming ? 1 : 0;
     const dip = o.reload >= 0 ? Math.sin(Math.min(1, o.reload) * Math.PI) : 0;
@@ -475,6 +475,12 @@ export class Soldier {
     // idle breathing through the weapon arm
     g.position.y += Math.sin(this.phase * 2.2) * 0.008 * (1 - this.amp) * (1 - this.slideK);
 
+    // skydive + parachute: gun held up in the right hand
+    if (fall || chute) {
+      g.position.set(-0.55, chute ? 0.72 : 0.6, 0.2);
+      g.rotation.set(-spineX - 0.7, -0.6, 0);
+    }
+
     // arms
     const gripZ = GRIP_Z[this.weapon];
     for (let side = 0; side < 2; side++) {
@@ -487,7 +493,7 @@ export class Soldier {
         if (s > 0) this.hand.set(0.3, 0.04, 0.52 + Math.sin(this.phase * 2) * 0.16 * this.amp);
         else this.hand.set(-0.36, 0.05, 0.08 + Math.sin(this.phase * 2 + Math.PI) * 0.05 * this.amp);
         this.pole.set(s, -0.5, -0.4);
-      } else if (armed) {
+      } else if (armed && !(s > 0 && (fall || chute))) { // left hand stays free in the air
         if (s < 0) this.hand.set(0, -0.08, -0.1);
         else this.hand.set(0.02, -0.04, gripZ);
         this.hand.applyEuler(g.rotation).add(g.position);
