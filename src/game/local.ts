@@ -443,6 +443,8 @@ export class LocalPlayer {
   private readonly armL = new THREE.Group();
   private foreR!: THREE.Group;
   private foreL!: THREE.Group;
+  private upR!: THREE.Group;
+  private upL!: THREE.Group;
   private handR!: THREE.Mesh;
   private handL!: THREE.Mesh;
   private readonly armRootR = new THREE.Vector3(0.3, -0.36, 0.05);
@@ -451,6 +453,8 @@ export class LocalPlayer {
   private readonly gripR = new THREE.Vector3();
   private readonly gripL = new THREE.Vector3();
   private readonly armDir = new THREE.Vector3();
+  private readonly armElbow = new THREE.Vector3();
+  private readonly armSeg = new THREE.Vector3();
   private armPhase = 0;
   /** 0 = left hand pumping free (tac-sprint), 1 = on the handguard */
   private leftGrip = 1;
@@ -644,19 +648,42 @@ export class LocalPlayer {
    * so the hands track the grips through bob, sway, sprint and recoil.
    */
   private buildArms() {
-    const sleeveMat = new THREE.MeshLambertMaterial({ color: this.sleeveColor });
+    // camo cloth: grey blotches multiplied over the outfit colour (breaks up the sleeve tube)
+    const camo = document.createElement("canvas");
+    camo.width = camo.height = 128;
+    const cx = camo.getContext("2d")!;
+    cx.fillStyle = "#e8e8e8";
+    cx.fillRect(0, 0, 128, 128);
+    for (let i = 0; i < 90; i++) {
+      cx.fillStyle = ["#8a8a8a", "#b4b4b4", "#666666"][i % 3];
+      cx.beginPath();
+      cx.ellipse(Math.random() * 128, Math.random() * 128, 4 + Math.random() * 12, 3 + Math.random() * 7, Math.random() * 3, 0, TAU);
+      cx.fill();
+    }
+    const camoMap = new THREE.CanvasTexture(camo);
+    camoMap.colorSpace = THREE.SRGBColorSpace;
+    const sleeveMat = new THREE.MeshLambertMaterial({ color: new THREE.Color(this.sleeveColor).multiplyScalar(1.05), map: camoMap });
     const cuffMat = new THREE.MeshLambertMaterial({ color: 0x24262a });
-    const foreGeo = new THREE.CylinderGeometry(0.05, 0.064, 1, 10);
+    const foreGeo = new THREE.CylinderGeometry(0.036, 0.052, 1, 10);
     foreGeo.translate(0, 0.5, 0);
-    const cuffGeo = new THREE.CylinderGeometry(0.054, 0.057, 0.1, 10);
+    const cuffGeo = new THREE.CylinderGeometry(0.04, 0.043, 0.1, 10);
     cuffGeo.translate(0, 0.94, 0);
+    const upGeo = new THREE.CylinderGeometry(0.052, 0.07, 1, 10);
+    upGeo.translate(0, 0.5, 0);
     const mkFore = () => {
       const g = new THREE.Group();
       g.add(new THREE.Mesh(foreGeo, sleeveMat), new THREE.Mesh(cuffGeo, cuffMat));
       return g;
     };
+    const mkUpper = () => {
+      const g = new THREE.Group();
+      g.add(new THREE.Mesh(upGeo, sleeveMat));
+      return g;
+    };
     this.foreR = mkFore();
     this.foreL = mkFore();
+    this.upR = mkUpper();
+    this.upL = mkUpper();
     const glove = this.gloveColor;
     const dark = 0x1c1c1e;
     // right hand wrapped on the pistol grip: palm, knuckle plate, finger roll,
@@ -676,7 +703,7 @@ export class LocalPlayer {
       box(0.09, 0.042, 0.16, glove, [0, -0.006, 0.012], [0.06, 0, 0]),
       box(0.1, 0.032, 0.055, dark, [-0.002, -0.018, 0.078], [0.06, 0, 0]),
       box(0.03, 0.034, 0.095, glove, [-0.042, 0.028, -0.005], [-0.1, 0, -0.25]),
-      ...[0, 1, 2, 3].map((i) => box(0.02, 0.05, 0.034, glove, [0.03, 0.028, -0.052 + i * 0.034], [-0.45, 0, 0])),
+      ...[0, 1, 2, 3].map((i) => box(0.021, 0.062, 0.036, glove, [0.03, 0.034, -0.052 + i * 0.034], [-0.45, 0, 0])),
     ];
     this.handR = new THREE.Mesh(handRGeo, new THREE.MeshLambertMaterial({ vertexColors: true }));
     this.handL = new THREE.Mesh(merge(handLParts), new THREE.MeshLambertMaterial({ vertexColors: true }));
@@ -687,26 +714,40 @@ export class LocalPlayer {
     strap.position.set(-0.002, -0.004, 0.082);
     strap.rotation.x = 0.06;
     const face = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.021, 0.021, 0.012, 14),
-      new THREE.MeshBasicMaterial({ color: 0x35e0ff }),
+      new THREE.CylinderGeometry(0.012, 0.012, 0.01, 14),
+      new THREE.MeshBasicMaterial({ color: 0x1d5f6b }),
     );
     face.rotation.x = Math.PI / 2 - 0.25;
     face.position.set(-0.002, 0.016, 0.092);
     this.handL.add(strap, face);
-    this.armR.add(this.foreR, this.handR);
-    this.armL.add(this.foreL, this.handL);
+    this.armR.add(this.upR, this.foreR, this.handR);
+    this.armL.add(this.upL, this.foreL, this.handL);
     this.armR.visible = this.armL.visible = false;
   }
 
-  /** Place a hand at a camera-space point and stretch its forearm back to the root. */
-  private posHand(hand: THREE.Object3D, fore: THREE.Group, root: THREE.Vector3, x: number, y: number, z: number, erx: number, ery: number, erz: number) {
+  /** Place a hand at a camera-space point with a two-bone arm: the elbow
+   *  drops below the root->hand line (relaxing straight as the hand reaches
+   *  for the gun), so reload/inspect/sprint poses read as bent arms. */
+  private posHand(hand: THREE.Object3D, fore: THREE.Group, upper: THREE.Group, root: THREE.Vector3, x: number, y: number, z: number, erx: number, ery: number, erz: number) {
     hand.position.set(x, y, z);
     hand.rotation.set(erx, ery, erz);
-    const dir = this.armDir.set(x - root.x, y - root.y, z - root.z);
-    const len = Math.max(0.06, dir.length());
-    fore.position.copy(root);
-    fore.quaternion.setFromUnitVectors(UP_Y, dir.divideScalar(len));
-    fore.scale.set(1, len, 1);
+    const toHand = this.armDir.set(x - root.x, y - root.y, z - root.z);
+    const len = Math.max(0.06, toHand.length());
+    const reach = clamp(len / 0.62, 0, 1);
+    const bend = 0.13 * (1 - reach * reach);
+    const elbow = this.armElbow.set(
+      root.x + toHand.x * 0.42 + Math.sign(root.x) * 0.02,
+      root.y + toHand.y * 0.42 - bend,
+      root.z + toHand.z * 0.42 + 0.035,
+    );
+    upper.position.copy(root);
+    const upLen = Math.max(0.05, this.armSeg.set(elbow.x - root.x, elbow.y - root.y, elbow.z - root.z).length());
+    upper.quaternion.setFromUnitVectors(UP_Y, this.armSeg.divideScalar(upLen));
+    upper.scale.set(1, upLen, 1);
+    fore.position.copy(elbow);
+    const foreLen = Math.max(0.05, this.armSeg.set(x - elbow.x, y - elbow.y, z - elbow.z).length());
+    fore.quaternion.setFromUnitVectors(UP_Y, this.armSeg.divideScalar(foreLen));
+    fore.scale.set(1, foreLen, 1);
   }
 
 
@@ -4285,7 +4326,7 @@ export class LocalPlayer {
     const drop = Math.abs(Math.cos(this.armPhase));
     const bobAmp = 0.004 + 0.015 * moving01;
     const settle = this.landDip * 0.5 + Math.max(0, this.landDip - this.landDip2) * 0.6;
-    this.posHand(this.handR, this.foreR, this.armRootR,
+    this.posHand(this.handR, this.foreR, this.upR, this.armRootR,
       gripR.x + swing * 0.005 * moving01 + this.swayX * 0.014,
       gripR.y - drop * bobAmp * 0.6 - settle * 0.05 + this.swayY * 0.01,
       gripR.z,
@@ -4300,7 +4341,7 @@ export class LocalPlayer {
       hly = lerp(hly, 0.3, this.zipGripK);
       hlz = lerp(hlz, -0.24, this.zipGripK);
     }
-    this.posHand(this.handL, this.foreL, this.armRootL, hlx, hly, hlz,
+    this.posHand(this.handL, this.foreL, this.upL, this.armRootL, hlx, hly, hlz,
       rx * 0.85 - this.viewKick * 0.22 + free * 0.5, ry * 0.85, rz * 0.85 - swing * 0.06 * moving01);
   }
 
