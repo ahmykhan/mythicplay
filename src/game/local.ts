@@ -1,16 +1,19 @@
 import * as THREE from "three";
 import { Actor, CHUTE, FALL, GROUND, PLANE, bodyHeight, descend, eyeHeight } from "./actor";
-import { WarzonePlateAnimation } from "./plateAnim";
+import { PLANE_SPEED } from "./flight";
+import { PlateAnimation } from "./plateAnim";
 import type { AudioEngine } from "./audio";
-import { MAX_ARMOR, MOVE, OPTIC_ORDER, OPTICS, PLATE_ARMOR, WEAPONS, WEAPON_OPTICS, WEAPON_ORDER, type BuyItemId, type LevelConfig, type OpticId, type WeaponId } from "./config";
+import { MAX_ARMOR, MOVE, OPTICS, PLATE_ARMOR, WEAPONS, ATTACHMENT_OPTIC, OPTIC_ATTACHMENT, damageAt, effectiveDef, opticLegal, WEAPON_ORDER, type BuyItemId, type LevelConfig, type OpticId, type OpticSlot, type WeaponDef, type WeaponId } from "./config";
 import type { Effects } from "./effects";
 import { gunSkinGeometry, type OutfitDef } from "./cosmetics";
-import { box, buildOptic, createStimViewmodel, merge, MUZZLE_Z } from "./models";
+import { box, buildOptic, createBinoculars, createBioScanner, createKnifeHandViewmodel, createStimViewmodel, gunParts, merge, MUZZLE_Z, type BioScanner, type GunPart } from "./models";
+import { FIELD_KILL_CREDIT, FIELD_RECHARGE, SILENT_STEP_DUR, type FieldKind } from "./fieldUpgrades";
 import type { Action, Input } from "./input";
 import type { LootType } from "./models";
-import { slotOrder, type Loadout } from "./loadout";
+import { loadoutSlots, type Loadout } from "./loadout";
 import { raycastVehicles, seatOccupant, type Vehicle } from "./vehicles";
 import type { Pickups } from "./pickups";
+import { ARC_SEGMENTS, simulateArc, type Knives } from "./props";
 import type { Nade, Perk, Req } from "./types";
 import { TAU, clamp, damp, lerp, rand, wrapAngle } from "./utils";
 import { WATER_Y, type World } from "./world";
@@ -20,7 +23,6 @@ const SLIDE_CD = 2.5;
 const MANTLE_TIME = 0.32;
 const INSPECT_TIME = 1.6;
 /** sniper ballistics: scope zeroed at SNIPER_ZERO, gravity drop beyond it */
-const SNIPER_BULLET_SPEED = 480; // m/s
 const SNIPER_ZERO = 90; // metres
 const GRAVITY = 9.8;
 
@@ -37,12 +39,18 @@ export interface LocalDeps {
   vehicles: Vehicle[];
   actors: Actor[];
   req: (r: Req) => void;
-  marker: (kind: "hit" | "head" | "armor") => void;
+  marker: (kind: "hit" | "head" | "armor" | "veh") => void;
   dmg: (pos: THREE.Vector3, amount: number, head: boolean) => void;
   door: (i: number, loud?: boolean, ajar?: boolean) => void;
   pickups?: Pickups;
+  /** world throwing-knife simulation (silent walk-over recovery) */
+  knives?: Knives;
+  /** Munitions Crate id at a bullet endpoint (-1 = none; host owns crate HP) */
+  crateAt?: (x: number, y: number, z: number) => number;
+  /** SURGE REDEPLOY: aerial spectate centre while the countdown runs */
+  aerialSpectate?: () => { x: number; z: number } | null;
   say: (title: string, sub: string, tone: "info" | "warn") => void;
-  stats: { shots: number; hits: number };
+  stats: { shots: number; hits: number; platesUsed: number };
 }
 
 export interface LocalFrame {
@@ -53,6 +61,8 @@ export interface LocalFrame {
   blocked: boolean;
   autoFire: boolean;
   sensitivity: number;
+  /** stage-1 cargo-bay cinematic camera pose (null = normal camera rig) */
+  infilCam: { pos: THREE.Vector3; look: THREE.Vector3 } | null;
 }
 
 /** Contextual ping: static point, or a danger mark tracking an enemy for 4s. */
@@ -78,7 +88,101 @@ const HAND_RIG: Record<WeaponId, { right: [number, number, number]; left: [numbe
   smg: { right: [0, -0.11, -0.09], left: [0, -0.05, 0.21] },
   shotgun: { right: [0, -0.11, -0.12], left: [0, -0.07, 0.22] },
   sniper: { right: [0, -0.06, -0.17], left: [0, -0.06, 0.22] },
+  ak762: { right: [0, -0.1, -0.11], left: [0, -0.05, 0.24] },
+  st77: { right: [0, -0.07, -0.06], left: [0, -0.06, 0.3] },
+  mcx13: { right: [0, -0.1, -0.11], left: [0, -0.055, 0.26] },
+  vx45: { right: [0, -0.11, -0.1], left: [0, -0.07, 0.16] },
+  pp41: { right: [0, -0.1, -0.11], left: [0, -0.06, 0.2] },
+  mp46: { right: [0, -0.13, -0.08], left: [0, -0.07, 0.18] },
+  mk14: { right: [0, -0.09, -0.12], left: [0, -0.055, 0.3] },
+  hdr50: { right: [0, -0.08, -0.14], left: [0, -0.06, 0.3] },
+  m870: { right: [0, -0.1, -0.13], left: [0, -0.055, 0.26] },
+  pk249: { right: [0, -0.11, -0.09], left: [0, -0.06, 0.24] },
+  p9x: { right: [0, -0.1, -0.05], left: [0, -0.09, 0.1] },
 };
+
+/** Seconds per shell on the M870 tube reload (its interruptible checkpoints). */
+export function shellInterval(def: WeaponDef): number {
+  return Math.max(0.3, def.tacticalReloadSec / Math.max(1, def.mag));
+}
+
+/** Throw launch velocity for a hold charge 0..1 (tap = lob, full hold = hard throw). */
+export function throwVelocity(forward: THREE.Vector3, charge: number, out: THREE.Vector3): THREE.Vector3 {
+  out.copy(forward).multiplyScalar(lerp(13, 23, clamp(charge, 0, 1)));
+  out.y += 2.2;
+  return out;
+}
+
+export interface ReloadPose {
+  magDrop: number;
+  magBack: number;
+  gunDip: number;
+  gunPitch: number;
+  gunRoll: number;
+  gunYaw: number;
+  handToMag: number;
+  handToBolt: number;
+  boltK: number;
+  slideK: number;
+}
+
+/**
+ * Archetype reload choreography as a pure function of reload progress p
+ * (0..1): magazine travel, gun cant/roll, which phase the free hand runs,
+ * and bolt/slide snaps — selected by each weapon's reloadStyle.
+ */
+export function reloadPose(style: WeaponDef["reloadStyle"], p: number): ReloadPose {
+  const ss = (a: number, b: number) => {
+    const t = clamp((p - a) / (b - a), 0, 1);
+    return t * t * (3 - 2 * t);
+  };
+  const pulse = (a: number, b: number, c: number, d: number) => ss(a, b) * (1 - ss(c, d));
+  const sin = Math.sin(p * Math.PI);
+  const base: ReloadPose = { magDrop: 0, magBack: 0, gunDip: 0, gunPitch: 0, gunRoll: 0, gunYaw: 0, handToMag: 0, handToBolt: 0, boltK: 0, slideK: 0 };
+  switch (style) {
+    case "front_mag": {
+      const out = pulse(0.08, 0.38, 0.5, 0.72);
+      return { ...base, magDrop: out * 0.13, magBack: out * 0.02, gunDip: sin * 0.09, gunPitch: sin * 0.45, gunRoll: sin * 0.32, handToMag: pulse(0.04, 0.16, 0.66, 0.8), handToBolt: pulse(0.74, 0.84, 0.94, 1), boltK: pulse(0.8, 0.88, 0.92, 1) };
+    }
+    case "drum": {
+      const out = pulse(0.08, 0.38, 0.5, 0.72);
+      return { ...base, magDrop: out * 0.09, magBack: out * 0.015, gunDip: sin * 0.08, gunPitch: sin * 0.4, gunRoll: sin * 0.2, handToMag: pulse(0.04, 0.16, 0.66, 0.8), handToBolt: pulse(0.74, 0.84, 0.94, 1), boltK: pulse(0.8, 0.88, 0.92, 1) };
+    }
+    case "bullpup_rear": {
+      const out = pulse(0.1, 0.4, 0.52, 0.74);
+      return { ...base, magDrop: out * 0.07, magBack: out * 0.1, gunDip: sin * 0.06, gunPitch: sin * 0.3, gunYaw: sin * 0.35, handToMag: pulse(0.06, 0.2, 0.68, 0.82), handToBolt: pulse(0.76, 0.86, 0.94, 1), boltK: pulse(0.82, 0.9, 0.95, 1) };
+    }
+    case "belt_box": {
+      const out = pulse(0.08, 0.36, 0.5, 0.7);
+      return { ...base, magDrop: out * 0.2, magBack: out * 0.03, gunDip: sin * 0.1, gunPitch: sin * 0.3, gunRoll: sin * 0.5, handToMag: pulse(0.04, 0.16, 0.64, 0.78), handToBolt: pulse(0.72, 0.82, 0.94, 1), boltK: pulse(0.84, 0.92, 0.97, 1) };
+    }
+    case "shell_tube": {
+      const rock = Math.sin(p * Math.PI * 12);
+      return { ...base, gunDip: 0.04 + rock * 0.02, gunPitch: 0.3 + rock * 0.12, gunRoll: rock * 0.14, handToMag: 0.85 };
+    }
+    case "bolt_clip": {
+      return { ...base, gunDip: sin * 0.05, gunPitch: -sin * 0.5, handToMag: pulse(0.08, 0.25, 0.5, 0.65), handToBolt: pulse(0.6, 0.75, 0.9, 1), boltK: pulse(0.62, 0.78, 0.86, 0.98) };
+    }
+    case "pistol_grip": {
+      const out = pulse(0.05, 0.25, 0.38, 0.55);
+      return { ...base, magDrop: out * 0.15, gunDip: sin * 0.06, gunPitch: sin * 0.3, gunRoll: sin * 0.45, handToMag: pulse(0.03, 0.14, 0.5, 0.62), handToBolt: pulse(0.66, 0.76, 0.9, 1), slideK: pulse(0.68, 0.8, 0.88, 0.98) };
+    }
+    default:
+      return base;
+  }
+}
+
+/** Throwable prop riding the left glove while a throw is held/wind-up. */
+function buildHandNade() {
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.SphereGeometry(0.032, 10, 8), new THREE.MeshLambertMaterial({ color: 0x3d4a2a }));
+  const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.013, 0.025, 8), new THREE.MeshLambertMaterial({ color: 0x222222 }));
+  cap.position.y = 0.04;
+  g.add(body, cap);
+  g.position.set(0, -0.045, -0.055);
+  g.rotation.x = 0.5;
+  return g;
+}
 
 export class LocalPlayer {
   readonly me: Actor;
@@ -87,6 +191,8 @@ export class LocalPlayer {
   readonly perk: Perk;
   readonly slots: WeaponId[];
   private optics: Record<WeaponId, OpticId>;
+  private attachments: Record<WeaponId, { optic: OpticSlot; muzzle: "standard" | "suppressor" | "compensator"; mag: "standard" | "extended_mag" | "fast_hands" }>;
+  private sandboxGuns: boolean;
   state: PState = "idle";
   yaw = 0;
   pitch = -0.6;
@@ -96,10 +202,12 @@ export class LocalPlayer {
   plates = 2;
   frags = 0;
   smokes = 0;
+  molotovs = 0;
+  flashes = 0;
   heal = -1;
   plateT = -1;
   plateFlashT = 0;
-  /** smoothed ground velocity (Warzone accel/decel model) */
+  /** smoothed ground velocity (Battle-royale accel/decel model) */
   velX = 0;
   velZ = 0;
   private diveT = 0;
@@ -123,10 +231,20 @@ export class LocalPlayer {
   private stimApplied = false;
   /** silent plate timer while driving (consumables work in-vehicle, FPP viewmodels stay hidden in TPP) */
   private plateDriveT = 0;
+  private prevVehSpeed = 0;
+  private crashSfxT = 0;
   private readonly stimVm = createStimViewmodel();
-  private readonly plateAnim = new WarzonePlateAnimation();
+  private readonly plateAnim = new PlateAnimation();
   aimT = 0;
   canJump = false;
+  /** infil HUD readouts (altitude over the surface below, sink speed, dive 0..1) */
+  airAlt = 0;
+  airSink = 0;
+  airDive = 0;
+  private airVel = { x: 0, z: 0 };
+  private ejectRollT = 0;
+  private chuteJoltT = 0;
+  private wasInfilCam = false;
   nearVehicle = -1;
   nearAirdrop = false;
   onTarget = false;
@@ -145,14 +263,85 @@ export class LocalPlayer {
   private cooldown = 0;
   private switchT = 0;
   private reloadT = 0;
+  private reloadDur = 0;
+  private switchDur = 0.38;
+  private burstLeft = 3;
+  private pumpT = 0;
+  private boltT = 0;
+  private boltDur = 0.001;
+  private slideKickT = 0;
+  /** archetype reload animation progress 0..1 (0 when idle), driven by updateWeapons */
+  private reloadP = 0;
+  private reloadSfxIn = false;
+  private reloadSfxBolt = false;
+  /** shell_tube progressive reload beat accumulator */
+  private shellTimer = 0;
+  /** sprint key was already held when the current reload began (rising-edge sprint cancel) */
+  private reloadSprintHeld = false;
+  /** throwable hold-to-aim state (null when not holding the throw key) */
+  private throwHold: { kind: Nade; action: Action; t: number } | null = null;
+  private throwHoldK = 0;
+  /* Bio-Scanner (tactical device): raised/lowered tablet, battery, pulse cycle */
+  private scannerVm!: BioScanner;
+  private scannerTap = false;
+  private scannerK = 0;
+  scannerRaised = false;
+  scannerBattery = 1;
+  /** engine-set Munitions Crate in F range (-1 = none) */
+  nearCrateId = -1;
+  private scannerDrawT = 0;
+  private scannerPulseT = 0;
+  private scannerNearest = Infinity;
+  private readonly scannerCache: { rx: number; fwd: number; hd: number; dist: number; up: boolean; down: boolean }[] = [];
+  /* Field Upgrade (X): held kind + recharge + Silent Step + Restock cadence */
+  field: FieldKind = "silent";
+  fieldCd = 0;
+  silentT = 0;
+  private restockT = 32;
+  scannerLoot = false;
+  readonly crateUsedIds = new Set<number>();
+  private throwArc: THREE.Line | null = null;
+  private readonly throwArcPoints: THREE.Vector3[] = [];
+  private handNade: THREE.Group | null = null;
+  private readonly tmpThrowVel = new THREE.Vector3();
+  private readonly tmpHand = new THREE.Vector3();
   private throwT = 0;
+  private throwDur = 0.55;
   private meleeT = 0;
+  /** carried throwing knives (lethal slot, max 2) */
+  knives = 0;
+  /** Precision Jet Strike: equipped charges, airspace cooldown, binocular mode */
+  strikeHeld = 0;
+  strikeCdT = 0;
+  binoc = false;
+  binocDist = 0;
+  private binocVm: THREE.Mesh | null = null;
+  private prevFire = false;
+  /** self-revive injector held in view while the F-hold channels */
+  private reviveVis = false;
+  private aerialLook: THREE.Vector3 | null = null;
+  private handKnife: THREE.Mesh | null = null;
+  private meleeDur = 0.44;
+  private meleeKind = "";
+  private meleeDir = 1;
+  /** screen-space roll punch applied on a landed melee hit (decays fast) */
+  private meleeRoll = 0;
+  private lastMeleeAt = -10;
+  private lastMeleeKind = "";
+  /** close-quarters lunge: remaining surge vector (m), consumed in movement */
+  private lungeT = 0;
+  private lungeX = 0;
+  private lungeZ = 0;
   private inspectT = 0;
   private lastPingTap = -1e9;
-  private doorBurstCd = 0;
   private selfReviveT = 0;
   private recoil = 0;
   private recoilSide = 1;
+  /** visual-only recoil kicks (spring-settled in updateCamera; shots unaffected) */
+  private camPitchKick = 0;
+  private camRollKick = 0;
+  /** directional strafe camera tilt (±1.1°) */
+  private strafeTilt = 0;
   private bloom = 0;
   private vy = 0;
   private grounded = true;
@@ -193,6 +382,11 @@ export class LocalPlayer {
   private readonly view = new THREE.Group();
   private readonly viewGun = new THREE.Group();
   private viewBody: THREE.Mesh | null = null;
+  private magMesh: THREE.Mesh | null = null;
+  private boltMesh: THREE.Mesh | null = null;
+  private pumpMesh: THREE.Mesh | null = null;
+  private slideMesh: THREE.Mesh | null = null;
+  private partMat: THREE.MeshLambertMaterial | null = null;
   private opticGroup: THREE.Group | null = null;
   /** sight anchor in gun space (front-post tip / lens centre), refreshed by applyViewWeapon */
   private readonly adsAnchor = new THREE.Vector3();
@@ -242,27 +436,42 @@ export class LocalPlayer {
     yaw: number,
     loadout: Loadout,
     cosmetics?: { outfit: OutfitDef; gunSkinId: string },
+    sandboxGuns = false,
   ) {
     this.gunSkinId = cosmetics?.gunSkinId ?? "standard";
     this.me = me;
     this.d = deps;
     this.loadout = loadout;
+    this.field = loadout.field;
     this.perk = loadout.perk;
-    this.slots = slotOrder(loadout);
+    this.slots = loadoutSlots(loadout, sandboxGuns);
+    this.attachments = {} as Record<WeaponId, { optic: OpticSlot; muzzle: "standard" | "suppressor" | "compensator"; mag: "standard" | "extended_mag" | "fast_hands" }>;
+    for (const id of WEAPON_ORDER) {
+      const att = { ...loadout.attachments[id] };
+      if (!opticLegal(WEAPONS[id], att.optic)) att.optic = "reflex";
+      this.attachments[id] = att;
+    }
     this.optics = {} as Record<WeaponId, OpticId>;
-    for (const id of WEAPON_ORDER) this.optics[id] = WEAPON_OPTICS[id];
-    this.optics[loadout.primary] = loadout.primaryOptic;
-    this.optics[loadout.secondary] = loadout.secondaryOptic;
+    for (const id of WEAPON_ORDER) this.optics[id] = ATTACHMENT_OPTIC[this.attachments[id].optic];
     this.yaw = yaw;
     this.lastYaw = yaw;
     me.weapon = loadout.primary;
     const bonus = campaign ? cfg.bonus.reserve : 30;
     this.reserve = perWeapon((id) => Math.min(WEAPONS[id].maxReserve, WEAPONS[id].reserve + bonus));
+    for (const id of WEAPON_ORDER) {
+      const cap = this.effDef(id).mag;
+      this.mag[id] = Math.min(cap, Math.max(this.mag[id], WEAPONS[id].mag));
+    }
     this.medkits = campaign ? cfg.bonus.medkits : 2;
-    if (loadout.lethal === "frag") this.frags = 2;
-    else this.smokes = 2;
-    if (loadout.tactical === "frag") this.frags += 1;
-    else this.smokes += 1;
+    const grantNade = (kind: Nade, base: number) => {
+      if (kind === "frag") this.frags += base;
+      else if (kind === "smoke") this.smokes += base;
+      else if (kind === "molotov") this.molotovs += base;
+      else if (kind === "knife") this.knives = Math.min(2, this.knives + base);
+      else this.flashes += base;
+    };
+    grantNade(loadout.lethal, 2);
+    if (loadout.tactical !== "scanner") grantNade(loadout.tactical, 1);
 
     // cosmetics: outfit on the third-person soldier, gun skin on both gun models
     if (cosmetics) {
@@ -275,25 +484,62 @@ export class LocalPlayer {
     this.gloveColor = cosmetics?.outfit.palette.glove ?? 0x232323;
     this.view.add(this.viewGun, this.viewMuzzle);
     this.buildArms();
+    this.sandboxGuns = sandboxGuns;
     this.applyViewWeapon(me.weapon);
+    this.syncAttachmentState(me.weapon);
+    // throwable aim preview: 28-segment dashed ballistic arc (world space)
+    const arcGeo = new THREE.BufferGeometry();
+    arcGeo.setAttribute("position", new THREE.BufferAttribute(new Float32Array((ARC_SEGMENTS + 1) * 3), 3));
+    this.throwArc = new THREE.Line(arcGeo, new THREE.LineDashedMaterial({ color: 0xffd23a, dashSize: 0.35, gapSize: 0.22, transparent: true, opacity: 0.95, depthWrite: false }));
+    this.throwArc.frustumCulled = false;
+    this.throwArc.visible = false;
+    this.throwArc.renderOrder = 20;
+    deps.camera.add(this.throwArc);
+    // held throwable riding the left glove (shown while aiming a throw)
+    this.handNade = buildHandNade();
+    this.handKnife = createKnifeHandViewmodel();
+    this.handKnife.visible = false;
+    this.view.add(this.handKnife);
+    this.binocVm = createBinoculars();
+    this.binocVm.visible = false;
+    this.view.add(this.binocVm);
+    this.scannerVm = createBioScanner(this.sleeveColor);
+    this.scannerVm.view.visible = false;
+    this.view.add(this.scannerVm.view);
+    this.handNade.visible = false;
+    this.handL.add(this.handNade);
     this.view.visible = false;
     deps.camera.add(this.view, this.armR, this.armL);
     deps.camera.add(this.plateAnim.group);
     deps.camera.add(this.stimVm);
   }
 
+  /** Live stats for a weapon with its Gunsmith attachments fitted. */
+  private effDef(id: WeaponId) {
+    return effectiveDef(WEAPONS[id], this.attachments[id]);
+  }
+
+  /** Sync actor suppressed flag + third-person fittings from the fitted attachments. */
+  private syncAttachmentState(id: WeaponId) {
+    const att = this.attachments[id];
+    this.me.suppressed = att.muzzle === "suppressor";
+    this.me.soldier.setOptic(this.optics[id]);
+    this.me.soldier.setAttachments(att.muzzle, att.mag);
+  }
+
   /** Point the view-model at a weapon: gun geometry, muzzle anchor and gripping hands. */
   private applyViewWeapon(id: WeaponId) {
     const optic = this.optics[id];
     // painted body (cached; bare = no housing when the hollow FP optic rides on top)
+    const att = this.attachments[id];
     if (!this.viewBody) {
       this.viewBody = new THREE.Mesh(
-        gunSkinGeometry(id, this.gunSkinId, optic, optic !== "iron"),
+        gunSkinGeometry(id, this.gunSkinId, optic, optic !== "iron", true, att.muzzle, att.mag),
         new THREE.MeshLambertMaterial({ vertexColors: true }),
       );
       this.viewGun.add(this.viewBody);
     } else {
-      this.viewBody.geometry = gunSkinGeometry(id, this.gunSkinId, optic, optic !== "iron");
+      this.viewBody.geometry = gunSkinGeometry(id, this.gunSkinId, optic, optic !== "iron", true, att.muzzle, att.mag);
     }
     // hollow first-person optic (per-build meshes; disposed on swap)
     if (this.opticGroup) {
@@ -309,9 +555,31 @@ export class LocalPlayer {
     const built = buildOptic(id, optic);
     this.opticGroup = built.group;
     this.viewGun.add(built.group);
+    // articulated parts (mag/bolt/pump/slide) animated for reloads and cycling
+    for (const m of [this.magMesh, this.boltMesh, this.pumpMesh, this.slideMesh]) {
+      if (m) this.viewGun.remove(m);
+    }
+    this.magMesh = this.boltMesh = this.pumpMesh = this.slideMesh = null;
+    if (!this.partMat) this.partMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+    const parts = att.mag === "extended_mag" ? {} : gunParts(id, optic);
+    const mountPart = (part: GunPart | undefined, name: string) => {
+      if (!part) return null;
+      const mesh = new THREE.Mesh(part.geo, this.partMat!);
+      mesh.name = name;
+      mesh.position.set(part.pos[0], part.pos[1], part.pos[2]);
+      if (part.rot) mesh.rotation.set(part.rot[0], part.rot[1], part.rot[2]);
+      mesh.userData.base = mesh.position.clone();
+      this.viewGun.add(mesh);
+      return mesh;
+    };
+    this.magMesh = mountPart(parts.mag, "magMesh");
+    this.boltMesh = mountPart(parts.bolt, "boltMesh");
+    this.pumpMesh = mountPart(parts.pump, "pumpMesh");
+    this.slideMesh = mountPart(parts.slide, "slideMesh");
     // sight anchor in gun space (optic-group offset + anchor offset; nothing rotates between)
     this.adsAnchor.copy(built.group.position).add(built.sightAnchor.position);
-    this.viewMuzzle.position.set(0, 0.01, -MUZZLE_Z[id] * 0.68);
+    const muzzleExt = att.muzzle === "suppressor" ? 0.2 : att.muzzle === "compensator" ? 0.05 : 0;
+    this.viewMuzzle.position.set(0, 0.01, -(MUZZLE_Z[id] + muzzleExt) * 0.68);
     // grip anchors in view space (gun turned PI about Y and scaled by 0.68)
     const rig = HAND_RIG[id];
     this.gripR.set(-rig.right[0] * 0.68 + 0.03, rig.right[1] * 0.68 - 0.022, -rig.right[2] * 0.68 + 0.014);
@@ -428,7 +696,8 @@ export class LocalPlayer {
   /* -------------------------------------------------------------- loot */
 
   grant(loot: LootType, amt = 500) {
-    this.d.audio.pickup();
+    if (loot === "cash") this.d.audio.cashPickup();
+    else this.d.audio.pickup();
     if (loot === "medkit") {
       this.medkits = Math.min(6, this.medkits + 1);
       return "+1 MEDKIT";
@@ -445,6 +714,18 @@ export class LocalPlayer {
       this.smokes = Math.min(5, this.smokes + 2);
       return "+2 SMOKE GRENADES";
     }
+    if (loot === "molotov") {
+      this.molotovs = Math.min(5, this.molotovs + 2);
+      return "+2 MOLOTOVS";
+    }
+    if (loot === "flash") {
+      this.flashes = Math.min(5, this.flashes + 2);
+      return "+2 FLASHBANGS";
+    }
+    if (loot === "knife") {
+      this.knives = Math.min(2, this.knives + 1);
+      return "+1 THROWING KNIFE";
+    }
     if (loot === "stim") {
       this.stims = Math.min(3, this.stims + 1);
       return "+1 STIM";
@@ -456,6 +737,12 @@ export class LocalPlayer {
     if (loot === "trophy") {
       this.trophies = Math.min(3, this.trophies + 1);
       return "+1 TROPHY SYSTEM";
+    }
+    if (loot === "fieldup") return "FIELD UPGRADE ACQUIRED [X]";
+    if (loot === "scanner") {
+      this.scannerLoot = true;
+      this.scannerBattery = 1;
+      return "BIO-SCANNER ACQUIRED [T]";
     }
     if (loot === "gasmask") {
       this.me.gasMask = 12; // auto-equip with a fresh 12s filter
@@ -476,16 +763,82 @@ export class LocalPlayer {
     this.plates = Math.min(8, this.plates + 3);
     this.frags = 5;
     this.smokes = 3;
+    this.molotovs = 3;
+    this.flashes = 3;
+    this.knives = 2;
     this.reloadT = 0;
     this.d.audio.heal();
+  }
+
+  /** Detention Arena: swap to the mirrored duel loadout (host picks the weapon). */
+  setDuelLoadout(weapon: WeaponId, nade: "frag" | "flash") {
+    const me = this.me;
+    this.binoc = false;
+    this.strikeHeld = 0;
+    this.slots[0] = weapon;
+    me.weapon = weapon;
+    this.mag[weapon] = this.effDef(weapon).mag;
+    this.reserve[weapon] = this.effDef(weapon).maxReserve;
+    this.plates = 0;
+    this.medkits = 0;
+    this.frags = nade === "frag" ? 1 : 0;
+    this.flashes = nade === "flash" ? 1 : 0;
+    this.smokes = 0;
+    this.molotovs = 0;
+    this.knives = 0;
+    this.applyViewWeapon(weapon);
+  }
+
+  /** Micro camera punch: brief shake impulse (armor break / door bash / blast). */
+  punch(k: number) {
+    this.shake = Math.max(this.shake, k);
+  }
+
+  /** Hard teleport (arena gates / sky redeploy): position + velocity reset. */
+  teleportReset(x: number, y: number, z: number, yaw?: number) {
+    this.me.pos.set(x, y, z);
+    if (yaw !== undefined) this.yaw = yaw;
+    this.pitch = 0;
+    this.velX = 0;
+    this.velZ = 0;
+    this.vy = 0;
+    this.grounded = false;
+    this.lungeT = 0;
+    this.binoc = false;
+  }
+
+  /** Hold a duelist at their gate during the arena countdown (yaw reset, pitch kept). */
+  pinPosition(x: number, y: number, z: number, yaw: number) {
+    this.me.pos.set(x, y, z);
+    this.yaw = yaw;
+    this.velX = 0;
+    this.velZ = 0;
+    this.vy = 0;
+  }
+
+  /** SURGE REDEPLOY relaunch kit: starter SMG topped up + 2 plates. */
+  resetSurgeGear() {
+    this.slots[0] = "smg";
+    this.me.weapon = "smg";
+    this.mag.smg = this.effDef("smg").mag;
+    this.reserve.smg = this.effDef("smg").maxReserve;
+    this.plates = 2;
+    this.applyViewWeapon("smg");
+  }
+
+  /** Credit a host-paid tactical contract reward (cash + bonus plates). */
+  contractPaid(amt: number, plates: number): string {
+    this.me.cash += Math.max(0, amt);
+    if (plates > 0) this.plates = Math.min(8, this.plates + plates);
+    return amt >= 3000 ? "+$3,000 BOUNTY" : amt > 0 ? `+$${amt.toLocaleString()}` : "";
   }
 
   /** Apply a Buy Station purchase the host has approved. */
   grantBuy(item: BuyItemId): string {
     switch (item) {
       case "plate":
-        this.plates = Math.min(8, this.plates + 1);
-        return "+1 ARMOR PLATE";
+        this.plates = Math.min(8, this.plates + 3);
+        return "+3 ARMOR PLATES";
       case "gasmask":
         this.me.gasMask = 12;
         return "GAS MASK EQUIPPED";
@@ -498,10 +851,25 @@ export class LocalPlayer {
       case "counter":
         this.counterT = 20;
         return "COUNTER-UAV ONLINE";
+      case "refill": {
+        for (const id of this.slots) {
+          this.reserve[id] = this.effDef(id).maxReserve;
+          this.mag[id] = this.effDef(id).mag;
+        }
+        this.frags = 5;
+        this.smokes = 3;
+        this.molotovs = 3;
+        this.flashes = 3;
+        this.knives = 2;
+        return "MUNITIONS REFILLED";
+      }
       case "airstrike":
-        return "AIRSTRIKE INBOUND";
+        this.strikeHeld = 1;
+        return "JET STRIKE EQUIPPED — PRESS 5";
       case "redeploy":
         return "SQUADMATE REDEPLOYING";
+      case "fieldup":
+        return "FIELD UPGRADE ACQUIRED";
     }
   }
 
@@ -514,6 +882,7 @@ export class LocalPlayer {
   }
 
   hurt() {
+    this.binoc = false;
     this.shake = Math.max(this.shake, 0.24);
     this.d.audio.hurt();
     this.d.effects.burst(this.v1.copy(this.me.pos).setY(this.me.pos.y + 1), 0x9c1717, 4, 2, 0.045);
@@ -545,8 +914,17 @@ export class LocalPlayer {
       this.canJump = f.mt > Math.max(1, f.window[0]) && f.mt <= f.window[1];
       const jump = input.consume("jump");
       if ((this.canJump && jump && !f.blocked) || f.mt > f.window[1]) {
+        // step out of the rear ramp mouth carrying most of the plane's speed;
+        // skydive momentum eases it into your steering over ~half a second
+        const sy = Math.sin(f.planeYaw);
+        const cy = Math.cos(f.planeYaw);
+        me.pos.x -= 11 * sy;
+        me.pos.z -= 11 * cy;
+        me.pos.y -= 1;
+        this.airVel.x = sy * PLANE_SPEED * 0.85;
+        this.airVel.z = cy * PLANE_SPEED * 0.85;
         me.air = FALL;
-        this.d.audio.swap();
+        this.ejectRollT = 0.35;
       }
       this.state = "fall";
       return;
@@ -566,6 +944,8 @@ export class LocalPlayer {
       this.updateWeapons(dt, f);
     }
     this.updateHealing(dt);
+    this.updateScanner(dt, f);
+    this.updateFieldTimers(dt, f);
     this.computeState();
   }
 
@@ -576,7 +956,7 @@ export class LocalPlayer {
     else if (this.mantleT > 0) this.state = "mantle";
     else if (this.slideT > 0) this.state = "slide";
     else if (!this.grounded) this.state = this.vy > 0 ? "jump" : "fall";
-    else if (this.throwT > 0) this.state = "grenade";
+    else if (this.throwHold || this.throwT > 0) this.state = "grenade";
     else if (this.meleeT > 0) this.state = "melee";
     else if (this.reloadT > 0) this.state = "reload";
     else if (this.aimT > 0.5) this.state = "ads";
@@ -616,28 +996,40 @@ export class LocalPlayer {
     me.speed = 0;
     this.chuteLock = Math.max(0, this.chuteLock - dt);
     if (this.d.input.consume("jump") && !f.blocked && me.air === FALL) {
-      // Space deploys (and re-deploys after a cut)
+      // Space deploys (and re-deploys after a cut); the snap plays on transition
       me.air = CHUTE;
       this.chuteLock = 0;
-      this.d.audio.swap();
     }
     if (this.d.input.consume("crouch") && !f.blocked && me.air === CHUTE) {
-      // C cuts the chute away and freefalls; Space reopens (Warzone-style)
+      // C cuts the chute away and freefalls; Space reopens (Battle-royale-style)
       me.air = FALL;
       this.chuteLock = 0.9;
-      this.d.audio.swap();
+      this.d.audio.chuteCut();
     }
-    const dive = me.air === FALL && move.y > 0 ? clamp(-this.pitch / 1.1, 0, 1) : 0;
+    // pitch-driven dive/glide: near horizon = flat track, steep down = terminal dive
+    const dive = me.air === FALL ? clamp((-this.pitch - 0.35) / 0.45, 0, 1) : 0;
     const wasFalling = me.air === FALL;
     // sink speed entering this frame (the landing frame itself is truncated by the ground)
     const sinkNow = Number.isNaN(this.fallY) || dt <= 0 ? 0 : Math.max(0, (this.fallY - me.pos.y) / dt);
     this.fallY = me.pos.y;
-    const landed = descend(me, this.d.world, dt, fx * move.y - fz * move.x, fz * move.y + fx * move.x, dive, this.chuteLock > 0);
+    const landed = descend(
+      me, this.d.world, dt, fx * move.y - fz * move.x, fz * move.y + fx * move.x, dive,
+      this.chuteLock > 0, { autoHeight: 18, vel: this.airVel },
+    );
     this.checkBodyGlass(this.prevBodyPos, dt); // falling through a window shatters it on the way down
-    if (wasFalling && me.air === CHUTE) this.d.audio.land();
+    this.airSink = sinkNow;
+    this.airDive = dive;
+    this.airAlt = landed ? 0 : Math.max(0, me.pos.y - this.d.world.supportHeight(me.pos.x, me.pos.z, me.pos.y));
+    if (wasFalling && me.air === CHUTE) {
+      // manual pull or the 18 m auto-deploy safety caught us: canopy snap + camera jolt
+      this.chuteJoltT = 0.3;
+      this.d.audio.chuteOpen();
+    }
     if (landed) {
       me.landedAt = f.mt;
       this.fallY = Number.NaN;
+      this.airVel.x = 0;
+      this.airVel.z = 0;
       // touching down from a dive staggers you briefly; a chute landing barely does
       this.stagger = clamp((sinkNow - 4) / 10, 0, 0.85);
       this.grounded = true;
@@ -646,7 +1038,8 @@ export class LocalPlayer {
       this.adsBlockT = 0.4;
       this.landDip = 1;
       this.d.effects.burst(me.pos, 0xb29d78, 18, 3, 0.1);
-      this.d.audio.land();
+      this.d.audio.landHeavy();
+      this.d.req({ k: "land" }); // host-authoritative infilLand fan-out (optimistic local FX above)
       this.d.input.consume("jump");
     }
   }
@@ -710,6 +1103,8 @@ export class LocalPlayer {
       this.pitch = 0;
       me.pos.copy(v.pos);
       this.d.audio.ignition();
+      this.prevVehSpeed = 0;
+      this.crashSfxT = 0;
     } else {
       v.seatWorld(idx, 0, me.pos);
       this.d.audio.swap();
@@ -739,7 +1134,7 @@ export class LocalPlayer {
     }
     this.handleSeatKeys(vi, v);
     if (me.veh < 0) return;
-    if (input.consume("use")) {
+    if (input.consume("vehicle")) {
       this.exitVehicle();
       return;
     }
@@ -757,7 +1152,15 @@ export class LocalPlayer {
       if (input.lookSource !== "mouse") this.yaw += wrapAngle(me.yaw - this.yaw) * Math.min(1, dt * 2);
       this.leanAlpha = 0;
       // engine note follows road speed (gears) + throttle load; tires screech on drift
-      audio.engine(Math.min(1, v.speed / 19), 1, 0, 0, Math.max(0, move.y));
+      const spdNow = Math.abs(v.speed);
+      const spdDrop = this.prevVehSpeed - spdNow;
+      this.crashSfxT -= dt;
+      if (spdDrop > 5 && this.crashSfxT <= 0) {
+        audio.carCrash(Math.min(1, spdDrop / 14));
+        this.crashSfxT = 0.7;
+      }
+      this.prevVehSpeed = spdNow;
+      audio.engine(Math.min(1, v.speed / 19), 1, 0, 0, Math.max(0, move.y), v.kind);
       audio.screech(v.driftAmt, 1, 0, 0);
     } else {
       const sd = v.spec.seats[me.seat];
@@ -820,6 +1223,8 @@ export class LocalPlayer {
       me.pos.copy(v.pos);
       this.leanAlpha = 0;
       this.d.audio.ignition();
+      this.prevVehSpeed = 0;
+      this.crashSfxT = 0;
       this.d.audio.reload();
     } else {
       this.leanAlpha = v.spec.seats[seat].arcHalf === Infinity ? 1 : 0;
@@ -882,6 +1287,7 @@ export class LocalPlayer {
       this.d.audio.engine(0, 0);
       this.d.audio.screech(0, 0);
     }
+    this.d.audio.carDoor();
     if (this.plateT >= 0) {
       this.plateAnim.start(true); // resume plating visibly now we're back in FPP
       this.plateDriveT = 0;
@@ -907,17 +1313,20 @@ export class LocalPlayer {
   /** Downed players crawl toward their team-mates. */
   /** 0..1 hold-F self-revive progress while downed with a kit, else -1 */
   get selfReviveProgress() {
-    return this.me.downed && this.me.hasSelfRevive ? clamp(this.selfReviveT / 5.5, 0, 1) : -1;
+    return this.me.downed && this.me.hasSelfRevive ? clamp(this.selfReviveT / 4, 0, 1) : -1;
   }
 
   private updateDowned(dt: number, f: LocalFrame) {
     const me = this.me;
     const { input, world } = this.d;
     input.sprintLocked = false;
-    // Last Stand: hold F for 5.5s with a self-revive kit to get back up at 40 HP
-    if (me.hasSelfRevive && !f.blocked && input.useHeld()) {
+    // Last Stand: hold F for 4.0s with a self-revive kit to get back up at 40 HP
+    const reviving = me.hasSelfRevive && !f.blocked && input.useHeld();
+    this.reviveVis = reviving;
+    this.d.audio.setSelfRevive(reviving);
+    if (reviving) {
       this.selfReviveT += dt;
-      if (this.selfReviveT >= 5.5) {
+      if (this.selfReviveT >= 4) {
         this.selfReviveT = 0;
         me.downed = false;
         me.hasSelfRevive = false; // the kit is consumed
@@ -926,6 +1335,8 @@ export class LocalPlayer {
         me.bleed = 0;
         me.bleedoutTimer = 0;
         me.revive = 0;
+        this.reviveVis = false;
+        this.d.audio.setSelfRevive(false);
         this.d.say("BACK UP", "Self-revive complete", "info");
         this.d.audio.heal();
       }
@@ -936,9 +1347,9 @@ export class LocalPlayer {
     const fx = Math.sin(this.yaw);
     const fz = Math.cos(this.yaw);
     if (moving > 0.05) {
-      world.moveCircle(me.pos, (fx * move.y - fz * move.x) * 1.2 * dt, (fz * move.y + fx * move.x) * 1.2 * dt, 0.45, 0.7);
+      world.moveCircle(me.pos, (fx * move.y - fz * move.x) * 2.2 * dt, (fz * move.y + fx * move.x) * 2.2 * dt, 0.45, 0.7);
     }
-    me.speed = moving > 0.05 ? 1.2 : 0;
+    me.speed = moving > 0.05 ? 2.2 : 0;
     me.mx = moving > 0.05 ? move.x / moving : 0;
     me.mz = moving > 0.05 ? move.y / moving : 1;
     me.yaw = this.yaw;
@@ -955,6 +1366,11 @@ export class LocalPlayer {
     const eye = this.v1.set(me.pos.x, me.pos.y + eyeHeight(me.stanceT), me.pos.z);
     const aimed = this.d.world.aimDoor(eye, this.forward, 3.4);
     return aimed >= 0 ? aimed : this.d.world.nearDoor(me.pos.x, me.pos.z, 3.0);
+  }
+
+  /** sprint/tac-sprint held right now (F on a shut door becomes a burst) */
+  get sprintHeld() {
+    return this.sprinting || this.tacSprint;
   }
 
   /** Jump toward a low wall and pull yourself up onto it. */
@@ -1090,12 +1506,12 @@ export class LocalPlayer {
     if (input.takeDoubleTapSprint() && this.sprinting) this.sprintTime = Math.max(this.sprintTime, MOVE.tacEngageTime);
     // auto tactical sprint: sprinting engages tac right away (setting, default on)
     if (input.autoTacEnabled && this.sprinting) this.sprintTime = Math.max(this.sprintTime, MOVE.tacEngageTime);
-    this.tacSprint = this.sprinting && this.sprintTime >= MOVE.tacEngageTime && !this.tacExhausted && this.stamina > 0.01 && this.plateT < 0;
+    this.tacSprint = this.sprinting && this.sprintTime >= MOVE.tacEngageTime && !this.tacExhausted && this.stamina > 0.01; // plating no longer breaks tac-sprint (plate-chaining while sprinting)
     // stamina: tac-sprint drains it; it refills after a short delay, and an emptied bar
     // must recover to tacResumeAt before tac-sprint works again
     this.stamDelay = Math.max(0, this.stamDelay - dt);
     if (this.tacSprint) {
-      this.stamina = Math.max(0, this.stamina - dt / MOVE.tacDuration);
+      this.stamina = Math.max(0, this.stamina - dt / MOVE.tacDuration * (this.loadout.perks[0] === "marathon" ? 1 / 1.8 : 1));
       this.stamDelay = MOVE.staminaRegenDelay;
       // latch exhaustion at the cutoff (not exactly 0) so the bar can't flicker around empty
       if (this.stamina <= 0.01) {
@@ -1108,26 +1524,8 @@ export class LocalPlayer {
     }
     if (this.sprinting) me.stance = 0;
     if (this.sprinting || this.tacSprint) { this.inspectT = 0; this.reloadT = 0; } // sprinting cancels a reload
-    this.doorBurstCd = Math.max(0, this.doorBurstCd - dt);
-    // sprinting straight into a closed door bursts it open (and alerts nearby bots on the host)
-    if ((this.sprinting || this.tacSprint) && move.y > 0.4 && this.doorBurstCd <= 0 && this.grounded) {
-      const di = this.doorTarget();
-      if (di >= 0) {
-        const door = world.doors[di];
-        const dx = door.x - me.pos.x;
-        const dz = door.z - me.pos.z;
-        const dist = Math.hypot(dx, dz);
-        const facing = dist > 0.01 ? (dx * Math.sin(this.yaw) + dz * Math.cos(this.yaw)) / dist : 0;
-        if (!door.open && dist < 1.9 && facing > 0.35) {
-          this.d.door(di, true);
-          audio.doorBurst();
-          const cp = this.v1.set(door.x, me.pos.y + 1.2, door.z);
-          this.d.effects.burst(cp, door.steel ? 0x8a959e : 0x8a6a48, 8, 2.2, 0.06);
-          this.d.effects.splinters(cp, this.v2.set(Math.sin(this.yaw), 0.25, Math.cos(this.yaw)).normalize(), door.steel);
-          this.doorBurstCd = 0.8;
-        }
-      }
-    }
+    // (sprinting into a shut door no longer bursts it by touch — press F at
+    // a sprint to breach deliberately; see the use-key door handling below)
     // weapon lowers while sprinting and raises afterwards
     this.raiseT = damp(this.raiseT, this.sprinting ? 0 : 1, 10, dt);
     this.sprintOut = Math.max(0, this.sprintOut - dt);
@@ -1173,7 +1571,7 @@ export class LocalPlayer {
       this.slideT -= dt;
       this.slideElapsed += dt;
       // exponential friction decay: fast burst that bleeds off smoothly
-      const slideSpeed = Math.max(MOVE.slideEndSpeed, MOVE.slideStartSpeed * Math.exp(-MOVE.slideFriction * this.slideElapsed));
+      const slideSpeed = Math.max(MOVE.slideEndSpeed, MOVE.slideStartSpeed * Math.exp(-MOVE.slideFriction * (this.loadout.perks[0] === "marathon" ? 0.62 : 1) * this.slideElapsed));
       world.moveCircle(me.pos, Math.sin(this.slideYaw) * slideSpeed * dt, Math.cos(this.slideYaw) * slideSpeed * dt, 0.45, 1.3);
       me.speed = slideSpeed;
       this.velX = Math.sin(this.slideYaw) * slideSpeed;
@@ -1210,7 +1608,9 @@ export class LocalPlayer {
 
     this.stagger = Math.max(0, this.stagger - dt * 1.5);
     let speed = me.stance === 2 ? MOVE.proneSpeed : me.stance === 1 ? MOVE.crouchSpeed : this.aimT > 0.5 ? MOVE.adsSpeed : this.tacSprint ? MOVE.tacSprint : this.sprinting ? MOVE.sprint : MOVE.walk;
-    if (this.perk === "lightweight") speed *= 1.08;
+    if (this.loadout.perks[0] === "marathon" && me.stance === 1) speed *= 1.25; // MARATHON crouch pace
+    if (this.silentT > 0 && (this.sprinting || this.tacSprint)) speed *= 1.12; // SILENT STEP ghost pace
+    speed *= this.aimT > 0.5 ? WEAPONS[me.weapon].adsStrafeMult : WEAPONS[me.weapon].moveSpeedMult;
     if (this.stimT > 0) speed *= 1.12; // stim surge
     if (this.heal >= 0) speed = Math.min(speed, 2);
     if (this.stagger > 0.01) speed *= 1 - Math.min(0.9, this.stagger);
@@ -1236,7 +1636,26 @@ export class LocalPlayer {
         this.velX += (ddx / len) * step;
         this.velZ += (ddz / len) * step;
       }
-      world.moveCircle(me.pos, this.velX * dt, this.velZ * dt, 0.45, bodyHeight(me.stance));
+      {
+        let mx = this.velX * dt;
+        let mz = this.velZ * dt;
+        if (this.lungeT > 0) {
+          this.lungeT -= dt;
+          const rem = Math.hypot(this.lungeX, this.lungeZ);
+          if (rem > 0.001) {
+            const sp = Math.min(11, rem * 11) * dt; // ~11 m/s surge, easing into the stop point
+            const step = Math.min(sp, rem);
+            const ux = (this.lungeX / rem) * step;
+            const uz = (this.lungeZ / rem) * step;
+            this.lungeX -= ux;
+            this.lungeZ -= uz;
+            mx += ux;
+            mz += uz;
+          }
+          if (rem <= 0.02) this.lungeT = 0;
+        }
+        world.moveCircle(me.pos, mx, mz, 0.45, bodyHeight(me.stance));
+      }
     }
     if (this.slideT <= 0) me.speed = dt > 0 ? Math.hypot(me.pos.x - px, me.pos.z - pz) / dt : 0;
     me.mx = moving > 0.05 ? move.x / moving : 0;
@@ -1296,29 +1715,43 @@ export class LocalPlayer {
       this.step += me.speed * dt;
       if (this.step > (this.tacSprint ? 2.7 : this.sprinting ? 2.4 : 1.9)) {
         this.step = 0;
-        audio.step(me.stance === 1 ? 0.4 : 1, 0, this.tacSprint ? 1.25 : this.sprinting ? 1.08 : 0.92);
-        if (world.nearestShatteredGlass(me.pos.x, me.pos.z) < 1.4) audio.glassTick(0.8, 0);
+        if (this.silentT <= 0) {
+          audio.step(me.stance === 1 ? 0.4 : 1, 0, this.tacSprint ? 1.25 : this.sprinting ? 1.08 : 0.92, !world.isInside(me.pos.x, me.pos.z));
+          if (world.nearestShatteredGlass(me.pos.x, me.pos.z) < 1.4) audio.glassTick(0.8, 0);
+        }
       }
     }
 
     vehicles.forEach((v, i) => {
       if (!v.exploded && v.pos.distanceTo(me.pos) < 3.4 && this.openSeatFor(v, i) >= 0) this.nearVehicle = i;
     });
+    if (input.consume("vehicle") && !f.blocked && this.nearVehicle >= 0 && this.aimT < 0.35) {
+      // E is the vehicle button now (F is doors): climb in. The aim gate keeps
+      // a lean-peek (held E while ADS) from climbing in by accident.
+      this.tryEnterVehicle();
+    }
+    if (input.consume("use") && !f.blocked && this.nearCrateId >= 0) {
+      this.d.req({ k: "crateUse", id: this.nearCrateId }); // Munitions Crate refill (host grants once)
+    }
     if (input.consume("use") && !f.blocked) {
-      if (this.nearVehicle >= 0) {
-        this.tryEnterVehicle();
-      } else {
-        const di = this.doorTarget();
-        if (di >= 0) {
-          const door = world.doors[di];
-          if (door.state === "closed" && me.stanceT > 0.5) {
-            // crouch-peek: ease the leaf ajar instead of swinging it wide
-            this.d.door(di, false, true);
-            audio.doorCreak(0.7, 0, door.steel);
-          } else {
-            this.d.door(di);
-            audio.doorCreak(door.open ? 0.5 : 0.85, 0, door.steel);
-          }
+      const di = this.doorTarget();
+      if (di >= 0) {
+        const door = world.doors[di];
+        if (door.state === "closed" && me.stanceT > 0.5) {
+          // crouch-peek: ease the leaf ajar instead of swinging it wide
+          this.d.door(di, false, true);
+          audio.doorCreak(0.7, 0, door.steel);
+        } else if (door.state === "closed" && (this.sprinting || this.tacSprint)) {
+          // deliberate breach: F at a sprint bursts the shut door loud
+          this.d.door(di, true);
+          audio.doorBurst();
+          this.shake = Math.max(this.shake, 0.2); // breach punch
+          const cp = this.v1.set(door.x, me.pos.y + 1.2, door.z);
+          this.d.effects.burst(cp, door.steel ? 0x8a959e : 0x8a6a48, 8, 2.2, 0.06);
+          this.d.effects.splinters(cp, this.v2.set(Math.sin(this.yaw), 0.25, Math.cos(this.yaw)).normalize(), door.steel);
+        } else {
+          this.d.door(di);
+          audio.doorCreak(door.open ? 0.5 : 0.85, 0, door.steel);
         }
       }
     }
@@ -1329,8 +1762,21 @@ export class LocalPlayer {
 
   private startReload() {
     const id = this.me.weapon;
-    if (this.reloadT > 0 || this.mag[id] >= WEAPONS[id].mag || this.reserve[id] <= 0) return;
-    this.reloadT = WEAPONS[id].reload * (this.perk === "fastHands" ? 0.75 : 1);
+    const rdef = this.effDef(id);
+    if (this.reloadT > 0 || this.mag[id] >= rdef.mag || this.reserve[id] <= 0) return;
+    const fastK = 1; // legacy perk retired by the 3-slot package
+    if (rdef.reloadStyle === "shell_tube") {
+      // progressive shell-by-shell load: each shell lands (and counts) at its own beat
+      this.reloadDur = Math.min(rdef.mag - this.mag[id], this.reserve[id]) * shellInterval(rdef) * fastK;
+      this.shellTimer = 0;
+    } else {
+      this.reloadDur = (this.mag[id] <= 0 ? rdef.reloadSec : rdef.tacticalReloadSec) * fastK;
+    }
+    this.reloadT = this.reloadDur;
+    this.reloadP = 0;
+    this.reloadSfxIn = false;
+    this.reloadSfxBolt = false;
+    this.reloadSprintHeld = this.d.input.sprintHeld();
     // Reloading breaks sprint: drop straight to a normal walk until the reload
     // finishes (and release a shift-locked sprint so W stays a walk afterwards).
     if (this.sprinting || this.tacSprint) {
@@ -1367,8 +1813,14 @@ export class LocalPlayer {
     if (input.consume("prev")) next = this.slots[(index + this.slots.length - 1) % this.slots.length];
     const chosen = next as WeaponId | null;
     if (chosen && chosen !== me.weapon) {
+      const def = WEAPONS[chosen];
       me.weapon = chosen;
-      this.switchT = 0.38;
+      // Overkill quick-swap between the two equipped slots; sandbox cycling stays class-speed.
+      const quick = !this.sandboxGuns && this.slots.includes(chosen);
+      this.switchT = quick ? 0.24 : def.swapSec;
+      if (chosen === "p9x") this.switchT = 0.14;
+      if (this.loadout.perks[2] === "amped") this.switchT *= 0.65; // FAST HANDS swap
+      this.switchDur = this.switchT;
       this.reloadT = 0;
       this.heal = -1;
       this.stopPlating();
@@ -1376,46 +1828,121 @@ export class LocalPlayer {
       this.aimT = 0;
       input.aimToggle = false;
       this.applyViewWeapon(chosen);
+      this.syncAttachmentState(chosen);
       audio.swap();
     }
 
     this.cooldown -= dt;
+    this.pumpT = Math.max(0, this.pumpT - dt);
+    this.boltT = Math.max(0, this.boltT - dt);
+    this.slideKickT = Math.max(0, this.slideKickT - dt * 5);
     this.switchT -= dt;
     this.throwT -= dt;
     this.inspectT = Math.max(0, this.inspectT - dt);
     this.meleeT = Math.max(0, this.meleeT - dt);
+    this.meleeRoll = damp(this.meleeRoll, 0, 9, dt);
+    this.strikeCdT = Math.max(0, this.strikeCdT - dt);
+    if (!me.downed) this.d.audio.setSelfRevive(false);
+    if (this.binoc) {
+      this.aimT = 0;
+      if (this.switchT > 0 || this.throwT > 0 || f.blocked || me.veh >= 0 || this.strikeHeld <= 0) {
+        this.binoc = false;
+      } else {
+        this.aimBasis();
+        const eye = this.v1.set(me.pos.x, me.pos.y + eyeHeight(me.stanceT), me.pos.z);
+        const hit = this.d.world.raycastHit(eye, this.forward, 220);
+        this.binocDist = hit ? hit.t : 220;
+        const firingNow = input.firing();
+        if (firingNow && !this.prevFire) {
+          // LMB designator lock: furthest point = 220 m down the ray
+          const t = this.binocDist;
+          const px = eye.x + this.forward.x * t;
+          const pz = eye.z + this.forward.z * t;
+          this.d.req({ k: "strikeCall", x: px, z: pz, yaw: this.yaw });
+          this.strikeHeld = 0;
+          this.strikeCdT = 12;
+          this.binoc = false;
+          this.d.audio.swap();
+          this.d.say("STRIKE DESIGNATED", "Twin jets inbound — 2.4s", "warn");
+        }
+        this.prevFire = firingNow;
+      }
+    }
+    if (this.knives < 2 && this.d.knives && !f.blocked && me.veh < 0 && this.grounded) {
+      if (this.d.knives.tryRecover(me.pos.x, me.pos.y + 0.5, me.pos.z)) {
+        this.knives++;
+        this.d.audio.knifePickup();
+      }
+    }
     this.bloom = damp(this.bloom, 0, 5, dt);
-    const settle = this.recoil * Math.min(1, dt * 7);
+    const settle = this.recoil * Math.min(1, dt * 10);
     this.recoil -= settle;
     this.pitch -= settle * 0.6;
 
     const id = me.weapon;
-    const def = WEAPONS[id];
+    const def = this.effDef(id);
     if (this.reloadT > 0) {
-      this.reloadT -= dt;
-      if (this.reloadT <= 0) {
-        const take = Math.min(def.mag - this.mag[id], this.reserve[id]);
-        this.mag[id] += take;
-        this.reserve[id] -= take;
+      const rfull = this.effDef(id);
+      // instant sprint-cancel on a FRESH sprint press (loaded shells / partial mag kept; swap cancels too)
+      const sprintNow = input.sprintHeld();
+      if (sprintNow && !this.reloadSprintHeld && this.grounded) {
         this.reloadT = 0;
-        audio.reloadDone();
+        this.reloadP = 0;
+      } else {
+        this.reloadSprintHeld = sprintNow;
+        this.reloadT -= dt;
+        this.reloadP = clamp(1 - this.reloadT / Math.max(0.01, this.reloadDur), 0, 1);
+        if (rfull.reloadStyle === "shell_tube") {
+          this.shellTimer += dt;
+          const perShell = shellInterval(rfull) * (this.perk === "fastHands" ? 0.75 : 1);
+          while (this.shellTimer >= perShell && this.mag[id] < rfull.mag && this.reserve[id] > 0) {
+            this.shellTimer -= perShell;
+            this.mag[id]++;
+            this.reserve[id]--;
+            audio.reloadMagIn();
+          }
+          if (this.mag[id] >= rfull.mag || this.reserve[id] <= 0 || this.reloadT <= 0) this.reloadT = 0;
+        } else {
+          // archetype SFX beats: magazine seats at ~62%, bolt/charging handle snaps at ~86%
+          if (this.reloadP >= 0.62 && !this.reloadSfxIn) {
+            this.reloadSfxIn = true;
+            audio.reloadMagIn();
+          }
+          if (this.reloadP >= 0.86 && !this.reloadSfxBolt) {
+            this.reloadSfxBolt = true;
+            audio.reloadBoltSfx();
+          }
+          if (this.reloadT <= 0) {
+            const take = Math.min(rfull.mag - this.mag[id], this.reserve[id]);
+            this.mag[id] += take;
+            this.reserve[id] -= take;
+            this.reloadT = 0;
+          }
+        }
+        if (this.reloadT <= 0) this.reloadP = 0;
       }
     }
     if (input.consume("reload")) this.startReload();
     if (input.consume("inspect") && !f.blocked) this.startInspect();
     if (input.consume("ping") && !f.blocked) this.placePing();
-    if (input.consume("optic") && !f.blocked) {
-      // cycle this weapon's optic: iron -> red dot -> holo -> 2x -> 3x -> 4x -> 8x
-      const next = OPTIC_ORDER[(OPTIC_ORDER.indexOf(this.opticId) + 1) % OPTIC_ORDER.length];
-      this.optics[me.weapon] = next;
+    const opticTap = input.consume("optic") && !f.blocked;
+    if (opticTap && this.strikeHeld > 0 && this.aimT < 0.3) {
+      this.binoc = !this.binoc;
+      this.d.audio.swap();
+    } else if (opticTap) {
+      // cycle this weapon's fitting through the Gunsmith optics legal for its class
+      const legal: OpticSlot[] = (["iron", "reflex", "optic2x", "scope4x", "sniper8x"] as OpticSlot[]).filter((o) => opticLegal(WEAPONS[me.weapon], o));
+      const cur = this.attachments[me.weapon].optic;
+      const nextSlot = legal[(legal.indexOf(cur) + 1) % legal.length];
+      this.attachments[me.weapon] = { ...this.attachments[me.weapon], optic: nextSlot };
+      this.optics[me.weapon] = ATTACHMENT_OPTIC[nextSlot];
       this.applyViewWeapon(me.weapon);
-      me.soldier.setOptic(next);
+      this.syncAttachmentState(me.weapon);
       audio.swap();
-      this.d.say(OPTICS[next].name, "optic fitted", "info");
+      this.d.say(OPTICS[ATTACHMENT_OPTIC[nextSlot]].name, "optic fitted", "info");
     }
-    if (input.consume("lethal") && !f.blocked) this.throwGrenade(this.loadout.lethal);
-    if (input.consume("tactical") && !f.blocked) this.throwGrenade(this.loadout.tactical);
-    if (input.consume("melee") && !f.blocked && this.meleeT <= 0) this.melee();
+    this.updateThrowInput(dt, f);
+    if (input.consume("melee") && !f.blocked) this.melee();
 
     // firing or aiming while sprinting cancels the sprint and raises the weapon first
     const wantsFire = input.firing() || (f.autoFire && this.onTarget);
@@ -1428,11 +1955,18 @@ export class LocalPlayer {
       // aiming/firing also releases a shift-locked sprint (holding Shift still resumes it)
       input.sprintLocked = false;
     }
-    this.firing = !f.blocked && wantsFire && this.sprintOut <= 0 && this.raiseT > 0.7 && this.mantleT <= 0;
+    if (def.fireMode === "burst3" && !input.firing()) this.burstLeft = 3;
+    this.firing = !f.blocked && !this.binoc && wantsFire && this.sprintOut <= 0 && this.raiseT > 0.7 && this.mantleT <= 0;
     if (this.firing) {
       this.heal = -1;
       this.stopPlating();
-      if (this.reloadT <= 0 && this.switchT <= 0 && this.cooldown <= 0 && this.throwT <= 0 && this.meleeT <= 0) {
+      // shell_tube reloads interrupt-commit: fire instantly with whatever shells are loaded
+      const tubeInterrupt = def.reloadStyle === "shell_tube" && this.reloadT > 0 && this.mag[id] > 0;
+      if ((this.reloadT <= 0 || tubeInterrupt) && this.switchT <= 0 && this.cooldown <= 0 && this.throwT <= 0 && this.meleeT <= 0 && !(def.fireMode === "burst3" && this.burstLeft <= 0)) {
+        if (tubeInterrupt) {
+          this.reloadT = 0;
+          this.reloadP = 0;
+        }
         if (this.mag[id] > 0) this.fire();
         else if (this.reserve[id] > 0) this.startReload();
         else {
@@ -1445,12 +1979,12 @@ export class LocalPlayer {
       }
     }
     if (this.mag[id] === 0 && this.cooldown < -0.15 && this.switchT <= 0 && this.heal < 0) this.startReload();
-    me.reload = this.reloadT > 0 ? 1 - this.reloadT / (def.reload * (this.perk === "fastHands" ? 0.75 : 1)) : -1;
+    me.reload = this.reloadT > 0 ? 1 - this.reloadT / Math.max(0.01, this.reloadDur) : -1;
     // vehicle passengers manage their own aiming pose (lean-out), set in updateVehicle
     if (me.veh < 0) me.aiming = this.aimT > 0.4 || this.firing;
   }
 
-  /** Warzone-style ping: single tap marks what you're looking at; double-tap (within 350ms) on an enemy pins a 4s red danger tracker. */
+  /** Battle-royale-style ping: single tap marks what you're looking at; double-tap (within 350ms) on an enemy pins a 4s red danger tracker. */
   private placePing() {
     const me = this.me;
     const { world, audio } = this.d;
@@ -1532,64 +2066,520 @@ export class LocalPlayer {
     }
   }
 
+  /**
+   * Gun-butt melee (V / side mouse): magnetic close-quarters lunge into
+   * range, then a two-hit combo — 95 dmg stock whip, chained within 0.75 s
+   * into a 160 dmg slam (two-hit elimination through full armor). Carrying
+   * a throwing knife swaps the butt for a faster 130 dmg blade slash.
+   * Whiffed swings still breach cracked glass and closed wooden doors.
+   */
   private melee() {
     const me = this.me;
-    this.meleeT = 0.45;
+    const slash = this.knives >= 1;
+    // self-gate: a fresh press is ignored mid-swing, accepted in recovery
+    if (this.meleeT > (slash ? 0.2 : 0.26)) return;
+    const chained = this.t - this.lastMeleeAt <= 0.75 && this.lastMeleeKind !== "";
+    let kind: string;
+    let dur: number;
+    let dmg: number;
+    let dir: number;
+    let weaponName: string;
+    if (slash) {
+      const second = chained && this.lastMeleeKind.startsWith("slash");
+      dir = second ? -this.meleeDir : 1;
+      kind = second ? "slash2" : "slash1";
+      dur = 0.16 + 0.18; // 0.16 s slash + 0.18 s recovery
+      dmg = 130;
+      weaponName = "KNIFE";
+    } else if (chained && this.lastMeleeKind.startsWith("butt")) {
+      kind = "butt2";
+      dir = -1; // left-to-right heavy slam
+      dur = 0.2 + 0.26;
+      dmg = 160;
+      weaponName = "MELEE";
+    } else {
+      kind = "butt1";
+      dir = 1; // right-to-left whip
+      dur = 0.2 + 0.24;
+      dmg = 95;
+      weaponName = "MELEE";
+    }
+    this.meleeKind = kind;
+    this.meleeDir = dir;
+    this.meleeDur = dur;
+    this.meleeT = dur;
+    this.lastMeleeAt = this.t;
+    this.lastMeleeKind = kind;
+    // cancel ADS / reload / plating / inspect cleanly
     this.heal = -1;
     this.stopPlating();
     this.reloadT = 0;
+    this.reloadP = 0;
     this.inspectT = 0;
-    this.sprintCancel = true;
-    this.sprintTime = 0;
-    this.d.input.sprintLocked = false;
-    this.d.audio.swap();
+    this.aimT = 0;
+    this.d.audio.meleeSwing();
+    this.aimBasis();
+    const eye = this.v1.set(me.pos.x, me.pos.y + eyeHeight(me.stanceT), me.pos.z);
     const fx = Math.sin(this.yaw);
     const fz = Math.cos(this.yaw);
+
+    // magnetic lunge: closest living enemy within 2.6 m, in a 35° cone, clear LOS
+    let target: Actor | null = null;
+    let targetDist = 2.6;
     for (const e of this.d.actors) {
       if (e === me || !e.alive || e.team === me.team) continue;
       const dx = e.pos.x - me.pos.x;
       const dz = e.pos.z - me.pos.z;
       const dist = Math.hypot(dx, dz);
-      if (dist > 2.3) continue;
-      if ((dx * fx + dz * fz) / (dist || 1) < 0.5) continue;
-      e.point(1, this.v1);
-      this.d.req({ k: "hit", t: e.id, dmg: 40, head: false, w: WEAPON_ORDER.indexOf(me.weapon) });
-      this.d.dmg(this.v1, 40, false);
-      break;
+      if (dist > targetDist || Math.abs(e.pos.y - me.pos.y) > 1.8) continue;
+      if (dist > 0.05 && (dx * fx + dz * fz) / dist < 0.819) continue; // cos 35°
+      this.v2.set(dx, e.pos.y + 1.1 - eye.y, dz).normalize();
+      if (this.d.world.raycast(eye, this.v2, dist * 0.92) < dist * 0.92) continue; // obstructed
+      target = e;
+      targetDist = dist;
+    }
+    if (target && this.grounded) {
+      const dx = target.pos.x - me.pos.x;
+      const dz = target.pos.z - me.pos.z;
+      const dist = Math.max(0.05, Math.hypot(dx, dz));
+      const move = Math.min(Math.max(0, dist - 0.85), 1.75);
+      this.lungeX = (dx / dist) * move;
+      this.lungeZ = (dz / dist) * move;
+      this.lungeT = 0.14;
+    }
+
+    // connect: a lunge-locked target is struck as the surge carries us in;
+    // otherwise re-scan at flat strike range for a point-blank whiff-hit
+    let victim: Actor | null = target;
+    if (!victim) {
+      let best = 2.3;
+      for (const e of this.d.actors) {
+        if (e === me || !e.alive || e.team === me.team) continue;
+        const dx = e.pos.x - me.pos.x;
+        const dz = e.pos.z - me.pos.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist > best) continue;
+        if (dist > 0.05 && (dx * fx + dz * fz) / dist < 0.5) continue;
+        victim = e;
+        best = dist;
+      }
+    }
+    const hitNow = victim !== null;
+    if (hitNow && victim) {
+      victim.point(1, this.v2);
+      this.d.req({ k: "hit", t: victim.id, dmg, head: false, w: WEAPON_ORDER.indexOf(me.weapon), weapon: weaponName });
+      this.d.dmg(this.v2, dmg, false);
+      if (slash) this.d.audio.knifeImpactFlesh(1, 0, 0);
+      else this.d.audio.meleeHit(kind === "butt2" ? 1 : 0.85, 0, 0);
+      this.meleeRoll = dir * (kind === "butt2" ? 0.1 : 0.065);
+      return;
+    }
+
+    // whiff: breach the world instead — glass shatters, wooden doors take 65
+    const gh = this.d.world.raycastGlass(eye, this.forward, 2.7);
+    if (gh) {
+      const idx = this.d.world.glass.indexOf(gh.pane);
+      if (idx >= 0 && this.d.world.hitGlassPane(idx, { heavy: true }) === "broken") {
+        const hp = this.v2.copy(eye).addScaledVector(this.forward, gh.t);
+        this.d.effects.shardBurst(hp, this.forward);
+        this.d.effects.dropGlitter(hp, gh.pane.y - gh.pane.h / 2);
+        this.d.req({ k: "glass", i: idx, heavy: true, dir: [this.forward.x, this.forward.y, this.forward.z] });
+        this.meleeRoll = dir * 0.05;
+      }
+      return;
+    }
+    const di = this.doorTarget();
+    if (di >= 0) {
+      const door = this.d.world.doors[di];
+      if (!door.steel && door.state === "closed") {
+        this.v2.set(door.x, me.pos.y + 1.1, door.z);
+        this.d.req({
+          k: "doorHit", i: di, dmg: 65,
+          x: this.v2.x, y: this.v2.y, z: this.v2.z,
+          dx: this.forward.x, dy: this.forward.y, dz: this.forward.z, lock: true,
+        });
+        this.meleeRoll = dir * 0.06;
+      }
     }
   }
 
-  private throwGrenade(kind: Nade) {
-    const left = kind === "frag" ? this.frags : this.smokes;
-    if (this.throwT > 0 || left <= 0) return;
+  private nadeCount(kind: Nade) {
+    return kind === "frag" ? this.frags : kind === "smoke" ? this.smokes : kind === "molotov" ? this.molotovs : kind === "knife" ? this.knives : this.flashes;
+  }
+
+  private spendNade(kind: Nade) {
     if (kind === "frag") this.frags--;
-    else this.smokes--;
-    this.throwT = 0.9;
+    else if (kind === "smoke") this.smokes--;
+    else if (kind === "molotov") this.molotovs--;
+    else if (kind === "knife") this.knives--;
+    else this.flashes--;
+  }
+
+  /**
+   * Silent throwing-knife release: a tap, not a hold — 0.13 s snap throw at
+   * 42 m/s along the crosshair ray, no movement slowdown, usable mid-sprint,
+   * mid-slide and mid-jump. No arc preview, no charge.
+   */
+  private releaseKnifeThrow() {
+    const me = this.me;
+    if (this.knives <= 0 || (me.veh >= 0 && me.seat === 0)) return;
+    this.knives--;
+    this.throwDur = this.loadout.perks[2] === "amped" ? 0.105 : 0.13;
+    this.throwT = this.throwDur;
     this.reloadT = 0;
+    this.reloadP = 0;
+    this.heal = -1;
+    this.stopPlating();
+    this.inspectT = 0;
+    this.aimBasis();
+    const p = me.pos;
+    const from: [number, number, number] = [p.x + this.forward.x * 0.45, p.y + eyeHeight(me.stanceT) - 0.04, p.z + this.forward.z * 0.45];
+    const sp = 42;
+    const v: [number, number, number] = [
+      this.forward.x * sp + this.velX * 0.2,
+      this.forward.y * sp + 0.5,
+      this.forward.z * sp + this.velZ * 0.2,
+    ];
+    this.d.audio.knifeThrow();
+    this.d.req({ k: "nade", kind: "knife", p: from, v });
+  }
+
+  /* ------------------------------------------------- Bio-Scanner + Field */
+
+  /** Scanner is usable when equipped in the loadout or looted from a crate. */
+  scannerEquipped() {
+    return this.loadout.tactical === "scanner" || this.scannerLoot;
+  }
+
+  /** Grant nades by kind (RESTOCK cadence, crate refill). */
+  addNade(kind: Nade, base: number) {
+    if (kind === "frag") this.frags += base;
+    else if (kind === "smoke") this.smokes += base;
+    else if (kind === "molotov") this.molotovs += base;
+    else if (kind === "knife") this.knives = Math.min(2, this.knives + base);
+    else this.flashes += base;
+  }
+
+  /** TEMPERED plates are worth 75 (2 x 75 = 150 max); everyone else 50. */
+  private plateValue() {
+    return this.loadout.perks[1] === "tempered" ? 75 : PLATE_ARMOR;
+  }
+
+  /** TEMPERED re-plates a third faster; FAST HANDS inserts 18% quicker. */
+  private plateSpeedK() {
+    return (this.loadout.perks[1] === "tempered" ? 1.33 : 1) * (this.loadout.perks[2] === "amped" ? 1.18 : 1);
+  }
+
+  /** Host event: field activation / kill credit landed on us. */
+  applyFieldUp(kind: string, refresh: boolean) {
+    if (refresh) {
+      this.fieldCd = Math.max(0, this.fieldCd - FIELD_KILL_CREDIT);
+      if (this.silentT > 0) this.silentT = SILENT_STEP_DUR;
+      return;
+    }
+    this.fieldCd = FIELD_RECHARGE;
+    if (kind === "silent") {
+      this.silentT = SILENT_STEP_DUR;
+      this.d.audio.silentStepOn();
+    }
+  }
+
+  /** Host event: a new charged Field Upgrade was granted (buy/loot). */
+  setField(kind: string) {
+    this.field = kind === "pod" || kind === "crate" ? kind : "silent";
+    this.fieldCd = 0;
+  }
+
+  /** Host event: our Munitions Crate refill (once per player per crate). */
+  crateRefillSelf() {
+    for (const id of this.slots) {
+      this.reserve[id] = this.effDef(id).maxReserve;
+      this.mag[id] = this.effDef(id).mag;
+    }
+    this.addNade(this.loadout.lethal, 1);
+    if (this.scannerEquipped()) this.scannerBattery = 1;
+    else if (this.loadout.tactical !== "scanner") this.addNade(this.loadout.tactical, 1);
+    this.d.audio.pickup();
+  }
+
+  /**
+   * Handheld Bio-Scanner: tap/hold T raises the tablet in the off hand in
+   * ~0.12 s; firing or ADS stows it just as fast. 18 s battery drains while
+   * up and recharges while stowed. Radar detects living non-stealthed
+   * enemies within 36 m in the forward 180 degrees, through walls/floors.
+   */
+  private updateScanner(dt: number, f: LocalFrame) {
+    const me = this.me;
+    const input = this.d.input;
+    const tap = this.scannerTap;
+    this.scannerTap = false;
+    if (!this.scannerEquipped() || !me.alive || me.downed || me.air !== GROUND || me.veh >= 0 || f.blocked) {
+      this.scannerRaised = false;
+    } else if (tap) {
+      this.scannerRaised = !this.scannerRaised && this.scannerBattery > 0.02;
+    }
+    if (this.scannerRaised && (input.firing() || input.aiming() || this.aimT > 0.35 || this.plateT >= 0 || this.throwHold !== null)) {
+      this.scannerRaised = false;
+    }
+    if (this.scannerBattery <= 0) this.scannerRaised = false;
+    this.scannerK = damp(this.scannerK, this.scannerRaised ? 1 : 0, 16, dt);
+    if (this.scannerRaised) this.scannerBattery = Math.max(0, this.scannerBattery - dt / 18);
+    else this.scannerBattery = Math.min(1, this.scannerBattery + dt / 18);
+    const view = this.scannerVm.view;
+    view.visible = this.scannerK > 0.02 && me.air === GROUND && me.veh < 0;
+    if (view.visible) {
+      const k = this.scannerK;
+      view.position.set(-0.34, -0.74 + 0.44 * k + Math.sin(this.t * 1.7) * 0.003 * k, -0.44 - 0.13 * k);
+      view.rotation.set(0.38 - 0.3 * k, 0.12 - 0.12 * k, 0.04);
+    }
+    if (!this.scannerRaised || this.scannerK < 0.3) return;
+    // 20 Hz canvas refresh; sweep pulse every 2.4 s with contact chirp
+    this.scannerPulseT += dt;
+    if (this.scannerPulseT >= 2.4) {
+      this.scannerPulseT = 0;
+      this.scanContacts();
+      this.d.audio.scannerSweep();
+      if (this.scannerCache.length > 0) this.d.audio.scannerPing();
+    }
+    this.scannerDrawT += dt;
+    if (this.scannerDrawT >= 0.05) {
+      this.scannerDrawT = 0;
+      this.scanContacts();
+      this.drawScannerScreen();
+    }
+  }
+
+  /** Living enemies in the 180 degree forward cone within 36 m (walls ignored). */
+  private scanContacts() {
+    const me = this.me;
+    const list = this.scannerCache;
+    list.length = 0;
+    const fx = Math.sin(this.yaw), fz = Math.cos(this.yaw);
+    const rx = -Math.cos(this.yaw), rz = Math.sin(this.yaw);
+    let nearest = Infinity;
+    for (const a of this.d.actors) {
+      if (a === me || !a.alive || a.air === PLANE || a.teamId === me.teamId) continue;
+      if (a.phantom && a.speed > 0.6) continue; // PHANTOM ghosts the sweep while moving
+      const dx = a.pos.x - me.pos.x, dz = a.pos.z - me.pos.z, dy = a.pos.y - me.pos.y;
+      const hd = Math.hypot(dx, dz);
+      const dist = Math.hypot(dx, dy, dz);
+      if (dist > 36 || hd < 0.001) continue;
+      const fwd = (dx * fx + dz * fz) / hd;
+      if (fwd <= 0) continue;
+      list.push({ rx: (dx * rx + dz * rz) / hd, fwd, hd, dist, up: dy > 2.5, down: dy < -2.5 });
+      if (dist < nearest) nearest = dist;
+    }
+    this.scannerNearest = nearest;
+  }
+
+  /** Radar OLED: emerald grid, 12/24/36 m rings, 2.4 s radial sweep, exact nearest range, battery. */
+  private drawScannerScreen() {
+    const canvas = this.scannerVm.canvas;
+    const g = canvas.getContext("2d");
+    if (!g) return;
+    const W = canvas.width, H = canvas.height;
+    const cx = W / 2, cy = 94, maxR = 78;
+    g.fillStyle = "#03130b";
+    g.fillRect(0, 0, W, H);
+    // forward cone (upper semicircle) + range rings
+    g.fillStyle = "rgba(53,242,160,0.08)";
+    g.beginPath();
+    g.moveTo(cx, cy);
+    g.arc(cx, cy, maxR, Math.PI, 0);
+    g.closePath();
+    g.fill();
+    g.strokeStyle = "rgba(53,242,160,0.4)";
+    g.lineWidth = 1;
+    for (const d of [12, 24, 36]) {
+      g.beginPath();
+      g.arc(cx, cy, (d / 36) * maxR, Math.PI, 0);
+      g.stroke();
+    }
+    g.strokeStyle = "rgba(53,242,160,0.18)";
+    for (const a of [Math.PI * 1.25, Math.PI * 1.5, Math.PI * 1.75]) {
+      g.beginPath();
+      g.moveTo(cx, cy);
+      g.lineTo(cx + Math.cos(a) * maxR, cy + Math.sin(a) * maxR);
+      g.stroke();
+    }
+    // radial sweep, trailing ghosts (one full pass per 2.4 s pulse)
+    const phase = (this.t % 2.4) / 2.4;
+    g.lineWidth = 1.5;
+    for (let k = 0; k < 8; k++) {
+      const a = Math.PI * (1 - phase) - k * 0.045;
+      g.strokeStyle = `rgba(120,255,190,${0.75 - k * 0.09})`;
+      g.beginPath();
+      g.moveTo(cx, cy);
+      g.lineTo(cx + Math.cos(a) * maxR, cy + Math.sin(a) * maxR);
+      g.stroke();
+    }
+    // blips: pulsing heat dots + floor chevrons
+    const pulse = 0.6 + 0.4 * Math.sin(this.t * 6);
+    g.font = "bold 11px monospace";
+    g.textAlign = "center";
+    for (const c of this.scannerCache) {
+      const bx = cx + c.rx * (c.hd / 36) * maxR;
+      const by = cy - c.fwd * (c.hd / 36) * maxR;
+      g.fillStyle = `rgba(255,106,85,${0.55 + 0.45 * pulse})`;
+      g.beginPath();
+      g.arc(bx, by, 2.2 + 1.6 * pulse, 0, Math.PI * 2);
+      g.fill();
+      if (c.up || c.down) {
+        g.fillStyle = "#ffd23a";
+        g.fillText(c.up ? "\u25B2" : "\u25BC", bx, by + (c.up ? -6 : 14));
+      }
+    }
+    // exact nearest range + device label
+    g.textAlign = "left";
+    g.font = "bold 15px monospace";
+    g.fillStyle = "#9dffd0";
+    g.fillText(Number.isFinite(this.scannerNearest) ? `${this.scannerNearest.toFixed(1)}m` : "NO CONTACT", 10, H - 22);
+    g.font = "bold 10px monospace";
+    g.fillStyle = "rgba(157,255,208,0.6)";
+    g.fillText("BIO-SCAN 36M", 10, 16);
+    // battery bar
+    const bw = 92, bx0 = W - bw - 10, by0 = H - 30;
+    g.strokeStyle = "rgba(157,255,208,0.5)";
+    g.strokeRect(bx0, by0, bw, 8);
+    g.fillStyle = this.scannerBattery > 0.25 ? "#35f2a0" : "#ff5544";
+    g.fillRect(bx0 + 1, by0 + 1, Math.max(0, (bw - 2) * this.scannerBattery), 6);
+    this.scannerVm.texture.needsUpdate = true;
+  }
+
+  /** Field Upgrade charge/Silent Step timers, RESTOCK cadence and the X key. */
+  private updateFieldTimers(dt: number, f: LocalFrame) {
+    const me = this.me;
+    this.fieldCd = Math.max(0, this.fieldCd - dt);
+    this.silentT = Math.max(0, this.silentT - dt);
+    if (this.loadout.perks[1] === "restock") {
+      this.restockT -= dt;
+      if (this.restockT <= 0) {
+        this.restockT = 32;
+        this.addNade(this.loadout.lethal, 1);
+        if (this.scannerEquipped()) this.scannerBattery = 1;
+        else if (this.loadout.tactical !== "scanner") this.addNade(this.loadout.tactical, 1);
+        this.d.audio.pickup();
+        this.d.say("RESTOCK", "+1 LETHAL / +1 TACTICAL", "info");
+      }
+    }
+    if (this.d.input.consume("field") && !f.blocked && me.alive && !me.downed) {
+      this.scannerRaised = false;
+      if (this.fieldCd <= 0) {
+        this.fieldCd = FIELD_RECHARGE; // optimistic; the host event confirms
+        this.d.req({ k: "fieldUse" });
+      } else {
+        this.d.say("FIELD UPGRADE", `${Math.ceil(this.fieldCd)}s TO RECHARGE`, "warn");
+      }
+    }
+  }
+
+  /**
+   * Hold-to-aim throwables: holding G/T raises the grenade and previews the
+   * 28-segment ballistic arc (glass passes at 85% velocity, exactly like the
+   * real flight); releasing throws with charge-scaled power. Touch taps
+   * (queued press without a held key) throw instantly at medium charge.
+   * Firing or getting blocked cancels the hold without spending the item.
+   */
+  private updateThrowInput(dt: number, f: LocalFrame) {
+    const input = this.d.input;
+    const pairs: [Action, Nade, boolean][] = [["lethal", this.loadout.lethal, false], ["tactical", this.scannerEquipped() ? "smoke" : (this.loadout.tactical as Nade), this.scannerEquipped()]];
+    for (const [action, kind, isScanner] of pairs) {
+      if (isScanner) {
+        // Bio-Scanner is a held device, not a throw: tap/hold T raises it,
+        // firing or ADS stows it (handled in updateScanner).
+        const queued = input.consume(action);
+        const held = input.actionDown(action);
+        if (queued || held) this.scannerTap = true;
+        continue;
+      }
+      const queued = input.consume(action);
+      const held = input.actionDown(action);
+      if (f.blocked || this.throwHold || this.throwT > 0) continue;
+      if (kind === "knife") {
+        // throwing knives release instantly on tap — no hold-to-aim state
+        if (queued && this.knives > 0) {
+          this.releaseKnifeThrow();
+          return;
+        }
+        continue;
+      }
+      if (held && this.nadeCount(kind) > 0) {
+        this.throwHold = { kind, action, t: 0 };
+        const body = this.handNade?.children[0] as THREE.Mesh | undefined;
+        if (body) {
+          (body.material as THREE.MeshLambertMaterial).color.setHex(kind === "molotov" ? 0x9a5a1e : kind === "flash" ? 0xb9bfc4 : kind === "smoke" ? 0x8d949c : 0x3d4a2a);
+        }
+      } else if (queued && this.nadeCount(kind) > 0 && this.throwT <= 0) {
+        this.releaseThrow(kind, 0.5);
+        return;
+      }
+    }
+    const hold = this.throwHold;
+    if (!hold) {
+      this.throwHoldK = damp(this.throwHoldK, 0, 10, dt);
+      if (this.throwArc) this.throwArc.visible = false;
+      return;
+    }
+    if (f.blocked || input.firing()) {
+      this.throwHold = null; // cancelled: nothing spent
+      if (this.throwArc) this.throwArc.visible = false;
+      return;
+    }
+    hold.t += dt;
+    this.throwHoldK = damp(this.throwHoldK, 1, 12, dt);
+    if (!input.actionDown(hold.action) || hold.t > 1.8) {
+      this.throwHold = null;
+      if (this.throwArc) this.throwArc.visible = false;
+      this.releaseThrow(hold.kind, clamp(hold.t / 1.1, 0, 1));
+      return;
+    }
+    // refresh the aim preview from the live crosshair ray
+    this.aimBasis();
+    const p = this.me.pos;
+    const from: [number, number, number] = [p.x + this.forward.x * 0.4, p.y + eyeHeight(this.me.stanceT) + 0.1, p.z + this.forward.z * 0.4];
+    const v = throwVelocity(this.forward, clamp(hold.t / 1.1, 0, 1), this.tmpThrowVel);
+    const n = simulateArc(this.d.world, from, [v.x, v.y, v.z], this.throwArcPoints);
+    if (this.throwArc && n > 1) {
+      const attr = this.throwArc.geometry.getAttribute("position") as THREE.BufferAttribute;
+      for (let i = 0; i < n; i++) attr.setXYZ(i, this.throwArcPoints[i].x, this.throwArcPoints[i].y, this.throwArcPoints[i].z);
+      attr.needsUpdate = true;
+      this.throwArc.geometry.setDrawRange(0, n);
+      this.throwArc.computeLineDistances();
+      (this.throwArc.material as THREE.LineDashedMaterial).color.setHex(hold.kind === "molotov" ? 0xff8a2a : hold.kind === "flash" ? 0xffffff : hold.kind === "smoke" ? 0xd8d8d8 : 0xffd23a);
+      this.throwArc.visible = true;
+    }
+  }
+
+  private releaseThrow(kind: Nade, charge: number) {
+    if (this.nadeCount(kind) <= 0) return;
+    this.spendNade(kind);
+    this.throwDur = this.loadout.perks[2] === "amped" ? 0.44 : 0.55;
+    this.throwT = this.throwDur;
+    this.reloadT = 0;
+    this.reloadP = 0;
     this.heal = -1;
     this.stopPlating();
     this.inspectT = 0;
     this.aimBasis();
     const p = this.me.pos;
     const from: [number, number, number] = [p.x + this.forward.x * 0.4, p.y + eyeHeight(this.me.stanceT) + 0.1, p.z + this.forward.z * 0.4];
-    const v = this.forward.clone().multiplyScalar(15);
-    v.y += 3.5;
+    const v = throwVelocity(this.forward, charge, this.tmpThrowVel);
     this.d.audio.swap();
     this.d.req({ k: "nade", kind, p: from, v: [v.x, v.y, v.z] });
   }
 
   spread() {
     const me = this.me;
-    const def = WEAPONS[me.weapon];
+    const def = this.effDef(me.weapon);
     let s = lerp(def.hipSpread, def.adsSpread, this.aimT);
     const stance = me.stance === 2 ? 0.45 : me.stance === 1 ? 0.72 : 1;
     // scoped bolt-action on the ground: exactly on the red dot/centre —
     // no spread randomness at all (airborne still wild)
-    if (me.weapon === "sniper" && this.aimT > 0.5 && this.slideT <= 0) {
+    if (def.fireMode === "bolt" && this.aimT > 0.5 && this.slideT <= 0) {
       return this.grounded ? 0 : def.adsSpread * stance + 0.035;
     }
     s *= stance * (1 + clamp(me.speed / 5, 0, 1.5) * (this.aimT > 0.5 ? 0.35 : 0.8));
-    if (this.slideT > 0) s *= 2.2;
+    if (this.slideT > 0) s *= def.slideSpreadMult;
     if (!this.grounded) s += 0.035;
     s += this.bloom * (1 - this.aimT * 0.55);
     return s;
@@ -1636,7 +2626,7 @@ export class LocalPlayer {
   private fire() {
     const me = this.me;
     const { world, effects, audio, camera } = this.d;
-    const def = WEAPONS[me.weapon];
+    const def = this.effDef(me.weapon);
     if (me.veh >= 0) {
       // the driver keeps both hands on the wheel; cabin passengers fire only
       // leaned out of their door (exterior muzzle), rack gunners anytime
@@ -1645,7 +2635,16 @@ export class LocalPlayer {
       if (sd && Number.isFinite(sd.arcHalf) && this.leanAlpha < 0.5) return;
     }
     this.mag[me.weapon]--;
-    this.cooldown = def.interval;
+    if (def.fireMode === "burst3") {
+      this.burstLeft = Math.max(0, this.burstLeft - 1);
+      this.cooldown = this.burstLeft > 0 ? def.interval : def.burstDelaySec;
+    } else this.cooldown = def.interval;
+    if (def.fireMode === "pump") this.pumpT = 0.26;
+    if (def.fireMode === "bolt") {
+      this.boltDur = Math.max(0.05, def.interval * 0.8);
+      this.boltT = this.boltDur;
+    }
+    if (me.weapon === "p9x") this.slideKickT = 1;
     this.d.stats.shots++;
     this.aimBasis();
     const start = new THREE.Vector3();
@@ -1668,7 +2667,7 @@ export class LocalPlayer {
       // sniper gravity: dead-on inside the zero range, then the bullet falls
       // below the line of sight with distance (drop grows quadratically)
       let shotRange = def.range;
-      if (me.weapon === "sniper") {
+      if (def.fireMode === "bolt") {
         const w0 = world.raycastHit(start, dir, def.range, 0, true);
         let tHit = Infinity;
         for (const e of enemies) {
@@ -1678,7 +2677,7 @@ export class LocalPlayer {
         // a penetrable wall before the target doesn't shorten the flight
         if (w0 && w0.t < tHit && w0.thickness > def.penetration) tHit = w0.t;
         if (!Number.isFinite(tHit)) tHit = w0 ? w0.t : def.range;
-        const drop = tHit > SNIPER_ZERO ? (0.5 * GRAVITY * tHit * (tHit - SNIPER_ZERO)) / (SNIPER_BULLET_SPEED * SNIPER_BULLET_SPEED) : 0;
+        const drop = tHit > SNIPER_ZERO ? (0.5 * GRAVITY * tHit * (tHit - SNIPER_ZERO)) / (def.bulletVelocity * def.bulletVelocity) : 0;
         if (drop > 0.001) {
           const end0 = start.clone().addScaledVector(dir, tHit).addScaledVector(up, -drop);
           shotRange = start.distanceTo(end0);
@@ -1720,7 +2719,7 @@ export class LocalPlayer {
             const u = clamp((glassHit.pane.axis === "x" ? gp.x - glassHit.pane.x : gp.z - glassHit.pane.z) / glassHit.pane.w + 0.5, 0, 1);
             const v = clamp(0.5 + (gp.y - glassHit.pane.y) / glassHit.pane.h, 0, 1);
             // snipers and multi-pellet guns shatter outright; rifles/SMGs crack first, break on the next hit
-            const heavy = me.weapon === "sniper" || def.pellets > 1;
+            const heavy = def.fireMode === "bolt" || def.pellets > 1;
             const stage = world.hitGlassPane(paneIdx, { u, v, heavy });
             const gd = gp.distanceTo(camera.position);
             const gpan = -Math.sin(wrapAngle(Math.atan2(gp.x - me.pos.x, gp.z - me.pos.z) - this.yaw)) * 0.8;
@@ -1742,9 +2741,8 @@ export class LocalPlayer {
         if (vh && vh.t < best) {
           end.copy(origin).addScaledVector(dir, vh.t);
           const vdist = vh.point.distanceTo(me.pos);
-          const vfall = vdist > def.falloff ? Math.max(0.45, 1 - ((vdist - def.falloff) / (def.range - def.falloff)) * 0.6) : 1;
           const prevV = vehDmg.get(vh.i);
-          vehDmg.set(vh.i, { dmg: (prevV?.dmg ?? 0) + def.damage * vfall * mult * glassMult, point: vh.point });
+          vehDmg.set(vh.i, { dmg: (prevV?.dmg ?? 0) + damageAt(def, vdist) * def.vehicleDmgMult * mult * glassMult, point: vh.point });
           effects.burst(vh.point, 0xffc46b, 5, 2.8, 0.05);
           effects.puff(vh.point, 0x8a8f94, 0.3, 0.5, 0.8, 0.5, 1.6);
           break;
@@ -1755,10 +2753,9 @@ export class LocalPlayer {
           end.copy(origin).addScaledVector(dir, dh.t);
           const dDoor = world.doors[dh.i];
           const ddist = dh.t + origin.distanceTo(start);
-          const dfall = ddist > def.falloff ? Math.max(0.45, 1 - ((ddist - def.falloff) / (def.range - def.falloff)) * 0.6) : 1;
           const prevD = doorDmg.get(dh.i);
           doorDmg.set(dh.i, {
-            dmg: (prevD?.dmg ?? 0) + def.damage * dfall * mult * glassMult,
+            dmg: (prevD?.dmg ?? 0) + damageAt(def, ddist) * mult * glassMult,
             x: end.x, y: end.y, z: end.z, dx: dir.x, dy: dir.y, dz: dir.z,
             lock: dh.lock || prevD?.lock || false,
           });
@@ -1770,9 +2767,10 @@ export class LocalPlayer {
         if (target) {
           end.copy(origin).addScaledVector(dir, best);
           const dist = target.pos.distanceTo(me.pos);
-          const fall = dist > def.falloff ? Math.max(0.45, 1 - ((dist - def.falloff) / (def.range - def.falloff)) * 0.6) : 1;
           const zone = head ? def.headMult * (target.kind === "heavy" ? 0.65 : 1) : limb ? def.limbMult : 1;
-          const damage = def.damage * fall * mult * zone * glassMult;
+          let damage = damageAt(def, dist) * mult * zone * glassMult;
+          // designated one-shot headshot weapons drop a full-HP/armor target inside their zero
+          if (head && def.oneShotHeadshotMaxM > 0 && dist <= def.oneShotHeadshotMaxM) damage = Math.max(damage, 255);
           const prev = struck.get(target);
           struck.set(target, { damage: (prev?.damage ?? 0) + damage, head: head || !!prev?.head, pos: end.clone() });
           effects.burst(end, 0x9e141c, head ? 9 : 4, 2.6, 0.065);
@@ -1799,8 +2797,19 @@ export class LocalPlayer {
 
     const w = WEAPON_ORDER.indexOf(me.weapon);
     this.d.req({ k: "shot", w, m: [muzzle.x, muzzle.y, muzzle.z], ends });
+    if (this.d.crateAt) {
+      for (const e of ends) {
+        const cid = this.d.crateAt(e[0], e[1], e[2]);
+        if (cid >= 0) {
+          const cd = Math.hypot(e[0] - me.pos.x, e[1] - me.pos.y, e[2] - me.pos.z);
+          this.d.req({ k: "crateHit", id: cid, dmg: damageAt(def, cd) });
+          effects.burst(this.v1.set(e[0], e[1], e[2]), 0xffc46b, 5, 2.8, 0.05);
+        }
+      }
+    }
     if (struck.size) this.d.stats.hits++;
     for (const [vi, hit] of vehDmg) {
+      if (hit.dmg > 0) this.d.marker("veh");
       this.d.req({ k: "vehHit", v: vi, dmg: hit.dmg, x: hit.point.x, y: hit.point.y, z: hit.point.z });
     }
     for (const [di, hit] of doorDmg) {
@@ -1831,11 +2840,14 @@ export class LocalPlayer {
     this.recoil += kick;
     // horizontal recoil is a small deterministic alternating drift (tiny when
     // scoped with the sniper) — never random, so shots stay predictable
-    const driftScale = me.weapon === "sniper" && this.aimT > 0.5 ? 0.25 : 1;
+    const driftScale = def.fireMode === "bolt" && this.aimT > 0.5 ? 0.25 : 1;
     this.yaw += 0.22 * this.recoilSide * kick * driftScale;
+    // visual-only camera weight: pitch climbs, roll bucks with the drift side
+    this.camPitchKick = Math.min(0.05, this.camPitchKick + kick * 0.55);
+    this.camRollKick = clamp(this.camRollKick + kick * 0.5 * this.recoilSide, -0.035, 0.035);
     this.recoilSide *= -1;
     this.bloom = Math.min(this.bloom + def.recoil * 1.2, 0.04);
-    const heavy = me.weapon === "shotgun" || me.weapon === "sniper";
+    const heavy = def.pellets > 1 || def.fireMode === "bolt";
     this.shake = Math.max(this.shake, heavy ? 0.16 : 0.05);
     this.viewKick = Math.min(1, this.viewKick + def.recoil * 22);
     // eject a shell from the side of the gun
@@ -1845,7 +2857,7 @@ export class LocalPlayer {
     effects.eject(port, this.right, this.forward);
     effects.muzzle(muzzle, heavy ? 0.85 : 0.55, true);
     me.soldier.recoil();
-    audio.shot(me.weapon, 1, 0, 0, world.isInside(me.pos.x, me.pos.z));
+    audio.shot(me.weapon, 1, 0, 0, world.isInside(me.pos.x, me.pos.z), me.suppressed);
     this.leftGripT = 0.22;
   }
 
@@ -1939,27 +2951,31 @@ export class LocalPlayer {
         // silent in-vehicle plating: same cadence, no FPP shield in the TPP view
         this.plateAnim.group.visible = false;
         this.plateDriveT += dt;
-        if (this.plateDriveT >= 0.9) {
+        if (this.plateDriveT >= 0.9 / this.plateSpeedK()) {
           this.plateDriveT = 0;
           if (this.plates > 0 && me.armor < MAX_ARMOR) {
             this.plates--;
-            me.armor = Math.min(MAX_ARMOR, me.armor + PLATE_ARMOR);
+            me.armor = Math.min(MAX_ARMOR, me.armor + this.plateValue());
             this.plateFlashT = 1;
+            this.d.stats.platesUsed++;
             this.d.audio.plateSfx("plateInserted");
+            if (this.loadout.perks[1] === "rapidmend") this.d.req({ k: "mend" });
           }
           if (this.plates <= 0 || me.armor >= MAX_ARMOR) this.stopPlating();
         }
-      } else if (this.d.input.aiming()) this.stopPlating(); // ADS cancels instantly, like Warzone
+      } else if (this.d.input.aiming()) this.stopPlating(); // ADS cancels instantly, like Battle-royale
       else {
         // plates chain seamlessly (weapon stays dropped) until armor is full or plates run out
-        const ev = this.plateAnim.update(dt, this.plates > 0 && me.armor < MAX_ARMOR, clamp(me.speed / 8, 0, 1), this.t);
+        const ev = this.plateAnim.update(dt * this.plateSpeedK(), this.plates > 0 && me.armor < MAX_ARMOR, clamp(me.speed / 8, 0, 1), this.t);
         if (ev === "pull") this.d.audio.plateSfx("pull");
         else if (ev === "shove") this.d.audio.plateSfx("shove");
         else if (ev === "plateInserted") {
           this.plates--;
-          me.armor = Math.min(MAX_ARMOR, me.armor + PLATE_ARMOR);
+          me.armor = Math.min(MAX_ARMOR, me.armor + this.plateValue());
           this.plateFlashT = 1;
+          this.d.stats.platesUsed++;
           this.d.audio.plateSfx("plateInserted");
+          if (this.loadout.perks[1] === "rapidmend") this.d.req({ k: "mend" });
         } else if (ev === "finished") this.stopPlating();
       }
     } else if (me.veh < 0 && !this.plateAnim.active) {
@@ -2038,6 +3054,15 @@ export class LocalPlayer {
   get opticId(): OpticId {
     return this.optics[this.me.weapon];
   }
+  set opticId(o: OpticId) {
+    this.optics[this.me.weapon] = o;
+    const slot = OPTIC_ATTACHMENT[o];
+    if (slot && opticLegal(WEAPONS[this.me.weapon], slot)) {
+      this.attachments[this.me.weapon] = { ...this.attachments[this.me.weapon], optic: slot };
+    }
+    this.applyViewWeapon(this.me.weapon);
+    this.syncAttachmentState(this.me.weapon);
+  }
 
   get optic() {
     return OPTICS[this.opticId];
@@ -2076,17 +3101,27 @@ export class LocalPlayer {
   updateCamera(dt: number, f: LocalFrame) {
     const me = this.me;
     const { camera, world, input } = this.d;
-    const def = WEAPONS[me.weapon];
+    const def = this.effDef(me.weapon);
     const onFoot = me.alive && me.air === GROUND && me.veh < 0 && !me.downed;
     const passenger = me.veh >= 0 && me.seat > 0;
     const atvRear = passenger && this.d.vehicles[me.veh]?.kind === "atv"; // exposed rack gunner may ADS
     const wantsAim = (onFoot || atvRear) && !f.blocked && input.aiming() && this.switchT <= 0 && this.sprintOut <= 0 && this.adsBlockT <= 0 && this.mantleT <= 0; // ADS allowed mid-reload; firing stays gated
     // heavier weapons take longer to bring up to the eye
     this.aimT = damp(this.aimT, wantsAim ? 1 : 0, 2.6 / def.adsTime, dt);
+    // bolt-action: cycling the bolt drops the scope briefly (chamber kick), then it re-raises
+    if (def.fireMode === "bolt" && this.boltT > this.boltDur * 0.35) this.aimT = damp(this.aimT, 0, 11, dt);
     const scoped = onFoot && this.scoped;
     const eyeAim = me.alive && me.air === GROUND && me.veh < 0;
     // third person only while dropping in; ease back to first person after touchdown
-    this.landBlend = damp(this.landBlend, eyeAim ? 0 : 1, 7, dt);
+    this.landBlend = damp(this.landBlend, eyeAim ? 0 : 1, eyeAim ? 11 : 7, dt);
+    // stage-1 cargo-bay cinematic owns the camera while it runs
+    const infilDrive = !!f.infilCam && me.alive && me.air === PLANE;
+    if (infilDrive) this.wasInfilCam = true;
+    else if (this.wasInfilCam) {
+      this.wasInfilCam = false;
+      this.yaw = f.planeYaw;
+      this.pitch = -0.12;
+    }
     this.aimBasis();
     const lean = me.alive ? me.leanT : 0;
     this.slideK = damp(this.slideK, this.slideT > 0 ? 1 : 0, 12, dt);
@@ -2095,7 +3130,7 @@ export class LocalPlayer {
     me.poseTac = this.tacSprint;
     me.posePlating = this.plateT >= 0 && me.veh < 0;
     me.plateProg = me.posePlating ? this.plateAnim.progress : -1;
-    const pivot = this.v1.set(me.pos.x, me.pos.y + eyeHeight(me.stanceT) - this.slideK * 0.3, me.pos.z);
+    const pivot = this.v1.set(me.pos.x, me.pos.y + (me.downed ? 0.62 : eyeHeight(me.stanceT)) - this.slideK * 0.3, me.pos.z);
     // subtle procedural head-bob while moving on foot (fades out in ADS)
     if (onFoot && this.grounded) {
       const bk = clamp(me.speed / 8, 0, 1) * (1 - this.aimT * 0.75);
@@ -2123,7 +3158,7 @@ export class LocalPlayer {
         cam.y += 1.15 * this.landBlend;
         cam.y = Math.max(cam.y, world.getHeight(cam.x, cam.z) + 0.2);
       }
-      this.view.visible = !scoped && this.landBlend <= 0.25;
+      this.view.visible = !scoped && this.landBlend <= 0.25 && !me.downed;
       me.soldier.root.visible = !scoped && this.landBlend > 0.25;
     } else if (passenger) {
       // first person from the seat head position; me.pos already rides the
@@ -2142,16 +3177,34 @@ export class LocalPlayer {
       }
       this.view.visible = this.leanAlpha > 0.55 || !Number.isFinite(sd.arcHalf);
       me.soldier.root.visible = false;
+    } else if (infilDrive) {
+      cam.copy(f.infilCam!.pos);
+      this.view.visible = false;
+      me.soldier.root.visible = false;
     } else {
       const offset = this.v2.copy(this.forward);
       if (!me.alive) {
-        // spectate the killer / last living team-mate if one was assigned
-        const spec = this.spectateId >= 0 ? this.d.actors[this.spectateId] : null;
-        const sp = spec?.alive ? spec.pos : me.pos;
-        this.orbit += dt * 0.35;
-        const a = this.yaw + this.orbit;
-        offset.set(-Math.sin(a) * 4.6, 1.3, -Math.cos(a) * 4.6);
-        pivot.set(sp.x, sp.y + 1.2, sp.z);
+        const aerial = this.d.aerialSpectate?.() ?? null;
+        if (aerial) {
+          // SURGE REDEPLOY: slow aerial orbit over the safe zone while the
+          // 8 s countdown runs (camera handled by the lookAt override below)
+          this.orbit += dt * 0.14;
+          const gy = world.getHeight(aerial.x, aerial.z);
+          (this.aerialLook ??= new THREE.Vector3()).set(aerial.x, gy + 2, aerial.z);
+          // aim the shared rig: pivot at zone centre, offset up-and-out to
+          // the aerial orbit radius (lookAt override below tracks the centre)
+          pivot.set(aerial.x, gy + 2, aerial.z);
+          offset.set(Math.sin(this.orbit) * 85, 103, Math.cos(this.orbit) * 85);
+        } else {
+          this.aerialLook = null;
+          // spectate the killer / last living team-mate if one was assigned
+          const spec = this.spectateId >= 0 ? this.d.actors[this.spectateId] : null;
+          const sp = spec?.alive ? spec.pos : me.pos;
+          this.orbit += dt * 0.35;
+          const a = this.yaw + this.orbit;
+          offset.set(-Math.sin(a) * 4.6, 1.3, -Math.cos(a) * 4.6);
+          pivot.set(sp.x, sp.y + 1.2, sp.z);
+        }
       } else if (me.air === PLANE) {
         offset.multiplyScalar(-24);
         offset.y += 4;
@@ -2185,15 +3238,38 @@ export class LocalPlayer {
       this.shake = damp(this.shake, 0, 10, dt);
     }
     if (!me.alive) {
-      const spec = this.spectateId >= 0 ? this.d.actors[this.spectateId] : null;
-      const sp = spec?.alive ? spec.pos : me.pos;
-      camera.lookAt(sp.x, sp.y + 0.9, sp.z);
+      if (this.aerialLook) {
+        camera.lookAt(this.aerialLook.x, this.aerialLook.y, this.aerialLook.z);
+      } else {
+        const spec = this.spectateId >= 0 ? this.d.actors[this.spectateId] : null;
+        const sp = spec?.alive ? spec.pos : me.pos;
+        camera.lookAt(sp.x, sp.y + 0.9, sp.z);
+      }
     }
     else {
-      camera.lookAt(this.v2.copy(cam).add(this.forward));
-      camera.rotateX(this.plateAnim.cameraPitchKick - this.diveK * 0.4); // chest-shove nod + dolphin-dive arc
-      camera.rotateZ(this.plateAnim.cameraRollKick);
-      if (onFoot) camera.rotateZ(-lean * 0.085 - this.strafeK * 0.026 + this.slideK * 0.055 * this.slideRollDir);
+      camera.lookAt(infilDrive ? this.v2.copy(f.infilCam!.look) : this.v2.copy(cam).add(this.forward));
+      if (!infilDrive) {
+        // spring-settled recoil weight + directional strafe tilt (±1.1°)
+        this.camPitchKick = damp(this.camPitchKick, 0, 11, dt);
+        this.camRollKick = damp(this.camRollKick, 0, 12, dt);
+        const strafe = onFoot && this.grounded && !f.blocked ? this.d.input.move().x : 0;
+        this.strafeTilt = damp(this.strafeTilt, -strafe * 0.0192, 8, dt);
+        camera.rotateX(this.plateAnim.cameraPitchKick - this.diveK * 0.4 + this.camPitchKick); // chest-shove nod + dolphin-dive arc
+        camera.rotateZ(this.plateAnim.cameraRollKick + this.camRollKick + this.strafeTilt);
+      }
+      if (this.ejectRollT > 0) {
+        // 0.35 s roll-stabilize as you clear the ramp
+        this.ejectRollT = Math.max(0, this.ejectRollT - dt);
+        const ek = clamp(this.ejectRollT / 0.35, 0, 1);
+        camera.rotateZ(ek * ek * 0.5 * Math.sin((1 - ek) * 7));
+      }
+      if (this.chuteJoltT > 0) {
+        // canopy inflation throws the camera up for a beat
+        this.chuteJoltT = Math.max(0, this.chuteJoltT - dt);
+        const jk = clamp(this.chuteJoltT / 0.3, 0, 1);
+        camera.rotateX(0.22 * jk * jk);
+      }
+      if (onFoot) camera.rotateZ(-lean * 0.085 - this.strafeK * 0.026 + this.slideK * 0.055 * this.slideRollDir + this.meleeRoll);
       // scoped breathing sway; hold Shift to hold your breath
       if (scoped) {
         this.breathCd = Math.max(0, this.breathCd - dt);
@@ -2218,7 +3294,9 @@ export class LocalPlayer {
     if (me.alive && me.air === GROUND) {
       const kick = this.slideT > 0 ? 15 : this.tacSprint ? 11 : this.sprinting ? 5 : 0;
       fov += (kick + (this.stimT > 0 ? 6 : 0)) * (1 - this.aimT); // stim cyan FOV surge
+      if (this.silentT > 0) fov += 5 * (1 - this.aimT); // SILENT STEP speed-FOV kick
     }
+    if (me.alive && me.air === FALL) fov += this.airDive * 17; // dive-speed FOV kick
     const next = damp(camera.fov, fov, 16, dt);
     if (Math.abs(next - camera.fov) > 0.01) {
       camera.fov = next;
@@ -2236,7 +3314,7 @@ export class LocalPlayer {
   }
 
   /**
-   * Warzone-style weapon poses, blended every frame:
+   * Battle-royale-style weapon poses, blended every frame:
    * hip-fire stance, ADS sight alignment, sprint lowering, reload dip,
    * weapon-switch raise, inspect turn, melee punch, slide roll, wall pullback.
    */
@@ -2261,13 +3339,31 @@ export class LocalPlayer {
     this.landDip = damp(this.landDip, 0, 7, dt);
     this.landDip2 = damp(this.landDip2, this.landDip, 16, dt); // wrist settle lags the gun dip
     if (!this.view.visible) { this.armR.visible = this.armL.visible = false; return; }
-    this.armR.visible = this.armL.visible = true;
+    this.armR.visible = !this.binoc;
+    this.armL.visible = !this.binoc && this.scannerK < 0.4; // the tablet's own glove replaces the left arm
     this.wallK = damp(this.wallK, this.gunBlocked() ? 1 : 0, 10, dt);
 
-    const def = WEAPONS[me.weapon];
-    const rel = def.reload * (this.perk === "fastHands" ? 0.75 : 1);
-    const reloadK = this.reloadT > 0 ? Math.sin((1 - this.reloadT / rel) * Math.PI) : 0;
-    const switchK = this.switchT > 0 ? Math.sin((1 - this.switchT / 0.38) * Math.PI * 0.5) : 0;
+    const rStyle = WEAPONS[me.weapon].reloadStyle;
+    const rPose = reloadPose(rStyle, this.reloadT > 0 ? this.reloadP : 0);
+    // articulated parts: archetype reload travel, pump/bolt cycle after shots, pistol slide kicks
+    if (this.magMesh) {
+      const b = this.magMesh.userData.base as THREE.Vector3;
+      this.magMesh.position.set(b.x, b.y - rPose.magDrop, b.z - rPose.magBack);
+    }
+    if (this.pumpMesh) {
+      const b = this.pumpMesh.userData.base as THREE.Vector3;
+      const ph = this.pumpT > 0 ? Math.sin((1 - this.pumpT / 0.26) * Math.PI) : 0;
+      this.pumpMesh.position.set(b.x, b.y, b.z - ph * 0.075);
+    }
+    if (this.slideMesh) {
+      const b = this.slideMesh.userData.base as THREE.Vector3;
+      this.slideMesh.position.set(b.x, b.y, b.z - Math.max(this.slideKickT, rPose.slideK) * 0.045);
+    }
+    if (this.boltMesh) {
+      const b = this.boltMesh.userData.base as THREE.Vector3;
+      const ph = this.boltT > 0 ? Math.sin((1 - this.boltT / this.boltDur) * Math.PI) : rPose.boltK;
+      this.boltMesh.position.set(b.x + ph * 0.018, b.y + ph * 0.012, b.z - ph * 0.05);
+    }
     const inspectK = this.inspectT > 0 ? Math.sin((1 - this.inspectT / INSPECT_TIME) * Math.PI) : 0;
     const lower = 1 - this.raiseT;
     const v = this.view;
@@ -2298,14 +3394,35 @@ export class LocalPlayer {
     rx -= this.tacK * 0.77;
     ry -= this.tacK * 0.18;
     rz -= this.tacK * 0.22;
-    // reload dip and tilt
-    py -= reloadK * 0.1;
-    rx += reloadK * 0.6;
-    rz += reloadK * 0.3;
-    px -= reloadK * 0.05;
-    // weapon-switch raise
-    py -= switchK * 0.14;
-    rx += switchK * 0.45;
+    // archetype reload pose: cant/roll/dip per reloadStyle (front mag, rear bullpup, belt box, bolt clip, grip mag, tube rock)
+    if (this.reloadT > 0) {
+      py -= rPose.gunDip;
+      rx += rPose.gunPitch;
+      rz += rPose.gunRoll;
+      ry += rPose.gunYaw;
+      px -= rPose.gunDip * 0.5;
+    }
+    // throwable wind-up: gun dips while aiming the throw, whips forward on release
+    if (this.throwHoldK > 0.001) {
+      py -= this.throwHoldK * 0.14;
+      rx += this.throwHoldK * 0.4;
+      rz += this.throwHoldK * 0.18;
+    }
+    if (this.throwT > 0) {
+      const whip0 = Math.sin(clamp(1 - this.throwT / this.throwDur, 0, 1) * Math.PI);
+      rx -= whip0 * 0.35;
+      py -= whip0 * 0.05;
+    }
+    // weapon swap: old gun dips down-right, new one whips up with a wrist settle
+    if (this.switchT > 0) {
+      const sp = clamp(1 - this.switchT / Math.max(0.01, this.switchDur), 0, 1);
+      const dipCurve = Math.sin(sp * Math.PI);
+      const settle = sp > 0.6 ? Math.sin(((sp - 0.6) / 0.4) * Math.PI * 2) * (1 - sp) * 0.03 : 0;
+      py -= dipCurve * 0.2 - settle;
+      px += dipCurve * 0.09;
+      rx += dipCurve * 0.5;
+      rz += dipCurve * 0.3;
+    }
     // inspect: turn the gun so you can look at it
     px = lerp(px, 0.02, inspectK);
     py = lerp(py, -0.12, inspectK);
@@ -2332,6 +3449,17 @@ export class LocalPlayer {
     rx += (this.swayY + this.viewKick * 0.07) * kickK + this.meleeK * 0.5 + this.landDip * 0.1 * (1 - ads * 0.7);
     ry += this.swayX * kickK + this.meleeK * 0.4;
     rz += this.slideK * 0.52 + this.meleeK * 0.3;
+    if (this.meleeT > 0) {
+      const mp = clamp(1 - this.meleeT / this.meleeDur, 0, 1);
+      const mwp = Math.sin(mp * Math.PI);
+      const blade = this.meleeKind.startsWith("slash");
+      const amp = blade ? 0.22 : 1;
+      ry += this.meleeDir * mwp * 0.85 * amp;
+      rz += this.meleeDir * mwp * 0.5 * amp;
+      px += this.meleeDir * mwp * 0.09 * amp;
+      py -= mwp * (blade ? 0.09 : 0.05);
+      pz += mwp * 0.12 * amp;
+    }
     // plating: weapon drops down-right out of frame while the plate goes in
     const hide = this.plateAnim.weaponHideAmount;
     if (hide > 0.001) {
@@ -2344,7 +3472,13 @@ export class LocalPlayer {
     }
     // stim syringe: rises from bottom-right, jabs in at ~65% of the 0.65s animation
     const stimP = this.stimAnimT > 0 ? 1 - this.stimAnimT / 0.65 : -1;
-    this.stimVm.visible = stimP >= 0;
+    this.stimVm.visible = stimP >= 0 || this.reviveVis;
+    if (this.reviveVis && stimP < 0) {
+      // left-hand injector pressed to the arm, jabbing pulses while F is held
+      const jab = 0.5 + 0.5 * Math.sin(this.t * 16);
+      this.stimVm.position.set(lerp(0.36, 0.1, 0.7), lerp(-0.38, -0.24, 0.7) + jab * 0.012, lerp(-0.52, -0.4, 0.7) - jab * 0.03);
+      this.stimVm.rotation.set(lerp(0.9, 0.15, 0.7), lerp(-0.7, -1.15, 0.7), lerp(0.5, 0.2, 0.7));
+    }
     if (stimP >= 0) {
       const raise = smooth(clamp(stimP / 0.55, 0, 1));
       const jab = stimP > 0.55 && stimP < 0.85 ? Math.sin(((stimP - 0.55) / 0.3) * Math.PI) : 0;
@@ -2360,8 +3494,61 @@ export class LocalPlayer {
     // ---- stopping, firing (leftGripT) or aiming.
     const gripR = this.v1.copy(this.gripR).applyEuler(v.rotation).add(v.position);
     const gripL = this.v2.copy(this.gripL).applyEuler(v.rotation).add(v.position);
+    // left-hand target: the forend grip, overridden by reload choreography / throwable raise
+    let hx = gripL.x;
+    let hy = gripL.y;
+    let hz = gripL.z;
+    if (this.reloadT > 0 && (rPose.handToMag > 0.01 || rPose.handToBolt > 0.01)) {
+      if (rPose.handToMag > 0.01 && this.magMesh) {
+        // the gloved hand physically rides the magazine out of and back into the well
+        this.magMesh.getWorldPosition(this.tmpHand);
+        this.d.camera.worldToLocal(this.tmpHand);
+        hx = lerp(hx, this.tmpHand.x, rPose.handToMag);
+        hy = lerp(hy, this.tmpHand.y, rPose.handToMag);
+        hz = lerp(hz, this.tmpHand.z, rPose.handToMag);
+      }
+      if (rPose.handToBolt > 0.01) {
+        // then slaps the charging handle / bolt at the receiver line
+        hx = lerp(hx, gripL.x + 0.02, rPose.handToBolt);
+        hy = lerp(hy, gripL.y + 0.1, rPose.handToBolt);
+        hz = lerp(hz, gripL.z - 0.24, rPose.handToBolt);
+      }
+    }
+    if (this.throwHold || this.throwT > 0) {
+      // grenade raised in the left hand; the release whips it forward
+      const throwWhip = this.throwT > 0 ? Math.sin(clamp(1 - this.throwT / this.throwDur, 0, 1) * Math.PI) : 0;
+      const rk = Math.max(this.throwHoldK, throwWhip);
+      hx = lerp(hx, 0.02 + throwWhip * 0.1, rk);
+      hy = lerp(hy, -0.02 + throwWhip * 0.22, rk);
+      hz = lerp(hz, -0.38 - throwWhip * 0.3, rk);
+    }
+    if (this.handNade) this.handNade.visible = this.throwHold !== null || this.throwT > 0.25;
+    if (this.binocVm) {
+      this.binocVm.visible = this.binoc;
+      this.viewGun.visible = !this.binoc;
+      if (this.binoc) {
+        this.binocVm.position.set(this.swayX * 0.02, -0.045 + this.swayY * 0.012, -0.4);
+        this.binocVm.rotation.set(this.swayY * 0.05, this.swayX * 0.06, 0);
+      }
+    }
+    if (this.handKnife) {
+      const throwing = this.throwDur < 0.3 && this.throwT > 0;
+      const slashing = this.meleeT > 0 && this.meleeKind.startsWith("slash");
+      this.handKnife.visible = throwing || slashing;
+      if (throwing) {
+        const wp = Math.sin(clamp(1 - this.throwT / this.throwDur, 0, 1) * Math.PI);
+        this.handKnife.position.set(0.17, -0.19 + wp * 0.1, -0.42 - wp * 0.3);
+        this.handKnife.rotation.set(-0.5 + wp * 0.9, 0.25, -0.35);
+        py -= wp * 0.045; // primary dips as the knife leaves the hand
+      } else if (slashing) {
+        const sp = clamp(1 - this.meleeT / this.meleeDur, 0, 1);
+        const sweep = this.meleeDir * (0.34 - 0.68 * sp);
+        this.handKnife.position.set(sweep, -0.13 + Math.sin(sp * Math.PI) * 0.05, -0.5);
+        this.handKnife.rotation.set(-0.45, this.meleeDir * (0.5 - 0.9 * sp), this.meleeDir * 0.85);
+      }
+    }
     this.leftGripT = Math.max(0, this.leftGripT - dt);
-    const wantGrip = !this.tacSprint || this.aimT >= 0.35 || this.leftGripT > 0 || this.slideT > 0;
+    const wantGrip = !this.tacSprint || this.aimT >= 0.35 || this.leftGripT > 0 || this.slideT > 0 || this.throwHold !== null || this.throwT > 0 || (this.reloadT > 0 && (rPose.handToMag > 0.05 || rPose.handToBolt > 0.05));
     this.leftGrip = damp(this.leftGrip, wantGrip ? 1 : 0, wantGrip ? 30 : 8, dt);
     const swing = Math.sin(this.armPhase);
     const drop = Math.abs(Math.cos(this.armPhase));
@@ -2374,9 +3561,9 @@ export class LocalPlayer {
       rx * 0.8 - this.viewKick * 0.3, ry * 0.85, rz * 0.85 + swing * 0.05 * moving01);
     const free = 1 - this.leftGrip;
     this.posHand(this.handL, this.foreL, this.armRootL,
-      lerp(gripL.x, -0.26 + Math.cos(this.armPhase) * 0.045, free),
-      lerp(gripL.y - drop * bobAmp * 0.6 - settle * 0.05, -0.34 + Math.max(0, swing) * 0.09, free),
-      lerp(gripL.z, -0.26, free),
+      lerp(hx, -0.26 + Math.cos(this.armPhase) * 0.045, free),
+      lerp(hy - drop * bobAmp * 0.6 - settle * 0.05, -0.34 + Math.max(0, swing) * 0.09, free),
+      lerp(hz, -0.26, free),
       rx * 0.85 - this.viewKick * 0.22 + free * 0.5, ry * 0.85, rz * 0.85 - swing * 0.06 * moving01);
   }
 

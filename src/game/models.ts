@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
-import type { EnemyKind, OpticId, WeaponId } from "./config";
+import type { EnemyKind, MagSlot, MuzzleSlot, OpticId, WeaponId } from "./config";
 import * as Tex from "./textures";
 
 export type V3 = [number, number, number];
@@ -205,7 +205,11 @@ export function headgearStyle(style: HeadStyle, p: Palette, ghillie = false): Ge
 const GUN_DARK = 0x222426;
 const GUN_METAL = 0x3a3d40;
 const GUN_WOOD = 0x74461f;
-export const MUZZLE_Z: Record<WeaponId, number> = { rifle: 0.67, smg: 0.47, shotgun: 0.6, sniper: 0.94 };
+export const MUZZLE_Z: Record<WeaponId, number> = {
+  rifle: 0.67, smg: 0.47, shotgun: 0.6, sniper: 0.94,
+  ak762: 0.66, st77: 0.66, mcx13: 0.65, vx45: 0.44, pp41: 0.56, mp46: 0.38,
+  mk14: 0.79, hdr50: 0.96, m870: 0.62, pk249: 0.75, p9x: 0.24,
+};
 
 /** Per-weapon rail height and iron-sight anchor (front-post tip) in gun space. */
 export const GUN_SIGHTS: Record<WeaponId, { railY: number; iron: V3; opticZ: number }> = {
@@ -213,6 +217,17 @@ export const GUN_SIGHTS: Record<WeaponId, { railY: number; iron: V3; opticZ: num
   smg: { railY: 0.084, iron: [0, 0.12, 0.3], opticZ: 0 },
   shotgun: { railY: 0.079, iron: [0, 0.116, 0.54], opticZ: 0.02 },
   sniper: { railY: 0.07, iron: [0, 0.115, 0.5], opticZ: 0.02 },
+  ak762: { railY: 0.08, iron: [0, 0.118, 0.44], opticZ: 0.02 },
+  st77: { railY: 0.085, iron: [0, 0.12, 0.4], opticZ: -0.02 },
+  mcx13: { railY: 0.082, iron: [0, 0.116, 0.38], opticZ: 0 },
+  vx45: { railY: 0.084, iron: [0, 0.12, 0.3], opticZ: 0.02 },
+  pp41: { railY: 0.08, iron: [0, 0.118, 0.36], opticZ: 0.01 },
+  mp46: { railY: 0.082, iron: [0, 0.115, 0.26], opticZ: 0.01 },
+  mk14: { railY: 0.075, iron: [0, 0.11, 0.52], opticZ: 0.02 },
+  hdr50: { railY: 0.072, iron: [0, 0.112, 0.62], opticZ: 0.02 },
+  m870: { railY: 0.078, iron: [0, 0.114, 0.52], opticZ: 0.02 },
+  pk249: { railY: 0.09, iron: [0, 0.128, 0.45], opticZ: 0.03 },
+  p9x: { railY: 0.058, iron: [0, 0.09, 0.2], opticZ: 0.03 },
 };
 
 /** Optic tube dimensions per tier (shared by the first-person hollow build and the soldier housing). */
@@ -230,6 +245,16 @@ function foldedBuis(railY: number, zRear: number, zFront: number): Geo[] {
   return [
     box(0.03, 0.014, 0.05, GUN_METAL, [0, railY + 0.006, zRear]),
     box(0.03, 0.014, 0.05, GUN_METAL, [0, railY + 0.006, zFront]),
+  ];
+}
+
+/** Upright iron sights: protective rear ears on the rail + front post whose tip IS the sight anchor. */
+function ironSet(sight: { railY: number; iron: V3; opticZ: number }): Geo[] {
+  const postH = Math.max(0.02, sight.iron[1] - sight.railY);
+  return [
+    box(0.012, 0.042, 0.026, GUN_METAL, [0.026, sight.railY + 0.012, sight.opticZ - 0.03]),
+    box(0.012, 0.042, 0.026, GUN_METAL, [-0.026, sight.railY + 0.012, sight.opticZ - 0.03]),
+    box(0.01, postH, 0.014, GUN_METAL, [0, sight.railY + postH / 2, sight.iron[2]]),
   ];
 }
 
@@ -256,8 +281,8 @@ const gunCache = new Map<string, Geo>();
  * lie flat so nothing pokes into the lens); bare=true omits the optic
  * housing because the first-person hollow optic group replaces it.
  */
-export function gunGeometry(id: WeaponId, optic: OpticId = "iron", bare = false): Geo {
-  const key = `${id}|${optic}|${bare ? 1 : 0}`;
+export function gunGeometry(id: WeaponId, optic: OpticId = "iron", bare = false, noParts = false, muzzleSlot: MuzzleSlot = "standard", magSlot: MagSlot = "standard"): Geo {
+  const key = `${id}|${optic}|${bare ? 1 : 0}|${noParts ? 1 : 0}|${muzzleSlot}|${magSlot}`;
   let g = gunCache.get(key);
   if (g) return g;
   const x90: V3 = [Math.PI / 2, 0, 0];
@@ -265,7 +290,7 @@ export function gunGeometry(id: WeaponId, optic: OpticId = "iron", bare = false)
   const irons = optic === "iron";
   const top: Geo[] = irons ? [] : foldedBuis(sight.railY, sight.opticZ - 0.035, sight.opticZ + 0.035);
   if (!bare && !irons) {
-    if (id === "sniper" && optic === "8x") {
+    if ((id === "sniper" || id === "hdr50") && optic === "8x") {
       top.push(
         cyl(0.037, 0.037, 0.28, GUN_DARK, [0, 0.125, 0.02], x90, 10),
         cyl(0.05, 0.045, 0.07, GUN_DARK, [0, 0.125, 0.18], x90, 10),
@@ -283,7 +308,7 @@ export function gunGeometry(id: WeaponId, optic: OpticId = "iron", bare = false)
       box(0.085, 0.085, 0.25, 0x6e6248, [0, 0.005, 0.32]),
       cyl(0.019, 0.019, 0.2, GUN_METAL, [0, 0.015, 0.52], x90),
       cyl(0.03, 0.03, 0.07, GUN_DARK, [0, 0.015, 0.635], x90),
-      box(0.055, 0.2, 0.09, GUN_METAL, [0, -0.135, 0.085], [-0.28, 0, 0]),
+      ...(noParts ? [] : [box(0.055, 0.2, 0.09, GUN_METAL, [0, -0.135, 0.085], [-0.28, 0, 0])]),
       box(0.05, 0.13, 0.06, GUN_DARK, [0, -0.105, -0.11], [0.3, 0, 0]),
       box(0.06, 0.085, 0.2, 0x6e6248, [0, -0.01, -0.3]),
       box(0.066, 0.15, 0.045, GUN_DARK, [0, -0.035, -0.41]),
@@ -302,7 +327,7 @@ export function gunGeometry(id: WeaponId, optic: OpticId = "iron", bare = false)
       box(0.08, 0.13, 0.34, GUN_DARK, [0, 0, 0]),
       box(0.07, 0.08, 0.14, 0x4a5058, [0, 0.005, 0.24]),
       cyl(0.022, 0.022, 0.14, GUN_METAL, [0, 0.015, 0.39], x90),
-      box(0.055, 0.22, 0.07, GUN_METAL, [0, -0.15, 0.08]),
+      ...(noParts ? [] : [box(0.055, 0.22, 0.07, GUN_METAL, [0, -0.15, 0.08])]),
       box(0.05, 0.13, 0.06, GUN_DARK, [0, -0.11, -0.1], [0.3, 0, 0]),
       box(0.045, 0.05, 0.2, GUN_METAL, [0, 0.01, -0.26]),
       box(0.05, 0.13, 0.04, GUN_DARK, [0, -0.02, -0.37]),
@@ -321,7 +346,7 @@ export function gunGeometry(id: WeaponId, optic: OpticId = "iron", bare = false)
       box(0.09, 0.12, 0.36, GUN_DARK, [0, 0, 0]),
       cyl(0.034, 0.034, 0.4, GUN_METAL, [0, 0.025, 0.38], x90),
       box(0.08, 0.07, 0.22, GUN_DARK, [0, -0.03, 0.29]),
-      cyl(0.11, 0.11, 0.09, GUN_METAL, [0, -0.14, 0.07], [0, 0, Math.PI / 2], 12),
+      ...(noParts ? [] : [cyl(0.11, 0.11, 0.09, GUN_METAL, [0, -0.14, 0.07], [0, 0, Math.PI / 2], 12)]),
       box(0.05, 0.13, 0.065, GUN_DARK, [0, -0.11, -0.12], [0.3, 0, 0]),
       box(0.065, 0.11, 0.24, GUN_DARK, [0, -0.02, -0.3]),
       box(0.045, 0.025, 0.07, GUN_METAL, [0, 0.067, 0.02]),
@@ -331,6 +356,216 @@ export function gunGeometry(id: WeaponId, optic: OpticId = "iron", bare = false)
             box(0.011, 0.04, 0.024, GUN_METAL, [0.024, 0.097, 0.012]),
             box(0.011, 0.04, 0.024, GUN_METAL, [-0.024, 0.097, 0.012]),
             box(0.012, 0.052, 0.014, GUN_METAL, [0, 0.089, 0.54]),
+          ]
+        : []),
+    ]);
+  } else if (id === "ak762") {
+    g = merge([
+      box(0.07, 0.1, 0.4, GUN_DARK, [0, 0, 0]),
+      box(0.075, 0.075, 0.22, GUN_WOOD, [0, -0.005, 0.28]),
+      box(0.05, 0.04, 0.24, GUN_WOOD, [0, 0.042, 0.3]),
+      cyl(0.017, 0.017, 0.22, GUN_METAL, [0, 0.015, 0.51], x90),
+      box(0.03, 0.045, 0.07, GUN_METAL, [0, 0.015, 0.63], [-0.35, 0, 0]),
+      box(0.05, 0.055, 0.1, GUN_METAL, [0, -0.065, 0.09]),
+      ...(noParts ? [] : [
+        box(0.052, 0.11, 0.075, GUN_METAL, [0, -0.13, 0.105], [-0.2, 0, 0]),
+        box(0.052, 0.1, 0.075, GUN_METAL, [0, -0.21, 0.135], [-0.42, 0, 0]),
+      ]),
+      box(0.05, 0.125, 0.065, GUN_WOOD, [0, -0.105, -0.12], [0.32, 0, 0]),
+      box(0.062, 0.09, 0.22, GUN_WOOD, [0, -0.02, -0.31], [-0.1, 0, 0]),
+      box(0.05, 0.028, 0.09, GUN_METAL, [0, 0.066, 0]),
+      ...top,
+      ...(irons ? ironSet(sight) : []),
+    ]);
+  } else if (id === "st77") {
+    const olive = 0x4a5138;
+    g = merge([
+      box(0.075, 0.11, 0.5, olive, [0, 0, 0.02]),
+      box(0.07, 0.08, 0.26, GUN_DARK, [0, 0, 0.3]),
+      box(0.05, 0.015, 0.3, GUN_DARK, [0, -0.072, 0.26]),
+      cyl(0.018, 0.018, 0.24, GUN_METAL, [0, 0.02, 0.5], x90),
+      cyl(0.028, 0.028, 0.08, GUN_DARK, [0, 0.02, 0.62], x90),
+      box(0.045, 0.11, 0.055, GUN_DARK, [0, -0.1, 0.38], [0.5, 0, 0]),
+      box(0.05, 0.06, 0.09, olive, [0, -0.07, -0.19]),
+      ...(noParts ? [] : [box(0.055, 0.17, 0.08, GUN_METAL, [0, -0.175, -0.2], [0.12, 0, 0])]),
+      box(0.05, 0.13, 0.06, GUN_DARK, [0, -0.11, -0.07], [0.3, 0, 0]),
+      box(0.055, 0.02, 0.12, GUN_METAL, [0, -0.075, -0.02]),
+      box(0.072, 0.125, 0.045, GUN_DARK, [0, -0.01, -0.32]),
+      box(0.05, 0.026, 0.34, GUN_METAL, [0, 0.068, 0.05]),
+      ...top,
+      ...(irons ? ironSet(sight) : []),
+    ]);
+  } else if (id === "mcx13") {
+    g = merge([
+      box(0.065, 0.095, 0.38, GUN_DARK, [0, 0, 0]),
+      box(0.06, 0.07, 0.3, GUN_METAL, [0, 0.005, 0.3]),
+      box(0.066, 0.02, 0.05, GUN_DARK, [0, 0.005, 0.24]),
+      box(0.066, 0.02, 0.05, GUN_DARK, [0, 0.005, 0.34]),
+      box(0.066, 0.02, 0.05, GUN_DARK, [0, 0.005, 0.44]),
+      cyl(0.016, 0.016, 0.18, GUN_METAL, [0, 0.015, 0.51], x90),
+      cyl(0.026, 0.026, 0.07, GUN_DARK, [0, 0.015, 0.62], x90),
+      box(0.05, 0.05, 0.09, GUN_METAL, [0, -0.06, 0.07]),
+      ...(noParts ? [] : [box(0.05, 0.155, 0.07, GUN_METAL, [0, -0.135, 0.085], [-0.18, 0, 0])]),
+      box(0.045, 0.125, 0.06, GUN_DARK, [0, -0.105, -0.11], [0.3, 0, 0]),
+      box(0.04, 0.018, 0.1, GUN_METAL, [0, -0.07, -0.02]),
+      box(0.03, 0.025, 0.16, GUN_METAL, [0, -0.01, -0.27]),
+      box(0.028, 0.025, 0.12, GUN_METAL, [0, -0.045, -0.36], [-0.2, 0, 0]),
+      box(0.045, 0.11, 0.035, GUN_DARK, [0, -0.055, -0.42]),
+      box(0.04, 0.024, 0.08, GUN_METAL, [0, 0.06, 0]),
+      ...top,
+      ...(irons ? ironSet(sight) : []),
+    ]);
+  } else if (id === "vx45") {
+    g = merge([
+      box(0.075, 0.12, 0.3, GUN_DARK, [0, 0, -0.02]),
+      box(0.06, 0.22, 0.09, GUN_METAL, [0, -0.13, 0.14]),
+      box(0.07, 0.09, 0.16, GUN_DARK, [0, 0.01, 0.18]),
+      cyl(0.02, 0.02, 0.16, GUN_METAL, [0, 0.015, 0.3], x90),
+      cyl(0.028, 0.028, 0.06, GUN_DARK, [0, 0.015, 0.41], x90),
+      ...(noParts ? [] : [box(0.046, 0.2, 0.062, GUN_METAL, [0, -0.21, 0.175], [-0.28, 0, 0])]),
+      box(0.05, 0.13, 0.06, GUN_DARK, [0, -0.11, -0.12], [0.3, 0, 0]),
+      box(0.05, 0.02, 0.1, GUN_METAL, [0, -0.065, -0.03]),
+      box(0.05, 0.07, 0.2, GUN_METAL, [0, 0.01, -0.26]),
+      box(0.055, 0.12, 0.04, GUN_DARK, [0, -0.01, -0.37]),
+      box(0.045, 0.025, 0.07, GUN_METAL, [0, 0.072, -0.02]),
+      ...top,
+      ...(irons ? ironSet(sight) : []),
+    ]);
+  } else if (id === "pp41") {
+    g = merge([
+      box(0.07, 0.1, 0.36, GUN_DARK, [0, 0, 0]),
+      cyl(0.045, 0.045, 0.3, GUN_METAL, [0, 0.015, 0.33], x90, 12),
+      cyl(0.049, 0.049, 0.014, GUN_DARK, [0, 0.015, 0.25], x90, 12),
+      cyl(0.049, 0.049, 0.014, GUN_DARK, [0, 0.015, 0.34], x90, 12),
+      cyl(0.049, 0.049, 0.014, GUN_DARK, [0, 0.015, 0.43], x90, 12),
+      cyl(0.018, 0.018, 0.08, GUN_METAL, [0, 0.015, 0.52], x90),
+      box(0.06, 0.07, 0.12, GUN_METAL, [0, -0.055, 0.05]),
+      ...(noParts ? [] : [
+        cyl(0.11, 0.11, 0.085, GUN_METAL, [0, -0.17, 0.05], [0, 0, Math.PI / 2], 16),
+        cyl(0.04, 0.04, 0.1, GUN_DARK, [0, -0.17, 0.05], [0, 0, Math.PI / 2], 10),
+      ]),
+      box(0.05, 0.125, 0.065, GUN_WOOD, [0, -0.105, -0.12], [0.3, 0, 0]),
+      box(0.065, 0.1, 0.22, GUN_WOOD, [0, -0.03, -0.3], [-0.12, 0, 0]),
+      box(0.05, 0.028, 0.08, GUN_METAL, [0, 0.064, 0]),
+      ...top,
+      ...(irons ? ironSet(sight) : []),
+    ]);
+  } else if (id === "mp46") {
+    g = merge([
+      box(0.07, 0.11, 0.3, GUN_DARK, [0, 0, 0]),
+      box(0.065, 0.07, 0.16, GUN_METAL, [0, 0, 0.17]),
+      cyl(0.016, 0.016, 0.14, GUN_METAL, [0, 0.012, 0.24], x90),
+      cyl(0.026, 0.026, 0.06, GUN_DARK, [0, 0.012, 0.35], x90),
+      box(0.042, 0.11, 0.05, GUN_DARK, [0, -0.09, 0.2], [0.55, 0, 0]),
+      ...(noParts ? [] : [box(0.05, 0.21, 0.068, GUN_DARK, [0, -0.165, -0.09], [0.25, 0, 0])]),
+      box(0.045, 0.05, 0.16, GUN_METAL, [0, 0.005, -0.22]),
+      box(0.05, 0.1, 0.035, GUN_DARK, [0, -0.005, -0.31]),
+      box(0.04, 0.024, 0.07, GUN_METAL, [0, 0.068, 0]),
+      ...top,
+      ...(irons ? ironSet(sight) : []),
+    ]);
+  } else if (id === "hdr50") {
+    g = merge([
+      box(0.085, 0.13, 0.5, GUN_DARK, [0, 0, 0.02]),
+      cyl(0.034, 0.034, 0.5, GUN_METAL, [0, 0.03, 0.55], x90, 12),
+      cyl(0.039, 0.039, 0.02, GUN_DARK, [0, 0.03, 0.45], x90, 12),
+      cyl(0.039, 0.039, 0.02, GUN_DARK, [0, 0.03, 0.6], x90, 12),
+      cyl(0.039, 0.039, 0.02, GUN_DARK, [0, 0.03, 0.75], x90, 12),
+      box(0.07, 0.075, 0.15, GUN_DARK, [0, 0.03, 0.88]),
+      box(0.078, 0.018, 0.035, GUN_METAL, [0, 0.03, 0.85]),
+      box(0.078, 0.018, 0.035, GUN_METAL, [0, 0.03, 0.92]),
+      box(0.06, 0.05, 0.1, GUN_METAL, [0, -0.065, 0.12]),
+      ...(noParts ? [] : [box(0.062, 0.185, 0.11, GUN_METAL, [0, -0.16, 0.12])]),
+      ...(noParts ? [] : [
+        cyl(0.012, 0.012, 0.07, GUN_METAL, [0.075, 0.03, -0.03], [0, 0, Math.PI / 2], 8),
+        ball(0.023, GUN_DARK, [0.115, 0.03, -0.03]),
+      ]),
+      box(0.07, 0.05, 0.18, GUN_DARK, [0, 0.055, -0.3]),
+      box(0.075, 0.11, 0.2, GUN_DARK, [0, -0.035, -0.4], [-0.08, 0, 0]),
+      box(0.08, 0.14, 0.045, GUN_DARK, [0, -0.04, -0.52]),
+      box(0.02, 0.09, 0.03, GUN_METAL, [0.048, -0.03, 0.48], [0.25, 0, 0.15]),
+      box(0.02, 0.09, 0.03, GUN_METAL, [-0.048, -0.03, 0.48], [0.25, 0, -0.15]),
+      box(0.05, 0.025, 0.3, GUN_METAL, [0, 0.072, 0.05]),
+      ...top,
+      ...(irons ? ironSet(sight) : []),
+    ]);
+  } else if (id === "mk14") {
+    const chassis = 0x39402f;
+    g = merge([
+      box(0.07, 0.1, 0.55, chassis, [0, 0, 0.05]),
+      box(0.075, 0.06, 0.24, GUN_DARK, [0, 0.03, 0.35]),
+      box(0.08, 0.015, 0.04, GUN_METAL, [0, 0.065, 0.28]),
+      box(0.08, 0.015, 0.04, GUN_METAL, [0, 0.065, 0.36]),
+      box(0.08, 0.015, 0.04, GUN_METAL, [0, 0.065, 0.44]),
+      cyl(0.019, 0.019, 0.3, GUN_METAL, [0, 0.025, 0.55], x90),
+      cyl(0.03, 0.03, 0.09, GUN_DARK, [0, 0.025, 0.74], x90),
+      box(0.05, 0.055, 0.1, GUN_METAL, [0, -0.065, 0.1]),
+      ...(noParts ? [] : [box(0.052, 0.165, 0.075, GUN_METAL, [0, -0.145, 0.1])]),
+      ...(noParts ? [] : [
+        cyl(0.011, 0.011, 0.06, GUN_METAL, [0.07, 0.015, -0.04], [0, 0, Math.PI / 2], 8),
+        ball(0.02, GUN_DARK, [0.105, 0.015, -0.04]),
+      ]),
+      box(0.048, 0.125, 0.06, GUN_DARK, [0, -0.105, -0.13], [0.3, 0, 0]),
+      box(0.07, 0.1, 0.2, chassis, [0, -0.05, -0.4], [-0.12, 0, 0]),
+      box(0.065, 0.035, 0.16, GUN_DARK, [0, 0.035, -0.38]),
+      box(0.045, 0.024, 0.36, GUN_METAL, [0, 0.062, 0.08]),
+      ...top,
+      ...(irons ? ironSet(sight) : []),
+    ]);
+  } else if (id === "m870") {
+    g = merge([
+      box(0.075, 0.1, 0.34, GUN_DARK, [0, 0, -0.02]),
+      cyl(0.032, 0.032, 0.42, GUN_METAL, [0, 0.03, 0.4], x90),
+      cyl(0.026, 0.026, 0.4, GUN_METAL, [0, -0.015, 0.38], x90),
+      box(0.06, 0.015, 0.3, GUN_DARK, [0, 0.065, 0.4]),
+      ...(noParts ? [] : [cyl(0.042, 0.042, 0.17, GUN_DARK, [0, -0.015, 0.34], x90, 12)]),
+      box(0.048, 0.12, 0.06, GUN_DARK, [0, -0.105, -0.15], [0.3, 0, 0]),
+      box(0.065, 0.1, 0.22, GUN_DARK, [0, -0.04, -0.33], [-0.18, 0, 0]),
+      box(0.045, 0.025, 0.07, GUN_METAL, [0, 0.062, -0.02]),
+      ...top,
+      ...(irons ? ironSet(sight) : []),
+    ]);
+  } else if (id === "pk249") {
+    const saw = 0x454a38;
+    g = merge([
+      box(0.11, 0.14, 0.55, saw, [0, 0, 0.02]),
+      box(0.1, 0.06, 0.3, GUN_DARK, [0, 0.095, 0.05]),
+      box(0.115, 0.04, 0.12, GUN_METAL, [0.02, 0.03, 0.08]),
+      cyl(0.024, 0.024, 0.3, GUN_METAL, [0, 0.02, 0.52], x90),
+      cyl(0.034, 0.034, 0.09, GUN_DARK, [0, 0.02, 0.7], x90),
+      box(0.13, 0.05, 0.2, GUN_METAL, [0, -0.095, 0.12]),
+      ...(noParts ? [] : [
+        box(0.14, 0.17, 0.24, saw, [0, -0.185, 0.12]),
+        box(0.145, 0.03, 0.245, GUN_DARK, [0, -0.105, 0.12]),
+      ]),
+      box(0.02, 0.055, 0.025, GUN_METAL, [0.06, 0.155, 0.18]),
+      box(0.02, 0.055, 0.025, GUN_METAL, [-0.06, 0.155, 0.18]),
+      box(0.16, 0.02, 0.03, GUN_METAL, [0, 0.185, 0.18]),
+      box(0.018, 0.11, 0.025, GUN_METAL, [0.055, -0.13, 0.42], [0.5, 0, 0.25]),
+      box(0.018, 0.11, 0.025, GUN_METAL, [-0.055, -0.13, 0.42], [0.5, 0, -0.25]),
+      box(0.05, 0.13, 0.06, GUN_DARK, [0, -0.12, -0.08], [0.3, 0, 0]),
+      box(0.09, 0.12, 0.2, saw, [0, -0.02, -0.38], [-0.08, 0, 0]),
+      box(0.095, 0.14, 0.04, GUN_DARK, [0, -0.02, -0.49]),
+      box(0.05, 0.024, 0.09, GUN_METAL, [0, 0.082, 0.03]),
+      ...top,
+      ...(irons ? ironSet(sight) : []),
+    ]);
+  } else if (id === "p9x") {
+    g = merge([
+      box(0.045, 0.05, 0.2, 0x2c2f33, [0, -0.03, 0.02]),
+      box(0.04, 0.02, 0.1, GUN_DARK, [0, -0.065, 0.08]),
+      cyl(0.014, 0.014, 0.07, GUN_METAL, [0, 0.018, 0.16], x90),
+      box(0.042, 0.045, 0.06, 0x2c2f33, [0, -0.075, -0.05]),
+      ...(noParts ? [] : [box(0.048, 0.045, 0.23, GUN_METAL, [0, 0.03, 0.02])]),
+      ...(noParts ? [] : [box(0.046, 0.13, 0.062, 0x2c2f33, [0, -0.115, -0.055], [0.25, 0, 0])]),
+      ...top,
+      ...(irons
+        ? [
+            box(0.008, 0.032, 0.012, GUN_METAL, [0, 0.068, 0.2]),
+            ball(0.006, 0x86ff9d, [0, 0.082, 0.202]),
+            box(0.04, 0.026, 0.018, GUN_METAL, [0, 0.062, -0.085]),
+            ball(0.006, 0x86ff9d, [0.012, 0.064, -0.096]),
+            ball(0.006, 0x86ff9d, [-0.012, 0.064, -0.096]),
           ]
         : []),
     ]);
@@ -351,8 +586,290 @@ export function gunGeometry(id: WeaponId, optic: OpticId = "iron", bare = false)
         : []),
     ]);
   }
+  const extras: Geo[] = [];
+  if (muzzleSlot !== "standard") extras.push(...muzzleDevice(id, muzzleSlot));
+  if (magSlot === "extended_mag") {
+    const ext = MAG_EXT[id];
+    if (ext) extras.push(box(ext.size[0], ext.size[1], ext.size[2], GUN_METAL, ext.pos, ext.rot));
+    if (noParts) {
+      // the first-person body omits the magazine (an animated part normally supplies
+      // it); bake the base mag in so the extended magazine is complete on screen
+      const part = gunParts(id, optic).mag;
+      if (part) {
+        const g = part.geo.clone();
+        const m = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(part.rot?.[0] ?? 0, part.rot?.[1] ?? 0, part.rot?.[2] ?? 0));
+        m.setPosition(part.pos[0], part.pos[1], part.pos[2]);
+        g.applyMatrix4(m);
+        extras.push(g);
+      }
+    }
+  }
+  if (magSlot === "fast_hands") {
+    const gp = GRIP_SLEEVE[id];
+    if (gp) extras.push(box(0.056, 0.1, 0.072, 0x8a7a5c, gp, [0.3, 0, 0]));
+  }
+  if (extras.length) g = merge([g, ...extras]);
   gunCache.set(key, g);
   return g;
+}
+
+/** Barrel-axis height per weapon (for muzzle-device placement). */
+const MUZZLE_Y: Partial<Record<WeaponId, number>> = {
+  rifle: 0.015, smg: 0.015, shotgun: 0.03, sniper: 0.03,
+  ak762: 0.015, st77: 0.02, mcx13: 0.015, vx45: 0.015, pp41: 0.015, mp46: 0.012,
+  mk14: 0.025, hdr50: 0.03, m870: 0.03, pk249: 0.02, p9x: 0.018,
+};
+
+/** Suppressor tube / ported compensator fitted at the muzzle tip. */
+function muzzleDevice(id: WeaponId, slot: MuzzleSlot): Geo[] {
+  const y = MUZZLE_Y[id] ?? 0.02;
+  const z = MUZZLE_Z[id];
+  const x90: V3 = [Math.PI / 2, 0, 0];
+  if (slot === "suppressor") {
+    return [
+      cyl(0.033, 0.03, 0.24, GUN_DARK, [0, y, z + 0.08], x90, 12),
+      cyl(0.037, 0.037, 0.03, GUN_METAL, [0, y, z + 0.185], x90, 12),
+    ];
+  }
+  return [
+    cyl(0.03, 0.03, 0.1, GUN_DARK, [0, y, z + 0.03], x90, 10),
+    box(0.05, 0.014, 0.024, GUN_METAL, [0.032, y, z + 0.055]),
+    box(0.05, 0.014, 0.024, GUN_METAL, [-0.032, y, z + 0.055]),
+    box(0.014, 0.05, 0.024, GUN_METAL, [0, y + 0.032, z + 0.055]),
+  ];
+}
+
+/** Static extended-magazine extension blocks (third-person / baked bodies). */
+const MAG_EXT: Partial<Record<WeaponId, { pos: V3; size: [number, number, number]; rot?: V3 }>> = {
+  rifle: { pos: [0, -0.245, 0.098], size: [0.057, 0.075, 0.092], rot: [-0.28, 0, 0] },
+  smg: { pos: [0, -0.275, 0.08], size: [0.057, 0.075, 0.072] },
+  shotgun: { pos: [0, -0.265, 0.07], size: [0.17, 0.07, 0.18] },
+  ak762: { pos: [0, -0.265, 0.145], size: [0.054, 0.08, 0.078], rot: [-0.45, 0, 0] },
+  st77: { pos: [0, -0.27, -0.21], size: [0.057, 0.07, 0.082], rot: [0.12, 0, 0] },
+  mcx13: { pos: [0, -0.225, 0.102], size: [0.052, 0.07, 0.072], rot: [-0.18, 0, 0] },
+  vx45: { pos: [0, -0.305, 0.205], size: [0.048, 0.08, 0.064], rot: [-0.28, 0, 0] },
+  pp41: { pos: [0, -0.305, 0.05], size: [0.18, 0.07, 0.19] },
+  mp46: { pos: [0, -0.29, -0.058], size: [0.056, 0.07, 0.08], rot: [0.25, 0, 0] },
+  mk14: { pos: [0, -0.245, 0.1], size: [0.054, 0.07, 0.077] },
+  hdr50: { pos: [0, -0.27, 0.12], size: [0.064, 0.07, 0.112] },
+  pk249: { pos: [0, -0.295, 0.12], size: [0.145, 0.07, 0.245] },
+  p9x: { pos: [0, -0.2, -0.038], size: [0.05, 0.065, 0.07], rot: [0.25, 0, 0] },
+};
+
+/** Fast-hands tape/ergo grip sleeves (skipped where the grip itself is the mag). */
+const GRIP_SLEEVE: Partial<Record<WeaponId, V3>> = {
+  rifle: [0, -0.105, -0.11], smg: [0, -0.11, -0.1], shotgun: [0, -0.11, -0.12],
+  ak762: [0, -0.105, -0.12], st77: [0, -0.11, -0.07], mcx13: [0, -0.105, -0.11],
+  vx45: [0, -0.11, -0.12], pp41: [0, -0.105, -0.12], mk14: [0, -0.105, -0.13],
+  m870: [0, -0.105, -0.15], pk249: [0, -0.12, -0.08],
+};
+
+/* ------------------------------------------------------- animated parts */
+
+export interface GunPart {
+  /** merged geometry centred on the part origin */
+  geo: Geo;
+  /** placement in gun space */
+  pos: V3;
+  rot?: V3;
+}
+
+export interface WeaponParts {
+  mag?: GunPart;
+  bolt?: GunPart;
+  pump?: GunPart;
+  slide?: GunPart;
+}
+
+const partsCache = new Map<string, WeaponParts>();
+
+/**
+ * Articulated first-person parts for the new roster (older guns keep their
+ * baked-in magazines). The view-model mounts these as named child meshes
+ * (magMesh/boltMesh/pumpMesh/slideMesh) and animates them for reloads,
+ * pump/bolt cycling and slide blowback; third-person models use the static
+ * equivalents baked into gunGeometry instead.
+ */
+export function gunParts(id: WeaponId, optic: OpticId): WeaponParts {
+  const key = `${id}|${optic}`;
+  const hit = partsCache.get(key);
+  if (hit) return hit;
+  const x90: V3 = [Math.PI / 2, 0, 0];
+  let parts: WeaponParts = {};
+  switch (id) {
+    case "ak762":
+      parts = {
+        mag: {
+          geo: merge([
+            box(0.052, 0.11, 0.075, GUN_METAL, [0, 0, 0], [-0.2, 0, 0]),
+            box(0.052, 0.1, 0.075, GUN_METAL, [0, -0.085, 0.03], [-0.42, 0, 0]),
+            box(0.056, 0.025, 0.08, GUN_DARK, [0, -0.165, 0.058], [-0.55, 0, 0]),
+          ]),
+          pos: [0, -0.13, 0.105],
+        },
+      };
+      break;
+    case "st77":
+      parts = {
+        mag: {
+          geo: merge([
+            box(0.055, 0.17, 0.08, GUN_METAL, [0, 0, 0]),
+            box(0.06, 0.025, 0.085, GUN_DARK, [0, -0.095, 0]),
+          ]),
+          pos: [0, -0.175, -0.2],
+          rot: [0.12, 0, 0],
+        },
+      };
+      break;
+    case "mcx13":
+      parts = {
+        mag: {
+          geo: merge([
+            box(0.05, 0.155, 0.07, GUN_METAL, [0, 0, 0], [-0.18, 0, 0]),
+            box(0.054, 0.024, 0.075, GUN_DARK, [0, -0.08, 0.014], [-0.18, 0, 0]),
+          ]),
+          pos: [0, -0.135, 0.085],
+        },
+      };
+      break;
+    case "vx45":
+      parts = {
+        mag: {
+          geo: merge([
+            box(0.046, 0.2, 0.062, GUN_METAL, [0, 0, 0], [-0.28, 0, 0]),
+            box(0.05, 0.025, 0.066, GUN_DARK, [0, -0.1, 0.028], [-0.28, 0, 0]),
+          ]),
+          pos: [0, -0.21, 0.175],
+        },
+      };
+      break;
+    case "pp41":
+      parts = {
+        mag: {
+          geo: merge([
+            cyl(0.11, 0.11, 0.085, GUN_METAL, [0, 0, 0], [0, 0, Math.PI / 2], 16),
+            cyl(0.085, 0.085, 0.095, GUN_DARK, [0, 0, 0], [0, 0, Math.PI / 2], 16),
+            cyl(0.035, 0.035, 0.11, GUN_DARK, [0, 0, 0], [0, 0, Math.PI / 2], 10),
+          ]),
+          pos: [0, -0.17, 0.05],
+        },
+      };
+      break;
+    case "mp46":
+      parts = {
+        mag: {
+          geo: merge([
+            box(0.05, 0.21, 0.068, GUN_DARK, [0, 0, 0], [0.25, 0, 0]),
+            box(0.056, 0.028, 0.078, GUN_METAL, [0, -0.105, 0.026], [0.25, 0, 0]),
+          ]),
+          pos: [0, -0.165, -0.09],
+        },
+      };
+      break;
+    case "hdr50":
+      parts = {
+        mag: {
+          geo: merge([
+            box(0.062, 0.185, 0.11, GUN_METAL, [0, 0, 0]),
+            box(0.068, 0.025, 0.118, GUN_DARK, [0, -0.1, 0]),
+          ]),
+          pos: [0, -0.16, 0.12],
+        },
+        bolt: {
+          geo: merge([
+            cyl(0.012, 0.012, 0.07, GUN_METAL, [0, 0, 0], [0, 0, Math.PI / 2], 8),
+            ball(0.023, GUN_DARK, [0.04, 0, 0]),
+          ]),
+          pos: [0.075, 0.03, -0.03],
+        },
+      };
+      break;
+    case "mk14":
+      parts = {
+        mag: {
+          geo: merge([
+            box(0.052, 0.165, 0.075, GUN_METAL, [0, 0, 0]),
+            box(0.057, 0.024, 0.082, GUN_DARK, [0, -0.09, 0]),
+          ]),
+          pos: [0, -0.145, 0.1],
+        },
+        bolt: {
+          geo: merge([
+            cyl(0.011, 0.011, 0.06, GUN_METAL, [0, 0, 0], [0, 0, Math.PI / 2], 8),
+            ball(0.02, GUN_DARK, [0.035, 0, 0]),
+          ]),
+          pos: [0.07, 0.015, -0.04],
+        },
+      };
+      break;
+    case "m870":
+      parts = {
+        pump: {
+          geo: merge([
+            cyl(0.042, 0.042, 0.17, GUN_DARK, [0, 0, 0], x90, 12),
+            cyl(0.045, 0.045, 0.014, GUN_METAL, [0, 0, -0.05], x90, 12),
+            cyl(0.045, 0.045, 0.014, GUN_METAL, [0, 0, 0], x90, 12),
+            cyl(0.045, 0.045, 0.014, GUN_METAL, [0, 0, 0.05], x90, 12),
+          ]),
+          pos: [0, -0.015, 0.34],
+        },
+      };
+      break;
+    case "pk249":
+      parts = {
+        mag: {
+          geo: merge([
+            box(0.14, 0.17, 0.24, 0x454a38, [0, 0, 0]),
+            box(0.145, 0.03, 0.245, GUN_DARK, [0, 0.08, 0]),
+            box(0.02, 0.016, 0.17, 0x8a6a2f, [0.055, 0.12, -0.1], [0.45, 0, 0]),
+            box(0.02, 0.016, 0.1, 0x8a6a2f, [0.04, 0.17, -0.2], [0.2, 0, 0]),
+          ]),
+          pos: [0, -0.185, 0.12],
+        },
+      };
+      break;
+    case "p9x": {
+      const slideParts: Geo[] = [
+        box(0.048, 0.045, 0.23, GUN_METAL, [0, 0, 0]),
+        box(0.052, 0.04, 0.02, GUN_DARK, [0, 0, -0.085]),
+        box(0.052, 0.04, 0.016, GUN_DARK, [0, 0, -0.065]),
+        box(0.052, 0.04, 0.02, GUN_DARK, [0, 0, 0.085]),
+      ];
+      if (optic === "iron") {
+        slideParts.push(
+          box(0.008, 0.032, 0.012, GUN_METAL, [0, 0.038, 0.1]),
+          ball(0.006, 0x86ff9d, [0, 0.052, 0.102]),
+          box(0.04, 0.026, 0.018, GUN_METAL, [0, 0.032, -0.105]),
+          ball(0.006, 0x86ff9d, [0.012, 0.034, -0.116]),
+          ball(0.006, 0x86ff9d, [-0.012, 0.034, -0.116]),
+        );
+      }
+      parts = {
+        slide: { geo: merge(slideParts), pos: [0, 0.03, 0.02] },
+        mag: {
+          geo: merge([
+            box(0.046, 0.13, 0.062, 0x2c2f33, [0, 0, 0], [0.25, 0, 0]),
+            box(0.056, 0.026, 0.078, GUN_DARK, [0, -0.072, 0.018], [0.25, 0, 0]),
+          ]),
+          pos: [0, -0.115, -0.055],
+        },
+      };
+      break;
+    }
+    case "rifle":
+      parts = { mag: { geo: merge([box(0.055, 0.2, 0.09, GUN_METAL, [0, 0, 0], [-0.28, 0, 0])]), pos: [0, -0.135, 0.085] } };
+      break;
+    case "smg":
+      parts = { mag: { geo: merge([box(0.055, 0.22, 0.07, GUN_METAL, [0, 0, 0])]), pos: [0, -0.15, 0.08] } };
+      break;
+    case "shotgun":
+      parts = { mag: { geo: merge([cyl(0.11, 0.11, 0.09, GUN_METAL, [0, 0, 0], [0, 0, Math.PI / 2], 12)]), pos: [0, -0.14, 0.07] } };
+      break;
+    default:
+      parts = {};
+  }
+  partsCache.set(key, parts);
+  return parts;
 }
 
 /**
@@ -449,7 +966,7 @@ function colorCells(geo: Geo, colors: [number, number], cellOf: (x: number, z: n
  * Parachute for a jumper: a steerable ram-air wing with lines running down to
  * the pilot's hands (pass wing=false for the round cargo canopy).
  */
-export function createParachute(color = 0xf2a900, alt = 0x3c4a32, wing = true) {
+export function createParachute(color = 0x77804f, alt = 0x3c4a32, wing = true) {
   const key = `${wing ? "wing" : "round"}-${color}-${alt}`;
   let parts = chuteCache.get(key);
   if (!parts) {
@@ -504,31 +1021,78 @@ export function createParachute(color = 0xf2a900, alt = 0x3c4a32, wing = true) {
 export function createPlane() {
   const x90: V3 = [Math.PI / 2, 0, 0];
   const body = 0x5c6358;
+  const dark = 0x3f443c;
   const geo = merge([
     cyl(1.8, 1.8, 15, body, [0, 0, 0], x90, 12),
     cyl(0.5, 1.8, 3, body, [0, 0, 9], x90, 12),
-    cyl(1.8, 0.6, 5, body, [0, 0.2, -10], x90, 12),
-    box(1.6, 0.6, 0.4, 0x1b2733, [0, 0.9, 9]),
-    box(24, 0.35, 3.2, body, [0, 1.6, 0.5]),
-    box(9, 0.25, 1.8, body, [0, 0.8, -11.5]),
-    box(0.3, 4, 2.6, body, [0, 2.6, -11.5], [-0.35, 0, 0]),
-    ...[-8, -4.5, 4.5, 8].map((x) => cyl(0.6, 0.6, 2.4, 0x3f443c, [x, 1.1, 1.6], x90, 10)),
+    // tail upsweep ending in the open ramp mouth (radius 1.72 at z = -10.8)
+    cyl(1.8, 1.35, 2.2, body, [0, 0.1, -8.6], x90, 12),
+    cyl(1.35, 1.72, 1.1, body, [0, 0.05, -10.25], x90, 12),
+    // cockpit hump + windshield
+    box(1.5, 0.55, 2.4, body, [0, 1.62, 7.1]),
+    box(1.5, 0.5, 0.6, 0x1b2733, [0, 1.45, 8.35], [0.5, 0, 0]),
+    // swept high wings
+    box(11.5, 0.32, 2.9, body, [-6.2, 1.55, 0.2], [0, -0.22, 0]),
+    box(11.5, 0.32, 2.9, body, [6.2, 1.55, 0.2], [0, 0.22, 0]),
+    // horizontal stabilizer + twin canted fins
+    box(8.6, 0.25, 1.7, body, [0, 1.15, -11.2]),
+    box(0.26, 3.4, 2.3, body, [-1.55, 2.3, -10.9], [0, 0, 0.42]),
+    box(0.26, 3.4, 2.3, body, [1.55, 2.3, -10.9], [0, 0, -0.42]),
+    ...[-8, -4.5, 4.5, 8].map((x) => cyl(0.6, 0.6, 2.4, dark, [x, 1.1, 1.6], x90, 10)),
   ]);
   const mat = new THREE.MeshLambertMaterial({ vertexColors: true });
+  const group = new THREE.Group();
+  group.add(new THREE.Mesh(geo, mat));
+  // ramp-mouth lip ring
+  const lip = new THREE.Mesh(new THREE.TorusGeometry(1.72, 0.09, 6, 28), new THREE.MeshLambertMaterial({ color: 0x2c2f2a }));
+  lip.position.set(0, 0.05, -10.8);
+  group.add(lip);
+  // spinning props with translucent blur discs
   const propGeo = merge([
     box(2.4, 0.16, 0.06, 0x222222, [0, 0, 0]),
     box(0.16, 2.4, 0.06, 0x222222, [0, 0, 0]),
     cyl(0.1, 0.1, 0.24, 0xf2a900, [0, 0, 0.03], x90, 8),
   ]);
-  const group = new THREE.Group();
-  group.add(new THREE.Mesh(geo, mat));
+  const discGeo = new THREE.CircleGeometry(1.42, 24);
+  const discMat = new THREE.MeshBasicMaterial({ color: 0x141414, transparent: true, opacity: 0.16, side: THREE.DoubleSide, depthWrite: false });
   const props = [-8, -4.5, 4.5, 8].map((x) => {
     const p = new THREE.Mesh(propGeo, mat);
     p.position.set(x, 1.1, 2.95);
+    p.add(new THREE.Mesh(discGeo, discMat));
     group.add(p);
     return p;
   });
-  return { group, spin: (dt: number) => props.forEach((p, i) => (p.rotation.z += dt * (i % 2 ? 36 : -36))) };
+  // wingtip strobes (red port / green starboard, double-flash) + steady tail light
+  const strobe = (color: number, x: number, y: number, z: number) => {
+    const m = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 6), new THREE.MeshBasicMaterial({ color }));
+    m.position.set(x, y, z);
+    group.add(m);
+    return m;
+  };
+  const stL = strobe(0xff2a22, -11.85, 1.62, -1.0);
+  const stR = strobe(0x2aff66, 11.85, 1.62, -1.0);
+  strobe(0xf4f6ff, 0, 1.35, -12.1);
+  // faint engine contrails streaming aft
+  const trailMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.09, depthWrite: false, side: THREE.DoubleSide });
+  const trailGeo = new THREE.CylinderGeometry(0.12, 0.5, 13, 6, 1, true);
+  for (const x of [-8, -4.5, 4.5, 8]) {
+    const t = new THREE.Mesh(trailGeo, trailMat);
+    t.rotation.x = Math.PI / 2;
+    t.position.set(x, 1.1, -6.0);
+    group.add(t);
+  }
+  let tAcc = 0;
+  return {
+    group,
+    spin: (dt: number) => {
+      tAcc += dt;
+      props.forEach((p, i) => (p.rotation.z += dt * (i % 2 ? 36 : -36)));
+      const bl = tAcc % 1.3;
+      const on = bl < 0.06 || (bl > 0.17 && bl < 0.23);
+      stL.visible = on;
+      stR.visible = on;
+    },
+  };
 }
 
 export function createAirdropCrate() {
@@ -545,8 +1109,8 @@ export function createAirdropCrate() {
   return mesh;
 }
 
-export type LootType = "ammo" | "medkit" | "armor" | "helmet" | "frag" | "smoke" | "plate" | "stim" | "gasmask" | "cash" | "trophy";
-export const LOOT_COLORS: Record<LootType, number> = { ammo: 0xf2b41e, medkit: 0xff4a4a, armor: 0x48a8ff, helmet: 0x8fe06a, frag: 0xff8a1f, smoke: 0xd8d8d8, plate: 0x6fb7ff, stim: 0x35e0ff, gasmask: 0xb8e62e, cash: 0x7dff6a, trophy: 0x53d8ff };
+export type LootType = "ammo" | "medkit" | "armor" | "helmet" | "frag" | "smoke" | "molotov" | "flash" | "plate" | "stim" | "gasmask" | "cash" | "trophy" | "knife" | "fieldup" | "scanner";
+export const LOOT_COLORS: Record<LootType, number> = { ammo: 0xf2b41e, medkit: 0xff4a4a, armor: 0x48a8ff, helmet: 0x8fe06a, frag: 0xff8a1f, smoke: 0xd8d8d8, molotov: 0xff7a2a, flash: 0xf2f2f2, plate: 0x6fb7ff, stim: 0x35e0ff, gasmask: 0xb8e62e, cash: 0x7dff6a, trophy: 0x53d8ff, knife: 0xffc23d, fieldup: 0x35d8f2, scanner: 0x35f2a0 };
 
 const lootCache = new Map<LootType, Geo>();
 const ringGeometry = new THREE.RingGeometry(0.46, 0.6, 28);
@@ -575,6 +1139,286 @@ export function createStimViewmodel() {
   g.add(barrel, fluid, plunger, thumbPad, needle, glove);
   g.visible = false;
   return g;
+}
+
+/**
+ * Throwing knife geometry, built along +Z (tip forward, pommel ring aft):
+ * matte dark double-edged blade with a fuller groove, cord-wrapped grip and
+ * a pommel ring. One merged vertex-coloured mesh for the world projectile,
+ * the stuck-in-surface prop and the loot pickup.
+ */
+let knifeGeoCache: Geo | null = null;
+export function knifeGeometry(): Geo {
+  if (knifeGeoCache) return knifeGeoCache;
+  const steel = 0x707a84, dark = 0x2e3338, cord = 0x3b2d1e, ringMetal = 0x8a929a;
+  const blade = box(0.042, 0.007, 0.235, steel, [0, 0, 0.175]);
+  // tapered point: a flattened 4-sided cone finishing the blade
+  const tip = paint(place(new THREE.CylinderGeometry(0.002, 0.021, 0.075, 4), [0, 0, 0.33], [Math.PI / 2, 0, Math.PI / 4]), steel);
+  tip.scale(1, 1, 0.22);
+  // fuller groove: a dark inset strip along the blade's spine
+  const fuller = box(0.05, 0.0085, 0.19, dark, [0, 0, 0.16]);
+  fuller.scale(0.32, 1, 1); // narrower than the blade face, reads as a machined groove
+  const guard = box(0.062, 0.016, 0.018, dark, [0, 0, 0.045]);
+  const grip = cyl(0.0155, 0.0175, 0.115, cord, [0, 0, -0.02], [Math.PI / 2, 0, 0], 10);
+  const wraps: Geo[] = [];
+  for (let i = 0; i < 5; i++) {
+    wraps.push(paint(place(new THREE.TorusGeometry(0.0175, 0.0028, 6, 12), [0, 0, -0.062 + i * 0.021]), 0x241a10));
+  }
+  const pommel = paint(place(new THREE.TorusGeometry(0.019, 0.0042, 6, 14), [0, 0, -0.095], [0, Math.PI / 2, 0]), ringMetal);
+  knifeGeoCache = merge([blade, tip, fuller, guard, grip, ...wraps, pommel]);
+  return knifeGeoCache;
+}
+
+/** World-space throwing knife (spinning projectile / stuck prop / dropped pickup). */
+export function createThrowingKnife() {
+  const m = new THREE.Mesh(knifeGeometry(), characterMaterial);
+  m.castShadow = true;
+  return m;
+}
+
+/**
+ * First-person gloved-hand viewmodel gripping a throwing knife (throw snap
+ * and combat-blade slash). Built in camera space: blade toward -Z.
+ */
+export function createKnifeHandViewmodel() {
+  const glove = 0x2a2723, gloveDark = 0x1b1916;
+  const knife = knifeGeometry().clone();
+  knife.applyQuaternion(new THREE.Quaternion().setFromEuler(new THREE.Euler(0, Math.PI, 0)));
+  knife.translate(0, 0.012, -0.10);
+  const geo = merge([
+    knife,
+    box(0.075, 0.07, 0.11, glove, [0, -0.045, 0.015]),          // fist core around the grip
+    box(0.08, 0.03, 0.05, gloveDark, [0, -0.085, 0.045]),       // palm heel
+    box(0.07, 0.026, 0.045, gloveDark, [0, -0.012, -0.055]),    // curled fingers over the top
+    box(0.026, 0.045, 0.07, glove, [0.045, -0.03, 0.01]),       // thumb side
+  ]);
+  const m = new THREE.Mesh(geo, characterMaterial);
+  return m;
+}
+
+/**
+ * Precision-strike designator binoculars (first-person viewmodel, camera
+ * space: barrels toward -Z). Twin milled tubes with green objective lenses.
+ */
+export function createBinoculars() {
+  const body = 0x22262b, ring = 0x3940489;
+  void ring;
+  const dark = 0x17191c, lens = 0x2fae5e;
+  const parts: Geo[] = [];
+  for (const sx of [-1, 1]) {
+    parts.push(cyl(0.031, 0.035, 0.21, body, [sx * 0.052, 0, -0.06], [Math.PI / 2, 0, 0], 14)); // barrel
+    parts.push(cyl(0.037, 0.037, 0.022, dark, [sx * 0.052, 0, -0.165], [Math.PI / 2, 0, 0], 14)); // objective ring
+    parts.push(cyl(0.029, 0.029, 0.004, lens, [sx * 0.052, 0, -0.176], [Math.PI / 2, 0, 0], 14)); // green lens
+    parts.push(cyl(0.024, 0.024, 0.03, dark, [sx * 0.052, 0, 0.05], [Math.PI / 2, 0, 0], 12));    // eyecup
+    parts.push(box(0.05, 0.045, 0.09, dark, [sx * 0.082, -0.045, -0.03]));                          // grip cheek
+  }
+  parts.push(box(0.07, 0.028, 0.06, body, [0, 0.012, -0.05]));            // bridge
+  parts.push(cyl(0.013, 0.013, 0.03, 0x8a929a, [0, 0.032, -0.05], [0, 0, Math.PI / 2], 10)); // focus wheel
+  parts.push(box(0.018, 0.012, 0.05, 0xff5533, [0, 0.028, -0.135]));       // laser emitter nub
+  const m = new THREE.Mesh(merge(parts), gunMaterial);
+  return m;
+}
+
+export interface BioScanner {
+  /** root group (held in the off hand while raised) */
+  view: THREE.Group;
+  /** 20 Hz radar canvas (the caller owns the draw) */
+  canvas: HTMLCanvasElement;
+  texture: THREE.CanvasTexture;
+  screenMat: THREE.MeshBasicMaterial;
+  strength: number;
+}
+
+/**
+ * Handheld Bio-Scanner: rugged matte-black tablet with rubber corner bumpers,
+ * canvas OLED showing the 36 m forward radar. Drawn by the caller at 20 Hz.
+ */
+export function createBioScanner(sleeve = 0x7d8f55): BioScanner {
+  const canvas = document.createElement("canvas");
+  canvas.width = 256;
+  canvas.height = 192;
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  const screenMat = new THREE.MeshBasicMaterial({ map: texture, toneMapped: false });
+  const view = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.BoxGeometry(0.30, 0.40, 0.045), new THREE.MeshLambertMaterial({ color: 0x181a1c }));
+  view.add(body);
+  const bezel = new THREE.Mesh(new THREE.BoxGeometry(0.27, 0.37, 0.005), new THREE.MeshLambertMaterial({ color: 0x2c2f33 }));
+  bezel.position.z = 0.026;
+  view.add(bezel);
+  const screen = new THREE.Mesh(new THREE.PlaneGeometry(0.24, 0.33), screenMat);
+  screen.position.set(0, 0.005, 0.029);
+  view.add(screen);
+  for (const [cx, cy] of [[-0.145, 0.195], [0.145, 0.195], [-0.145, -0.195], [0.145, -0.195]] as const) {
+    const corner = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.055, 0.06), new THREE.MeshLambertMaterial({ color: 0x33373b }));
+    corner.position.set(cx, cy, 0);
+    view.add(corner);
+  }
+  const grip = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.12, 0.06), new THREE.MeshLambertMaterial({ color: 0x222528 }));
+  grip.position.set(-0.10, -0.16, 0.005);
+  view.add(grip);
+  const stub = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.011, 0.07, 6), new THREE.MeshLambertMaterial({ color: 0x3a3e42 }));
+  stub.position.set(0.13, 0.23, 0);
+  view.add(stub);
+  const led = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.014, 0.008), new THREE.MeshBasicMaterial({ color: 0x35f2a0, toneMapped: false }));
+  led.position.set(0, 0.205, 0.028);
+  view.add(led);
+  const gloveMat = new THREE.MeshLambertMaterial({ color: 0x454b42 });
+  const palm = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.14, 0.075), gloveMat);
+  palm.position.set(-0.055, -0.21, 0.01);
+  palm.rotation.x = -0.35;
+  view.add(palm);
+  for (let i = 0; i < 4; i++) {
+    const f = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.11, 0.04), gloveMat);
+    f.position.set(-0.10 + i * 0.032, -0.10, 0.045);
+    f.rotation.x = 0.25;
+    view.add(f);
+  }
+  const thumb = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.12, 0.045), gloveMat);
+  thumb.position.set(0.09, -0.12, 0.05);
+  thumb.rotation.z = 0.25;
+  view.add(thumb);
+  const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.075, 0.34, 8), new THREE.MeshLambertMaterial({ color: sleeve }));
+  arm.position.set(-0.075, -0.44, -0.05);
+  arm.rotation.x = 1.15;
+  view.add(arm);
+  return { view, canvas, texture, screenMat, strength: 0 };
+}
+
+export interface PodDevice {
+  group: THREE.Group;
+  led: THREE.Mesh;
+  rotor: THREE.Group;
+  dome: THREE.Mesh;
+}
+
+/** Interceptor Pod: spinning three-legged disc with a cyan core LED. */
+export function createPod(): PodDevice {
+  const group = new THREE.Group();
+  const metal = new THREE.MeshLambertMaterial({ color: 0x3c4148 });
+  const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.30, 0.34, 0.09, 24), metal);
+  disc.position.y = 0.24;
+  group.add(disc);
+  const dome = new THREE.Mesh(new THREE.SphereGeometry(0.17, 18, 12), new THREE.MeshLambertMaterial({ color: 0x2a2e33 }));
+  dome.position.y = 0.30;
+  dome.scale.y = 0.65;
+  group.add(dome);
+  const led = new THREE.Mesh(new THREE.SphereGeometry(0.055, 12, 10), new THREE.MeshBasicMaterial({ color: 0x35d8f2, toneMapped: false }));
+  led.position.y = 0.40;
+  group.add(led);
+  const rotor = new THREE.Group();
+  rotor.position.y = 0.29;
+  for (let i = 0; i < 3; i++) {
+    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.025, 0.05), metal);
+    const a = (i / 3) * Math.PI * 2;
+    leg.position.set(Math.cos(a) * 0.22, 0, Math.sin(a) * 0.22);
+    leg.rotation.y = -a;
+    rotor.add(leg);
+  }
+  group.add(rotor);
+  for (let i = 0; i < 3; i++) {
+    const a = (i / 3) * Math.PI * 2 + 0.5;
+    const foot = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.22, 0.09), new THREE.MeshLambertMaterial({ color: 0x222528 }));
+    foot.position.set(Math.cos(a) * 0.30, 0.10, Math.sin(a) * 0.30);
+    foot.rotation.z = Math.cos(a) * 0.3;
+    foot.rotation.x = -Math.sin(a) * 0.3;
+    group.add(foot);
+  }
+  const spikes = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.035, 0.18, 6), new THREE.MeshBasicMaterial({ color: 0x35d8f2, toneMapped: false }));
+  spikes.position.y = 0.50;
+  group.add(spikes);
+  return { group, led, rotor, dome };
+}
+
+export interface MunitionsCrate {
+  group: THREE.Group;
+  lid: THREE.Mesh;
+  stripe: THREE.Mesh;
+}
+
+/** Olive Munitions Crate: stencilled ammo box, lid pops when cook-off nears. */
+export function createMunitionsCrate(): MunitionsCrate {
+  const group = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.48, 0.62), new THREE.MeshLambertMaterial({ color: 0x4a5240 }));
+  body.position.y = 0.24;
+  group.add(body);
+  const lid = new THREE.Mesh(new THREE.BoxGeometry(0.99, 0.10, 0.66), new THREE.MeshLambertMaterial({ color: 0x3d4436 }));
+  lid.position.y = 0.52;
+  group.add(lid);
+  const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.97, 0.06, 0.64), new THREE.MeshBasicMaterial({ color: 0xc9852a, toneMapped: false }));
+  stripe.position.y = 0.40;
+  group.add(stripe);
+  for (const sx of [-0.30, 0.30]) {
+    const latch = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.14, 0.03), new THREE.MeshLambertMaterial({ color: 0x2e332a }));
+    latch.position.set(sx, 0.50, 0.34);
+    group.add(latch);
+  }
+  for (const sx of [-0.51, 0.51]) {
+    const handle = new THREE.Mesh(new THREE.TorusGeometry(0.08, 0.018, 6, 12, Math.PI), new THREE.MeshLambertMaterial({ color: 0x2b2f2a }));
+    handle.position.set(sx, 0.30, 0);
+    handle.rotation.z = Math.PI / 2;
+    group.add(handle);
+  }
+  for (let i = 0; i < 3; i++) {
+    const tip = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.09, 8), new THREE.MeshLambertMaterial({ color: 0xc9a227 }));
+    tip.position.set(-0.2 + i * 0.2, 0.58, 0);
+    tip.visible = false;
+    group.add(tip);
+  }
+  return { group, lid, stripe };
+}
+
+/**
+ * Amber Contract Radio kiosk prop: rugged case, glowing amber status
+ * screen, whip antenna and a pulsing beacon lamp (returned separately so
+ * the caller can pulse it).
+ */
+export function createContractRadio() {
+  const g = new THREE.Group();
+  const bodyGeo = merge([
+    box(0.62, 0.85, 0.42, 0x2b2f2b, [0, 0.48, 0]),
+    box(0.66, 0.07, 0.46, 0x1d201d, [0, 0.93, 0]),
+    box(0.66, 0.09, 0.46, 0x1d201d, [0, 0.05, 0]),
+    box(0.44, 0.26, 0.03, 0xffb020, [0, 0.62, 0.215]),   // amber status screen
+    box(0.34, 0.05, 0.03, 0x3a2c08, [0, 0.62, 0.22]),
+    cyl(0.008, 0.012, 1.15, 0x9aa0a4, [0.24, 1.5, -0.1], [0, 0, -0.1], 6), // whip antenna
+    box(0.05, 0.05, 0.05, 0xffb020, [0.24, 2.08, -0.16]),
+  ]);
+  const body = new THREE.Mesh(bodyGeo, characterMaterial);
+  body.castShadow = true;
+  const beacon = new THREE.Mesh(
+    new THREE.SphereGeometry(0.055, 10, 8),
+    new THREE.MeshBasicMaterial({ color: 0xffc23d, transparent: true, opacity: 0.9 }),
+  );
+  beacon.position.set(-0.22, 1.02, 0.12);
+  g.add(body, beacon);
+  return { group: g, beacon };
+}
+
+/** Glowing yellow Recon Uplink Terminal spawned per INTEL RECON contract. */
+export function createUplinkTerminal() {
+  const g = new THREE.Group();
+  const bodyGeo = merge([
+    box(1.15, 0.95, 0.7, 0x33302a, [0, 0.55, 0]),
+    box(1.22, 0.07, 0.77, 0x1d1c18, [0, 1.05, 0]),
+    box(0.7, 0.42, 0.03, 0xffd23a, [0, 0.68, 0.36]),     // yellow uplink screen
+    box(0.5, 0.06, 0.03, 0x4a3a08, [0, 0.68, 0.37]),
+    cyl(0.03, 0.045, 1.5, 0x6b7075, [-0.42, 1.8, -0.15], [0, 0, 0.16], 8), // mast
+    cyl(0.008, 0.012, 0.9, 0x9aa0a4, [-0.55, 2.9, -0.15], [0, 0, 0.22], 6),
+  ]);
+  const body = new THREE.Mesh(bodyGeo, characterMaterial);
+  body.castShadow = true;
+  // dish: flattened cone aimed upward
+  const dish = new THREE.Mesh(paint(new THREE.CylinderGeometry(0.02, 0.42, 0.16, 14, 1, true), 0x8d949c), characterMaterial);
+  dish.position.set(0.38, 1.38, -0.1);
+  dish.rotation.x = -0.7;
+  const lamp = new THREE.Mesh(
+    new THREE.SphereGeometry(0.06, 10, 8),
+    new THREE.MeshBasicMaterial({ color: 0xffd23a, transparent: true, opacity: 0.95 }),
+  );
+  lamp.position.set(-0.55, 2.55, -0.15);
+  g.add(body, dish, lamp);
+  return { group: g, lamp };
 }
 
 export function createLoot(type: LootType) {
@@ -629,6 +1473,44 @@ export function createLoot(type: LootType) {
       geo = merge([
         box(0.34, 0.4, 0.08, 0x3f5a78, [0, 0.22, 0]),
         box(0.2, 0.1, 0.09, 0x2a3a4e, [0, 0.3, 0]),
+      ]);
+    } else if (type === "molotov") {
+      geo = merge([
+        cyl(0.09, 0.11, 0.34, 0x8a4a1a, [-0.12, 0.17, 0]),
+        cyl(0.045, 0.06, 0.16, 0x8a4a1a, [-0.12, 0.42, 0]),
+        box(0.05, 0.12, 0.05, 0xd8cdb4, [-0.12, 0.52, 0], [0.3, 0, 0.2]),
+        cyl(0.09, 0.11, 0.34, 0x7a3f16, [0.15, 0.17, 0.05]),
+        cyl(0.045, 0.06, 0.16, 0x7a3f16, [0.15, 0.42, 0.05]),
+        box(0.05, 0.12, 0.05, 0xd8cdb4, [0.15, 0.52, 0.05], [0.3, 0, -0.2]),
+      ]);
+    } else if (type === "flash") {
+      geo = merge([
+        cyl(0.07, 0.07, 0.32, 0xb9bfc4, [-0.12, 0.16, 0]),
+        cyl(0.075, 0.075, 0.05, 0xd42b2b, [-0.12, 0.3, 0]),
+        cyl(0.07, 0.07, 0.32, 0xaab0b6, [0.15, 0.16, 0.05]),
+        cyl(0.075, 0.075, 0.05, 0xd42b2b, [0.15, 0.3, 0.05]),
+      ]);
+    } else if (type === "knife") {
+      const k = knifeGeometry().clone();
+      k.applyQuaternion(new THREE.Quaternion().setFromEuler(new THREE.Euler(-Math.PI / 2, 0, 0.35)));
+      k.scale(1.35, 1.35, 1.35);
+      k.translate(0, 0.30, 0);
+      geo = merge([
+        k,
+        box(0.20, 0.12, 0.14, 0x33302a, [0, 0.06, 0]),
+        box(0.22, 0.03, 0.16, 0x1d1c18, [0, 0.015, 0]),
+      ]);
+    } else if (type === "fieldup") {
+      geo = merge([
+        box(0.34, 0.20, 0.26, 0x20505e, [0, 0.10, 0]),
+        box(0.36, 0.05, 0.28, 0x35d8f2, [0, 0.21, 0]),
+        box(0.10, 0.08, 0.10, 0x0d2b33, [0, 0.26, 0]),
+      ]);
+    } else if (type === "scanner") {
+      geo = merge([
+        box(0.30, 0.08, 0.38, 0x181a1c, [0, 0.20, 0], [0.5, 0, 0]),
+        box(0.24, 0.02, 0.31, 0x35f2a0, [0, 0.215, -0.01], [0.5, 0, 0]),
+        box(0.28, 0.06, 0.06, 0x33373b, [0, 0.05, 0.16]),
       ]);
     } else if (type === "frag" || type === "smoke") {
       const body = type === "frag" ? 0x3d4a2a : 0x8d949c;

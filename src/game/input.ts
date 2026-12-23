@@ -1,7 +1,7 @@
 export type Action =
   | "reload" | "jump" | "crouch" | "prone" | "heal" | "lethal" | "tactical" | "use" | "plate" | "melee" | "inventory" | "ping"
   | "slot1" | "slot2" | "slot3" | "slot4" | "next" | "prev" | "pause" | "map" | "inspect" | "stim" | "uav" | "voiceChannel" | "optic"
-  | "seat1" | "seat2" | "seat3" | "seat4" | "trophy";
+  | "seat1" | "seat2" | "seat3" | "seat4" | "trophy" | "vehicle" | "buy" | "mute" | "field";
 
 const KEY_ACTIONS: Record<string, Action> = {
   KeyR: "reload",
@@ -10,15 +10,22 @@ const KEY_ACTIONS: Record<string, Action> = {
   KeyH: "heal",
   KeyZ: "prone",
   KeyG: "lethal",
-  KeyX: "stim",
+  KeyX: "field",
+  KeyL: "stim",
   KeyU: "uav",
   KeyY: "voiceChannel",
   Digit5: "optic",
   KeyT: "tactical",
   KeyN: "trophy",
   KeyF: "use",
+  // E doubles as lean-right while held; the queued tap only enters a vehicle
+  // when not ADS (local gates it), so leaning never climbs in by accident
+  KeyE: "vehicle",
+  Digit6: "buy",
+  Digit0: "mute",
   Digit4: "plate",
-  KeyB: "melee",
+  // V = melee (gun-butt / combat blade); B becomes push-to-talk (see HELD_KEYS)
+  KeyV: "melee",
   Tab: "inventory",
   Digit1: "slot1",
   Digit2: "slot2",
@@ -31,7 +38,7 @@ const KEY_ACTIONS: Record<string, Action> = {
 
 const HELD_KEYS = new Set([
   "KeyW", "KeyA", "KeyS", "KeyD", "ShiftLeft", "ShiftRight", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
-  "KeyJ", "KeyK", "Enter", "NumpadEnter", "KeyQ", "KeyE", "KeyV", "Space",
+  "KeyJ", "KeyK", "Enter", "NumpadEnter", "KeyQ", "KeyE", "KeyB", "Space",
 ]);
 
 /**
@@ -160,9 +167,9 @@ export class Input {
     return this.has("KeyF");
   }
 
-  /** Push-to-talk held? (V key, or the touch Talk pad) */
+  /** Push-to-talk held? (B key — V moved to melee — or the touch Talk pad) */
   pttHeld() {
-    return this.has("KeyV") || this.touch.ptt;
+    return this.has("KeyB") || this.touch.ptt;
   }
 
   setSprintLockEnabled(enabled: boolean) {
@@ -233,7 +240,8 @@ export class Input {
     this.lookSource = "mouse";
     if (e.button === 0) this.mouseFire = true;
     if (e.button === 2) this.mouseAim = true;
-    if (e.button === 1) this.queue.add("ping"); // middle mouse = ping; melee stays on B / touch
+    if (e.button === 1) this.queue.add("ping"); // middle mouse = ping
+    if (e.button === 3 || e.button === 4) this.queue.add("melee"); // side mouse buttons = melee
   };
 
   private onMouseUp = (e: MouseEvent) => {
@@ -286,6 +294,14 @@ export class Input {
 
   consume(action: Action) {
     return this.queue.delete(action);
+  }
+
+  /** Is any physical key bound to this action held right now (throw hold-to-aim)? */
+  actionDown(action: Action) {
+    for (const code in KEY_ACTIONS) {
+      if (KEY_ACTIONS[code] === action && this.keys.has(code)) return true;
+    }
+    return false;
   }
 
   endFrame() {

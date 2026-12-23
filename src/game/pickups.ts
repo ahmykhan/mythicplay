@@ -34,6 +34,7 @@ interface StrikeFx {
   jets: { group: THREE.Group; spin: (dt: number) => void; side: number }[];
   boom: number;
   trail: number;
+  boomed?: boolean;
 }
 
 interface FlareFx {
@@ -43,9 +44,9 @@ interface FlareFx {
   next: number;
 }
 
-const STRIKE_WARN = 1.8;
-const STRIKE_PASS = 1.6;
-const STRIKE_HALF = 44;
+const STRIKE_WARN = 2.4;
+const STRIKE_PASS = 1.26; // 170 m run at 135 m/s
+const STRIKE_HALF = 21; // 42 m impact strip (9 m wide)
 
 export interface LootCrate {
   id: number;
@@ -310,12 +311,15 @@ export class Pickups {
     this.strikes.push({ owner, x, z, yaw, at, group, mat, jets, boom: -85, trail: 0 });
   }
 
-  /** Squadmate Redeploy signal flare: a rising red star with a smoke trail. */
-  fireFlare(x: number, y: number, z: number) {
-    const mesh = new THREE.Mesh(new THREE.SphereGeometry(0.17, 10, 8), new THREE.MeshBasicMaterial({ color: 0xff3b30 }));
+  /** Rotary-cannon audio hook, set by the engine when the jets start their pass. */
+  onStrikeBoom: ((x: number, z: number) => void) | null = null;
+
+  /** Signal flare: red for redeploys, tall yellow for intel uplinks. */
+  fireFlare(x: number, y: number, z: number, yel = false) {
+    const mesh = new THREE.Mesh(new THREE.SphereGeometry(0.17, 10, 8), new THREE.MeshBasicMaterial({ color: yel ? 0xffd23a : 0xff3b30 }));
     mesh.position.set(x, y, z);
     this.scene.add(mesh);
-    this.flares.push({ mesh, vel: new THREE.Vector3(rand(-1, 1), 27, rand(-1, 1)), t: 0, next: 0 });
+    this.flares.push({ mesh, vel: new THREE.Vector3(rand(-1, 1), yel ? 36 : 27, rand(-1, 1)), t: 0, next: 0 });
   }
 
   private updateStrikes(dt: number, mt: number) {
@@ -328,18 +332,22 @@ export class Pickups {
       const el = Math.max(0, mt - s.at);
       s.mat.opacity = el < STRIKE_WARN ? 0.2 + 0.17 * Math.abs(Math.sin(this.time * 9)) : Math.max(0, 0.42 - (el - STRIKE_WARN) * 0.25);
       if (el > STRIKE_WARN) {
+        if (!s.boomed) {
+          s.boomed = true;
+          this.onStrikeBoom?.(s.x, s.z);
+        }
         const pr = Math.min(1, (el - STRIKE_WARN) / STRIKE_PASS);
         const along = -85 + 170 * pr;
         for (const jet of s.jets) {
           const px = s.x + fx(s) * along + rx(s) * jet.side * 3.4;
           const pz = s.z + fz(s) * along + rz(s) * jet.side * 3.4;
-          jet.group.position.set(px, this.world.getHeight(px, pz) + 48, pz);
+          jet.group.position.set(px, 58, pz); // low pass at 58 m
           jet.group.visible = true;
           jet.spin(dt);
         }
         while (s.boom < along && s.boom < STRIKE_HALF) {
           s.boom += 6;
-          const side = Math.floor((s.boom + 85) / 6) % 2 ? 2.4 : -2.4;
+          const side = Math.floor((s.boom + 85) / 6) % 2 ? 3.4 : -3.4;
           const px = s.x + fx(s) * s.boom + rx(s) * side * rand(0.4, 1);
           const pz = s.z + fz(s) * s.boom + rz(s) * side * rand(0.4, 1);
           const at = new THREE.Vector3(px, this.world.getHeight(px, pz) + 0.5, pz);

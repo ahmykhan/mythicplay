@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { WEAPON_OPTICS, type OpticId, type WeaponId } from "./config";
+import { WEAPON_OPTICS, type MagSlot, type MuzzleSlot, type OpticId, type WeaponId } from "./config";
 import { gunSkinGeometry } from "./cosmetics";
 import { MUZZLE_Z, PALETTES, ball, box, characterMaterial, cyl, gunMaterial, headgear, headgearStyle, merge, type HeadStyle, type Palette, type SoldierKind } from "./models";
 import { clamp, damp, lerp } from "./utils";
@@ -33,7 +33,11 @@ const FORE = 0.3;
 const THIGH = 0.434;
 const SHIN = 0.434;
 const DOWN = new THREE.Vector3(0, -1, 0);
-const GRIP_Z: Record<WeaponId, number> = { rifle: 0.3, smg: 0.22, shotgun: 0.27, sniper: 0.32 };
+const GRIP_Z: Record<WeaponId, number> = {
+  rifle: 0.3, smg: 0.22, shotgun: 0.27, sniper: 0.32,
+  ak762: 0.3, st77: 0.28, mcx13: 0.3, vx45: 0.22, pp41: 0.24, mp46: 0.2,
+  mk14: 0.32, hdr50: 0.34, m870: 0.28, pk249: 0.3, p9x: 0.08,
+};
 
 type Geo = THREE.BufferGeometry;
 const cache = new Map<string, Geo>();
@@ -206,6 +210,8 @@ export class Soldier {
   private weapon: WeaponId = "rifle";
   private gunSkinId = "standard";
   private optic: OpticId = "reddot";
+  private muzzleSlot: MuzzleSlot = "standard";
+  private magSlot: MagSlot = "standard";
   private phase = Math.random() * 6;
   private amp = 0;
   private kick = 0;
@@ -215,6 +221,11 @@ export class Soldier {
   private slideK = 0;
   private tacK = 0;
   private plateK = 0;
+  private flinchT = 0;
+  private flinchFwd = 0;
+  private flinchSide = 0;
+  private flinchAmp = 1;
+  private fadeSaved: { mesh: THREE.Mesh; orig: THREE.Material }[] | null = null;
   private readonly bodyPlate!: THREE.Mesh;
 
   private readonly shoulder = new THREE.Vector3();
@@ -268,7 +279,21 @@ export class Soldier {
     this.weapon = id;
     this.optic = WEAPON_OPTICS[id];
     this.refreshGun();
-    this.muzzle.position.set(0, 0.015, MUZZLE_Z[id]);
+    this.placeMuzzle();
+  }
+
+  /** Gunsmith muzzle/mag fittings (visible on the third-person gun). */
+  setAttachments(muzzle: MuzzleSlot, mag: MagSlot) {
+    if (this.muzzleSlot === muzzle && this.magSlot === mag) return;
+    this.muzzleSlot = muzzle;
+    this.magSlot = mag;
+    this.refreshGun();
+    this.placeMuzzle();
+  }
+
+  private placeMuzzle() {
+    const ext = this.muzzleSlot === "suppressor" ? 0.2 : this.muzzleSlot === "compensator" ? 0.05 : 0;
+    this.muzzle.position.set(0, 0.015, MUZZLE_Z[this.weapon] + ext);
   }
 
   /** Fitted optic housing on the third-person gun. */
@@ -278,7 +303,7 @@ export class Soldier {
   }
 
   private refreshGun() {
-    this.gun.geometry = gunSkinGeometry(this.weapon, this.gunSkinId, this.optic);
+    this.gun.geometry = gunSkinGeometry(this.weapon, this.gunSkinId, this.optic, false, false, this.muzzleSlot, this.magSlot);
   }
 
   /** Swap this soldier's outfit (palette, headwear, ghillie shag); cached per outfit, so switching back is free. */
@@ -313,11 +338,51 @@ export class Soldier {
     this.kick = 1;
   }
 
-  /** Falling animation, t = 0 standing .. 1 flat on the ground */
-  die(t: number, stance: number) {
+  /** Bullet-impact flinch: a 0.12s directional upper-torso/head impulse along the shot vector (amplified on headshots/armor breaks). */
+  flinch(pushX: number, pushZ: number, yaw: number, amp = 1) {
+    this.flinchFwd = clamp(pushX * Math.sin(yaw) + pushZ * Math.cos(yaw), -1, 1);
+    this.flinchSide = clamp(pushX * -Math.cos(yaw) + pushZ * Math.sin(yaw), -1, 1);
+    this.flinchAmp = clamp(amp, 0.4, 2);
+    this.flinchT = 0.12;
+  }
+
+  /** Weighted directional collapse, t = 0 standing .. 1 flat on the ground. Falls along the killing blow's push vector. */
+  die(t: number, stance: number, pushX = 0, pushZ = -1, yaw = 0) {
     const e = t * t;
-    this.root.rotation.x = stance > 1.5 ? 0 : -e * (Math.PI / 2);
-    this.root.rotation.z = stance > 1.5 ? e * 1.1 : 0;
+    const fwd = pushX * Math.sin(yaw) + pushZ * Math.cos(yaw);
+    const side = clamp(pushX * -Math.cos(yaw) + pushZ * Math.sin(yaw), -1, 1);
+    const k = stance > 1.5 ? 0.3 : 1;
+    this.root.rotation.x = -e * (Math.PI / 2) * k * clamp(-fwd, -1, 1) + e * 1.15 * k * Math.max(0, fwd);
+    this.root.rotation.z = e * 1.25 * k * side;
+  }
+
+  /** Corpse fade: clones this soldier's materials once, then drives opacity (restored by setFade(1) on respawn). */
+  setFade(k: number) {
+    if (k >= 1) {
+      if (!this.fadeSaved) return;
+      for (const s of this.fadeSaved) {
+        const cur = s.mesh.material as THREE.Material;
+        s.mesh.material = s.orig;
+        cur.dispose();
+      }
+      this.fadeSaved = null;
+      return;
+    }
+    if (!this.fadeSaved) {
+      this.fadeSaved = [];
+      this.root.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (!m.isMesh) return;
+        const mat = m.material as THREE.Material;
+        this.fadeSaved!.push({ mesh: m, orig: mat });
+        const clone = mat.clone();
+        clone.transparent = true;
+        clone.depthWrite = false;
+        m.material = clone;
+      });
+    }
+    if (k <= 0) return;
+    for (const s of this.fadeSaved) (s.mesh.material as THREE.Material).opacity = k;
   }
 
   animate(dt: number, o: Pose) {
@@ -332,6 +397,8 @@ export class Soldier {
     this.run = damp(this.run, ground && o.speed > 5.8 && !o.aiming ? 1 : 0, 9, dt);
     this.phase += dt * (prone > 0.5 ? o.speed * 5 : o.speed > 0.2 ? 3 + o.speed * 1.35 : 1.4);
     this.kick = damp(this.kick, 0, 18, dt);
+    this.flinchT = Math.max(0, this.flinchT - dt);
+    const fk = this.flinchT > 0 ? Math.sin((1 - this.flinchT / 0.12) * Math.PI) : 0;
     this.sprintK = damp(this.sprintK, o.sprint && ground && !o.aiming ? 1 : 0, 10, dt);
     this.slideK = damp(this.slideK, o.slide && ground ? 1 : 0, 14, dt);
     this.tacK = damp(this.tacK, o.tac && ground && !o.aiming ? 1 : 0, 10, dt);
@@ -365,6 +432,13 @@ export class Soldier {
     this.spine.rotation.set(spineX, Math.sin(this.phase) * 0.09 * this.amp * (1 - prone), o.lean * 0.34 * (1 - prone) - o.mx * 0.09 * this.amp * (1 - prone) + this.slideK * 0.28 + Math.sin(this.phase * 2.2) * 0.01 * (1 - this.amp) * (1 - prone));
     this.neck.rotation.x = lerp(-o.pitch * 0.35 - crouch * 0.2, -1.35, prone) - (fall ? 1.1 : 0) + this.plateK * 0.3;
     this.neck.rotation.z = -o.lean * 0.12;
+    // bullet-impact flinch rides the torso/head away from the shot vector
+    if (fk > 0) {
+      this.spine.rotation.x += this.flinchFwd * 0.34 * fk * this.flinchAmp;
+      this.spine.rotation.z += this.flinchSide * 0.3 * fk * this.flinchAmp;
+      this.neck.rotation.x += this.flinchFwd * 0.26 * fk * this.flinchAmp;
+      this.neck.rotation.z += this.flinchSide * 0.22 * fk * this.flinchAmp;
+    }
 
     // weapon
     const armed = ground || (drive && o.aiming); // leaned-out passengers hold their gun up

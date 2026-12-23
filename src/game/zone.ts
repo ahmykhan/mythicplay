@@ -140,6 +140,7 @@ export class Zone {
   finished = false;
   private from: Circle = { x: 0, z: 0, r: 255 };
   private phase = 0;
+  private pois: { x: number; z: number }[] = [];
   timer = 0;
   private pace = 1;
   private readonly mesh: THREE.Mesh<THREE.CylinderGeometry, THREE.ShaderMaterial>;
@@ -268,8 +269,27 @@ export class Zone {
     this.sync();
   }
 
+  /** POI list for late-circle building rotations (wired by the engine from world.pois). */
+  setPois(pois: readonly { x: number; z: number }[]) {
+    this.pois = [...pois];
+  }
+
   private pickNext() {
     const p = PHASES[this.phase];
+    // Zones 4-5 rotate building-to-building: bias the centre onto a POI inside the live circle
+    if (this.phase >= 3 && this.pois.length) {
+      const poiC = poiTargetCircle(this.current.x, this.current.z, this.current.r, this.pois);
+      if (poiC) {
+        this.next = { x: poiC.x, z: poiC.z, r: p.r };
+        const maxD = Math.max(0, PLAY_RADIUS - 6 - p.r);
+        const cd = Math.hypot(this.next.x, this.next.z);
+        if (cd > maxD && cd > 0) {
+          this.next.x *= maxD / cd;
+          this.next.z *= maxD / cd;
+        }
+        return;
+      }
+    }
     const slack = Math.max(0, Math.min(this.current.r, 230) - p.r) * 0.75;
     const a = rand(0, TAU);
     const d = Math.sqrt(Math.random()) * slack;
@@ -409,4 +429,25 @@ export class Zone {
     this.mesh.position.set(x, 24, z);
     this.mesh.scale.set(r, 48, r); // spans y 0..48; the shader fades the ragged top out
   }
+}
+
+/**
+ * Pure helper (harness-tested): pick a late-circle centre on a POI inside the
+ * current circle, preferring POIs far enough from the current centre to force
+ * a building-to-building rotation. Null when no POI qualifies.
+ */
+export function poiTargetCircle(cx: number, cz: number, cr: number, pois: readonly { x: number; z: number }[]): { x: number; z: number } | null {
+  let best: { x: number; z: number } | null = null;
+  let bestScore = -1;
+  for (const p of pois) {
+    const d = Math.hypot(p.x - cx, p.z - cz);
+    if (d > cr * 0.92) continue;
+    const score = d + (cr - d) * 0.15;
+    if (score > bestScore) {
+      bestScore = score;
+      best = p;
+    }
+  }
+  if (!best) return null;
+  return { x: best.x + rand(-3, 3), z: best.z + rand(-3, 3) };
 }

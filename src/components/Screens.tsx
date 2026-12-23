@@ -2,13 +2,14 @@ import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { rankOf, type Profile } from "../game/accounts";
 import { GUN_SKINS, OUTFITS, isGunSkinOwned, isOutfitOwned, unlockLabel } from "../game/cosmetics";
 import { friendTag, roomInviteLink } from "../game/friends";
-import { getLevel, OPTICS, OPTIC_ORDER, WEAPONS, WEAPON_ORDER } from "../game/config";
-import { PERKS } from "../game/loadout";
+import { damageAt, effectiveDef, getLevel, opticLegal, WEAPONS, WEAPON_ORDER, type WeaponDef, type WeaponId } from "../game/config";
+import { META_PRESETS, PERK_SLOT1, PERK_SLOT2, PERK_SLOT3, applyCustomSlot, applyPreset, saveCustomSlot, syncLoadout, type WeaponAttachments } from "../game/loadout";
+import { FIELD_INFO, FIELD_KINDS } from "../game/fieldUpgrades";
 import type { Game } from "../game/engine";
 import { MAX_PLAYERS } from "../game/net";
 import type { FriendView, HudState, Results, Toast as ToastData } from "../game/store";
 import type { Loadout } from "../game/loadout";
-import type { Nade, Perk } from "../game/types";
+import type { Perk1, Perk2, Perk3, TacticalId } from "../game/types";
 import { cn } from "../utils/cn";
 import { Icon, WeaponIcon } from "./Icons";
 
@@ -70,6 +71,26 @@ function Toggle({ label, value, on, off, onChange }: { label: string; value: boo
   );
 }
 
+function VolSlider({ label, value, onChange }: { label: string; value: number; onChange: (v: number) => void }) {
+  return (
+    <label className="flex items-center justify-between gap-4">
+      <span className="font-bold">{label}</span>
+      <span className="flex items-center gap-2">
+        <input
+          type="range"
+          min={0}
+          max={1}
+          step={0.05}
+          value={value}
+          onChange={(e) => onChange(Number(e.target.value))}
+          className="w-36 accent-[#f2a900]"
+        />
+        <span className="w-10 text-right text-sm tabular-nums">{Math.round(value * 100)}%</span>
+      </span>
+    </label>
+  );
+}
+
 function SettingsPanel({ game, hud }: { game: Game; hud: HudState }) {
   const s = hud.settings;
   return (
@@ -90,6 +111,11 @@ function SettingsPanel({ game, hud }: { game: Game; hud: HudState }) {
         </span>
       </label>
       <Toggle label="Sound" value={s.sound} on="ON" off="OFF" onChange={(v) => game.updateSettings({ sound: v })} />
+      <VolSlider label="Master volume" value={s.volMaster} onChange={(v) => game.updateSettings({ volMaster: v })} />
+      <VolSlider label="Effects volume" value={s.volSfx} onChange={(v) => game.updateSettings({ volSfx: v })} />
+      <VolSlider label="Vehicle volume" value={s.volVeh} onChange={(v) => game.updateSettings({ volVeh: v })} />
+      <Toggle label="Audio preset" value={s.audioPreset === "boost_high"} on="BOOST HIGH" off="BALANCED" onChange={(v) => game.updateSettings({ audioPreset: v ? "boost_high" : "balanced" })} />
+      <Toggle label="Muted (0)" value={s.muted} on="ON" off="OFF" onChange={(v) => game.updateSettings({ muted: v })} />
       <Toggle label="Touch auto-fire" value={s.autoFire} on="ON" off="OFF" onChange={(v) => game.updateSettings({ autoFire: v })} />
       <Toggle label="Shift-lock sprint" value={s.sprintLock} on="ON" off="OFF" onChange={(v) => game.updateSettings({ sprintLock: v })} />
       <Toggle label="Auto tactical sprint" value={s.autoTac} on="ON" off="OFF" onChange={(v) => game.updateSettings({ autoTac: v })} />
@@ -97,6 +123,9 @@ function SettingsPanel({ game, hud }: { game: Game; hud: HudState }) {
       <Toggle label="Graphics" value={s.quality === "high"} on="HIGH" off="LOW" onChange={(v) => game.updateSettings({ quality: v ? "high" : "low" })} />
       <Toggle label="BR format (local)" value={s.brMode === "duos"} on="DUOS" off="SOLOS" onChange={(v) => game.updateSettings({ brMode: v ? "duos" : "solos" })} />
       <Toggle label="Resurgence (12s early redeploy)" value={s.resurgence} on="ON" off="OFF" onChange={(v) => game.updateSettings({ resurgence: v })} />
+      <Toggle label="Sixth Sense Alerts" value={s.sixthSense} on="ON" off="OFF" onChange={(v) => game.updateSettings({ sixthSense: v })} />
+      <Toggle label="Visual preset" value={s.visual !== "bright"} on="TACTICAL GRITTY" off="CLASSIC BRIGHT" onChange={(v) => game.updateSettings({ visual: v ? "gritty" : "bright" })} />
+      <Toggle label="Quick drop (skip cargo intro)" value={s.quickDrop} on="ON" off="OFF" onChange={(v) => game.updateSettings({ quickDrop: v })} />
     </div>
   );
 }
@@ -116,19 +145,21 @@ const KEYBOARD: [string, string][] = [
   ["I", "Inspect weapon"],
   ["Alt / MMB", "Ping (double-tap enemy = danger)"],
   ["Shift + C", "Slide"],
-  ["F", "Open / close doors · drive · open airdrop"],
+  ["F", "Open / close doors · open airdrop"],
+  ["6", "Buy Station"],
+  ["0", "Mute audio"],
   ["4", "Use armor plate"],
   ["Shift  /  C  /  Z", "Sprint (tap Shift to lock) / crouch / prone"],
   ["R  /  H", "Reload / medkit"],
-  ["G  /  T", "Throw lethal / tactical grenade"],
-  ["V (hold)", "Talk on voice chat"],
+  ["G  /  T", "Throw lethal / tactical grenade (throwing knife: tap G)"],
+  ["B (hold)", "Talk on voice chat"],
   ["Y", "Voice channel: everyone / team"],
   ["5", "Change optic (iron / dot / holo / scopes)"],
   ["X", "Use stim (speed & HP surge)"],
   ["U", "Call in UAV"],
-  ["B  /  middle mouse", "Melee"],
+  ["V  /  side mouse", "Melee — gun-butt combo / blade slash"],
   ["Tab", "Inventory / squad status"],
-  ["F", "Enter or leave a buggy"],
+  ["E", "Enter or leave a buggy"],
   ["1–4  /  Wheel", "Switch weapon"],
   ["M  /  P or Esc", "Map / pause"],
 ];
@@ -645,9 +676,57 @@ function ProfilePanel({ game, profile }: { game: Game; profile: Profile }) {
   );
 }
 
+/* -------------------------------------------------------- gunsmith lite */
+
+const OPTIC_UI: { id: WeaponAttachments["optic"]; label: string; desc: string }[] = [
+  { id: "iron", label: "IRON", desc: "1.2x · fast raise" },
+  { id: "reflex", label: "REFLEX", desc: "1x red dot" },
+  { id: "optic2x", label: "OPTIC 2X", desc: "2x chevron" },
+  { id: "scope4x", label: "SCOPE 4X", desc: "4x precision" },
+  { id: "sniper8x", label: "SNIPER 8X", desc: "8x mil-dot" },
+];
+const MUZZLE_UI: { id: WeaponAttachments["muzzle"]; label: string }[] = [
+  { id: "standard", label: "STANDARD" },
+  { id: "suppressor", label: "SUPPRESSOR" },
+  { id: "compensator", label: "COMPENSATOR" },
+];
+const MAG_UI: { id: WeaponAttachments["mag"]; label: string }[] = [
+  { id: "standard", label: "STANDARD" },
+  { id: "extended_mag", label: "EXTENDED MAG" },
+  { id: "fast_hands", label: "FAST HANDS" },
+];
+
+/** Time-to-kill (ms) vs 250 EHP at a given range, first shot to killing shot. */
+function ttkMs(def: WeaponDef, dist: number): number {
+  const perShot = damageAt(def, dist) * (def.pellets > 1 ? def.pellets : 1);
+  if (perShot <= 0) return 0;
+  const shots = Math.ceil(250 / perShot);
+  const intervalMs = 60000 / Math.max(1, def.rpm);
+  if (def.fireMode === "burst3") {
+    const between = Math.max(0, Math.ceil(shots / 3) - 1) * def.burstDelaySec * 1000;
+    return Math.round(shots * intervalMs + between);
+  }
+  return Math.round((shots - 1) * intervalMs);
+}
+
+function StatBar({ label, pct, value }: { label: string; pct: number; value: string }) {
+  return (
+    <div className="flex items-center gap-2">
+      <span className="w-[72px] font-cond text-[11px] font-semibold tracking-wider text-white/55">{label}</span>
+      <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-white/10">
+        <div className="h-full rounded-full bg-pubg transition-all" style={{ width: `${Math.max(3, Math.min(100, Math.round(pct)))}%` }} />
+      </div>
+      <span className="w-14 text-right font-alt text-[10px] font-bold text-white/80">{value}</span>
+    </div>
+  );
+}
+
 function LoadoutPanel({ game, hud }: { game: Game; hud: HudState }) {
   const l = hud.loadout;
-  const set = (partial: Partial<Loadout>) => game.setLoadout({ ...l, ...partial });
+  const set = (partial: Partial<Loadout>) => game.setLoadout(syncLoadout({ ...l, ...partial }));
+  const setAttachment = (weapon: WeaponId, partial: Partial<WeaponAttachments>) =>
+    set({ attachments: { ...l.attachments, [weapon]: { ...l.attachments[weapon], ...partial } } });
+
   const weaponRow = (slot: "primary" | "secondary") => (
     <div className="grid grid-cols-4 gap-1">
       {WEAPON_ORDER.map((id) => (
@@ -661,81 +740,229 @@ function LoadoutPanel({ game, hud }: { game: Game; hud: HudState }) {
           )}
         >
           <WeaponIcon id={id} className="mx-auto h-5 w-12" />
-          <span className="text-[10px] font-bold">{WEAPONS[id].name}</span>
+          <span className="font-cond text-[12px] font-semibold">{WEAPONS[id].name}</span>
+          <span className="block text-[8px] font-bold leading-tight text-white/45">{WEAPONS[id].roleTag}</span>
         </button>
       ))}
     </div>
   );
-  const opticRow = (slot: "primary" | "secondary") => (
-    <div className="mt-1 flex flex-wrap gap-1">
-      {OPTIC_ORDER.map((o) => (
-        <button
-          key={o}
-          type="button"
-          onClick={() => set({ [`${slot}Optic`]: o } as Partial<Loadout>)}
-          className={cn(
-            "rounded-sm border px-1.5 py-1 text-[10px] font-bold tracking-wide",
-            l[`${slot}Optic`] === o ? "border-pubg bg-pubg text-neutral-900" : "border-white/25 bg-black/45 text-white/75",
-          )}
-        >
-          {OPTICS[o].name}
-        </button>
-      ))}
-    </div>
-  );
-  const nadeRow = (slot: "lethal" | "tactical") => (
+
+  const attRow = (slot: "primary" | "secondary") => {
+    const wid = l[slot];
+    const att = l.attachments[wid];
+    const eff = effectiveDef(WEAPONS[wid], att);
+    const btn = (selected: boolean, label: string, desc: string | undefined, onClick: () => void) => (
+      <button
+        key={label}
+        type="button"
+        onClick={onClick}
+        className={cn(
+          "rounded-sm border px-1.5 py-1 text-left",
+          selected ? "border-pubg bg-pubg text-neutral-900" : "border-white/25 bg-black/45 text-white/75",
+        )}
+      >
+        <div className="font-cond text-[12px] font-semibold leading-tight">{label}</div>
+        {desc && <div className={cn("text-[8px] font-bold leading-tight", selected ? "text-neutral-800" : "text-white/40")}>{desc}</div>}
+      </button>
+    );
+    const pellets = eff.pellets > 1 ? eff.pellets : 1;
+    return (
+      <div className="mt-1.5 space-y-1.5 rounded-sm border border-white/10 bg-black/35 p-2">
+        <div>
+          <div className="mb-0.5 font-cond text-[11px] font-semibold tracking-widest text-white/50">OPTIC</div>
+          <div className="flex flex-wrap gap-1">
+            {OPTIC_UI.filter((o) => opticLegal(WEAPONS[wid], o.id)).map((o) =>
+              btn(att.optic === o.id, o.label, o.desc, () => setAttachment(wid, { optic: o.id })),
+            )}
+          </div>
+        </div>
+        <div>
+          <div className="mb-0.5 font-cond text-[11px] font-semibold tracking-widest text-white/50">MUZZLE</div>
+          <div className="flex flex-wrap gap-1">
+            {MUZZLE_UI.map((o) => btn(att.muzzle === o.id, o.label, undefined, () => setAttachment(wid, { muzzle: o.id })))}
+          </div>
+        </div>
+        <div>
+          <div className="mb-0.5 font-cond text-[11px] font-semibold tracking-widest text-white/50">MAG / HANDLING</div>
+          <div className="flex flex-wrap gap-1">
+            {MAG_UI.map((o) => btn(att.mag === o.id, o.label, undefined, () => setAttachment(wid, { mag: o.id })))}
+          </div>
+        </div>
+        <div className="space-y-1 pt-1">
+          <StatBar label="DAMAGE" pct={(eff.dmgClose * pellets) / 1.2} value={String(Math.round(eff.dmgClose * pellets))} />
+          <StatBar label="FIRE RATE" pct={eff.rpm / 9} value={`${eff.rpm}`} />
+          <StatBar label="RANGE" pct={eff.rangeMidM * 0.8} value={`${Math.round(eff.rangeMidM)}m`} />
+          <StatBar label="CONTROL" pct={100 - eff.recoil * 1400} value={`${Math.max(0, Math.round(100 - eff.recoil * 1400))}`} />
+          <StatBar label="MOBILITY" pct={((eff.moveSpeedMult - 0.85) / 0.25) * 100} value={`${Math.round(eff.moveSpeedMult * 100)}%`} />
+        </div>
+        <div className="flex items-center justify-between pt-0.5 font-alt text-[11px] font-bold text-white/85">
+          <span>CLOSE TTK <span className="text-pubg">{ttkMs(eff, eff.rangeCloseM)} MS</span></span>
+          <span>MID TTK <span className="text-pubg">{ttkMs(eff, eff.rangeMidM)} MS</span></span>
+          <span className="text-white/50">MAG {eff.mag}</span>
+        </div>
+      </div>
+    );
+  };
+
+  const nadeRow = (slot: "lethal" | "tactical", options: { kind: TacticalId; label: string }[]) => (
     <div className="flex gap-1">
-      {(["frag", "smoke"] as Nade[]).map((n) => (
+      {options.map(({ kind: n, label }) => (
         <button
           key={n}
           type="button"
           onClick={() => set({ [slot]: n } as Partial<Loadout>)}
           className={cn("flex-1 rounded-sm border py-1 text-sm font-bold", l[slot] === n ? "border-pubg bg-pubg text-neutral-900" : "border-white/25 bg-black/45 text-white/75")}
         >
-          {n === "frag" ? "FRAG" : "SMOKE"}
+          {label}
         </button>
       ))}
     </div>
   );
+
   return (
     <div className="space-y-3">
       <div>
-        <div className="mb-1 text-xs font-bold tracking-widest text-white/60">PRIMARY WEAPON · SIGHT (5 cycles in-game)</div>
+        <div className="mb-1 font-cond text-[13px] font-semibold tracking-widest text-white/60">META LOADOUTS</div>
+        <div className="flex flex-wrap gap-1">
+          {META_PRESETS.map((preset) => (
+            <button
+              key={preset.name}
+              type="button"
+              onClick={() => game.setLoadout(applyPreset(l, preset))}
+              className="rounded-sm border border-white/25 bg-black/45 px-1.5 py-1 font-cond text-[12px] font-semibold tracking-wide text-white/80 hover:border-pubg hover:text-pubg"
+            >
+              {preset.name}
+            </button>
+          ))}
+        </div>
+        <div className="mt-1 flex gap-1">
+          {[0, 1, 2].map((i) => {
+            const saved = l.customSlots[i];
+            return (
+              <span key={i} className="flex flex-1 gap-1">
+                <button
+                  type="button"
+                  disabled={!saved}
+                  onClick={() => saved && game.setLoadout(applyCustomSlot(l, saved))}
+                  className="flex-1 truncate rounded-sm border border-white/25 bg-black/45 px-1 py-1 font-cond text-[12px] font-semibold tracking-wide text-white/80 disabled:opacity-45 hover:border-pubg hover:text-pubg"
+                >
+                  {saved ? saved.name : `CUSTOM ${i + 1} · EMPTY`}
+                </button>
+                <button
+                  type="button"
+                  title="Save current loadout to this slot"
+                  onClick={() => game.setLoadout(saveCustomSlot(l, i))}
+                  className="rounded-sm border border-white/25 bg-black/45 px-1.5 py-1 text-[10px] font-bold text-white/70 hover:border-pubg hover:text-pubg"
+                >
+                  SAVE
+                </button>
+              </span>
+            );
+          })}
+        </div>
+      </div>
+
+      <div>
+        <div className="mb-1 font-cond text-[13px] font-semibold tracking-widest text-white/60">PRIMARY WEAPON · SLOT 1 (KEY 1)</div>
         {weaponRow("primary")}
-        {opticRow("primary")}
+        {attRow("primary")}
       </div>
       <div>
-        <div className="mb-1 text-xs font-bold tracking-widest text-white/60">SECONDARY WEAPON · SIGHT</div>
+        <div className="mb-1 font-cond text-[13px] font-semibold tracking-widest text-white/60">SECONDARY WEAPON · SLOT 2 (KEY 2)</div>
         {weaponRow("secondary")}
-        {opticRow("secondary")}
+        {attRow("secondary")}
       </div>
       <div className="grid grid-cols-2 gap-2">
         <div>
-          <div className="mb-1 text-xs font-bold tracking-widest text-white/60">LETHAL (G)</div>
-          {nadeRow("lethal")}
+          <div className="mb-1 font-cond text-[13px] font-semibold tracking-widest text-white/60">LETHAL (G)</div>
+          {nadeRow("lethal", [{ kind: "frag", label: "FRAG" }, { kind: "molotov", label: "MOLOTOV" }, { kind: "knife", label: "THROWING KNIFE" }])}
         </div>
         <div>
-          <div className="mb-1 text-xs font-bold tracking-widest text-white/60">TACTICAL (T)</div>
-          {nadeRow("tactical")}
+          <div className="mb-1 font-cond text-[13px] font-semibold tracking-widest text-white/60">TACTICAL (T)</div>
+          {nadeRow("tactical", [{ kind: "smoke", label: "SMOKE" }, { kind: "flash", label: "FLASH" }, { kind: "scanner", label: "BIO-SCANNER" }])}
         </div>
       </div>
       <div>
-        <div className="mb-1 text-xs font-bold tracking-widest text-white/60">PERK</div>
+        <div className="mb-1 font-cond text-[13px] font-semibold tracking-widest text-white/60">FIELD UPGRADE (X)</div>
         <div className="grid grid-cols-3 gap-1">
-          {PERKS.map((p) => (
+          {FIELD_KINDS.map((k) => (
+            <button
+              key={k}
+              type="button"
+              onClick={() => set({ field: k })}
+              className={cn("rounded-sm border px-1 py-1.5 text-left", l.field === k ? "border-pubg bg-pubg text-neutral-900" : "border-white/25 bg-black/45 text-white/75")}
+            >
+              <div className="font-cond text-[13px] font-semibold leading-tight">{FIELD_INFO[k].name}</div>
+              <div className="text-[10px] leading-tight opacity-75">{FIELD_INFO[k].desc}</div>
+            </button>
+          ))}
+        </div>
+      </div>
+      <div>
+        <div className="mb-1 font-cond text-[13px] font-semibold tracking-widest text-white/60">PERKS · SLOT 1 — MOBILITY</div>
+        <div className="grid grid-cols-3 gap-1">
+          {PERK_SLOT1.map((p) => (
             <button
               key={p.id}
               type="button"
-              onClick={() => set({ perk: p.id as Perk })}
-              className={cn("rounded-sm border px-1 py-1.5 text-left", l.perk === p.id ? "border-pubg bg-pubg text-neutral-900" : "border-white/25 bg-black/45 text-white/75")}
+              onClick={() => set({ perks: [p.id as Perk1, l.perks[1], l.perks[2]] })}
+              className={cn("rounded-sm border px-1 py-1.5 text-left", l.perks[0] === p.id ? "border-pubg bg-pubg text-neutral-900" : "border-white/25 bg-black/45 text-white/75")}
             >
-              <div className="text-sm font-bold leading-tight">{p.name}</div>
+              <div className="font-cond text-[13px] font-semibold leading-tight">{p.name}</div>
               <div className="text-[10px] leading-tight opacity-75">{p.desc}</div>
             </button>
           ))}
         </div>
       </div>
-      <p className="text-xs text-white/55">Your loadout applies to solo levels and online rooms. Keys 1 and 2 switch between primary and secondary.</p>
+      <div>
+        <div className="mb-1 font-cond text-[13px] font-semibold tracking-widest text-white/60">PERKS · SLOT 2 — ARMOR &amp; SUSTAIN</div>
+        <div className="grid grid-cols-3 gap-1">
+          {PERK_SLOT2.map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              onClick={() => set({ perks: [l.perks[0], p.id as Perk2, l.perks[2]] })}
+              className={cn("rounded-sm border px-1 py-1.5 text-left", l.perks[1] === p.id ? "border-pubg bg-pubg text-neutral-900" : "border-white/25 bg-black/45 text-white/75")}
+            >
+              <div className="font-cond text-[13px] font-semibold leading-tight">{p.name}</div>
+              <div className="text-[10px] leading-tight opacity-75">{p.desc}</div>
+            </button>
+          ))}
+        </div>
+      </div>
+      <div>
+        <div className="mb-1 font-cond text-[13px] font-semibold tracking-widest text-white/60">PERKS · SLOT 3 — INTEL &amp; HANDLING</div>
+        <div className="grid grid-cols-3 gap-1">
+          {PERK_SLOT3.map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              onClick={() => set({ perks: [l.perks[0], l.perks[1], p.id as Perk3] })}
+              className={cn("rounded-sm border px-1 py-1.5 text-left", l.perks[2] === p.id ? "border-pubg bg-pubg text-neutral-900" : "border-white/25 bg-black/45 text-white/75")}
+            >
+              <div className="font-cond text-[13px] font-semibold leading-tight">{p.name}</div>
+              <div className="text-[10px] leading-tight opacity-75">{p.desc}</div>
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="rounded-sm border border-white/10 bg-black/35 p-2">
+        <button
+          type="button"
+          onClick={() => game.setSandboxGuns(!hud.sandboxGuns)}
+          className={cn(
+            "flex w-full items-center justify-between rounded-sm border px-2 py-1.5 text-left",
+            hud.sandboxGuns ? "border-pubg bg-pubg text-neutral-900" : "border-white/25 bg-black/45 text-white/80",
+          )}
+        >
+          <span className="font-cond text-[13px] font-semibold tracking-wide">ALL GUNS SANDBOX</span>
+          <span className="font-alt text-[11px] font-bold">{hud.sandboxGuns ? "ON" : "OFF"}</span>
+        </button>
+        <p className="mt-1 text-[11px] leading-snug text-white/55">
+          Testing mode: quick-cycle through all 15 weapons with the wheel. Off (default) is authentic 2-gun play — keys 1 / 2 or the wheel swap your primary and secondary, even mid-slide.
+        </p>
+      </div>
+      <p className="text-xs text-white/55">Your loadout applies to solo levels and online rooms. Attachments update live stats and the 3D gun model. Suppressed weapons stay off enemy minimaps.</p>
     </div>
   );
 }
@@ -786,6 +1013,33 @@ export function MainMenu({ game, hud }: { game: Game; hud: HudState }) {
         </div>
 
         <div className="flex w-full max-w-sm flex-col gap-2 portrait:mx-auto short:max-w-[300px] short:gap-1.5">
+          <div className="flex gap-1.5">
+            <button
+              type="button"
+              onClick={() => game.updateSettings({ variant: "br" })}
+              className={cn(
+                "pointer-events-auto flex-1 rounded-full border py-1 font-display text-base tracking-wider transition active:scale-95",
+                hud.settings.variant !== "surge" ? "border-pubg bg-pubg text-neutral-900" : "border-white/30 bg-black/55 text-white/70",
+              )}
+            >
+              BATTLE ROYALE
+            </button>
+            <button
+              type="button"
+              onClick={() => game.updateSettings({ variant: "surge" })}
+              className={cn(
+                "pointer-events-auto flex-1 rounded-full border py-1 font-display text-base tracking-wider transition active:scale-95",
+                hud.settings.variant === "surge" ? "border-pubg bg-pubg text-neutral-900" : "border-white/30 bg-black/55 text-white/70",
+              )}
+            >
+              SURGE REDEPLOY
+            </button>
+          </div>
+          <p className="text-shadow text-center text-[11px] font-bold text-white/60">
+            {hud.settings.variant === "surge"
+              ? "Fast action — 8s redeploy drops until Circle 4"
+              : "First elimination fights a 1v1 Detention Arena to redeploy"}
+          </p>
           <div className="flex gap-1.5">
             <button type="button" aria-label="Previous level" disabled={level <= 1} onClick={() => setLevel(level - 1)} className={arrow}>
               ‹
@@ -960,6 +1214,14 @@ export function LobbyScreen({ game, hud }: { game: Game; hud: HudState }) {
             </div>
           </div>
           <div className="flex gap-1.5">
+            <button type="button" onClick={() => game.updateSettings({ variant: "br" })} className={chip(hud.settings.variant !== "surge")}>
+              BATTLE ROYALE
+            </button>
+            <button type="button" onClick={() => game.updateSettings({ variant: "surge" })} className={chip(hud.settings.variant === "surge")}>
+              SURGE REDEPLOY
+            </button>
+          </div>
+          <div className="flex gap-1.5">
             <button type="button" onClick={() => game.setLobby({ mode: "ffa" })} className={chip(hud.lobbyMode === "ffa")}>
               SOLO — NO TEAMS
             </button>
@@ -1092,7 +1354,10 @@ export function ResultsScreen({ game, hud, results }: { game: Game; hud: HudStat
             <span className="font-display text-2xl text-pubg">#{results.rank}</span> / {results.field}
           </div>
           {!campaign && (
-            <div className="text-sm font-bold text-[#8fc4ff]">{results.winner ? `Winner: ${results.winner}` : "Match still in progress…"}</div>
+            <>
+              <div className="text-sm font-bold text-[#8fc4ff]">{results.winner ? `Winner: ${results.winner}` : "Match still in progress…"}</div>
+              {results.won && <div className="font-cond text-sm font-semibold tracking-wider text-white/70">WINNING LOADOUT: {results.loadoutName}</div>}
+            </>
           )}
         </div>
 
@@ -1103,6 +1368,9 @@ export function ResultsScreen({ game, hud, results }: { game: Game; hud: HudStat
               ["HEADSHOTS", results.headshots],
               ["ACCURACY", `${Math.round(results.accuracy * 100)}%`],
               ["SURVIVED", clock(results.time)],
+              ["DAMAGE", results.damage.toLocaleString()],
+              ["ARMOR BREAKS", results.breaks],
+              ["PLATES USED", results.platesUsed],
             ].map(([label, value]) => (
               <div key={label} className="flex flex-col justify-center border-b-2 border-pubg bg-black/55 py-2 text-center short:py-1">
                 <div className="font-display text-3xl leading-none short:text-2xl">{value}</div>

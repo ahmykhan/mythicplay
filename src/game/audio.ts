@@ -1,5 +1,100 @@
 import type { WeaponId } from "./config";
 
+/**
+ * Sample-based audio engine.
+ *
+ * Every slot in `public/sfx/` is an original procedural acoustic bake
+ * (see `scripts/bake-sfx.mjs` and `public/sfx/LICENSES.md`) — recorded
+ * gunshots, recorded engines and pitch-swept synth gunshots have all been
+ * removed. Samples stream in on unlock (weapons/hits/footsteps first, the
+ * rest in the background) and are played through a "Boost High" master bus
+ * (low/high shelves + glue compressor) with a convolver wet send for
+ * outdoor/indoor tails. Vehicle engines are dual crossfading combustion
+ * loops with gear pitch shifts; tire skid is its own loop.
+ *
+ * A handful of tiny synth voices remain only as pre-load fallbacks and for
+ * UI stingers (heal/warning/victory) that have no sample slot.
+ */
+
+export type AudioPreset = "boost_high" | "balanced";
+
+export interface AudioSettings {
+  sound: boolean;
+  muted: boolean;
+  volMaster: number;
+  volSfx: number;
+  volVeh: number;
+  audioPreset: AudioPreset;
+}
+
+/** Weapon -> gunshot sample. The SMG in the roster is the UMP45, hence gun_ump. */
+export const WEAPON_SAMPLES: Record<WeaponId, string> = {
+  rifle: "gun_ar",
+  smg: "gun_ump",
+  shotgun: "gun_shotgun",
+  sniper: "gun_sniper",
+  ak762: "gun_ar",
+  st77: "gun_ar",
+  mcx13: "gun_ar",
+  vx45: "gun_smg",
+  pp41: "gun_ump",
+  mp46: "gun_smg",
+  mk14: "gun_sniper",
+  hdr50: "gun_sniper",
+  m870: "gun_shotgun",
+  pk249: "gun_ar",
+  p9x: "gun_pistol",
+};
+
+/** Per-weapon playback pitch offsets layered over the shared sample families. */
+export const WEAPON_PITCH: Record<WeaponId, number> = {
+  rifle: 1.0, smg: 1.0, shotgun: 1.0, sniper: 1.0,
+  ak762: 0.88, st77: 1.05, mcx13: 1.12,
+  vx45: 1.1, pp41: 0.95, mp46: 0.98,
+  mk14: 1.15, hdr50: 0.84, m870: 0.9, pk249: 0.82, p9x: 1.0,
+};
+
+/** Per-weapon lowpass offsets (fraction of the 16 kHz close ceiling; <1 = darker). */
+export const WEAPON_LP: Record<WeaponId, number> = {
+  rifle: 1.0, smg: 1.0, shotgun: 1.0, sniper: 0.95,
+  ak762: 0.9, st77: 0.95, mcx13: 1.0,
+  vx45: 1.0, pp41: 0.9, mp46: 1.0,
+  mk14: 1.05, hdr50: 0.75, m870: 0.85, pk249: 0.8, p9x: 1.0,
+};
+export const SUPPRESSED_SAMPLE = "gun_suppressed";
+
+/** All 55 baked slots (public/sfx/<slot>.mp3, loops also .ogg). */
+const ALL_SLOTS = [
+  "armor_break", "atv_loop", "bolt_click", "car_crash", "car_door", "crate_hum", "crate_open",
+  "door_bash", "door_open", "explosion_close", "explosion_far", "fire_loop", "flash_bang",
+  "footstep_concrete", "footstep_dirt", "glass_crack", "glass_shatter", "gun_ar", "gun_pistol",
+  "gun_shotgun", "gun_smg", "gun_sniper", "gun_suppressed", "gun_ump", "hit_armor", "hit_flesh",
+  "hit_headshot", "kill_confirm", "molotov_shatter", "ping_enemy", "ping_normal", "plate_lock",
+  "plate_pull", "plate_shove", "reload_bolt", "reload_mag_in", "reload_mag_out", "shell_drop",
+  "smoke_hiss", "squad_wipe", "stim_inject", "suv_idle", "suv_rev", "tire_skid", "uav_ping",
+  "weapon_swap",
+  "plane_interior_loop", "plane_exterior_loop", "skydive_wind_loop", "chute_flutter_loop",
+  "ramp_hydraulic", "jump_horn", "chute_open", "chute_cut", "land_heavy",
+  "knife_throw", "knife_impact_flesh", "knife_impact_hard", "knife_pickup", "melee_swing", "melee_hit",
+  "cash_pickup", "buy_confirm", "contract_accept", "contract_complete", "jet_flyby", "airstrike_brrrt",
+  "arena_buzzer", "arena_win", "redeploy_alert", "self_revive_loop", "alert_sense",
+  "scanner_sweep", "scanner_ping", "silent_step_on", "pod_deploy", "pod_intercept", "crate_deploy",
+];
+/** Loaded first so combat audio is ready immediately after unlock. */
+const PRIORITY_SLOTS = [
+  "gun_ar", "gun_ump", "gun_smg", "gun_shotgun", "gun_sniper", "gun_pistol", "gun_suppressed",
+  "hit_flesh", "hit_armor", "armor_break", "hit_headshot", "kill_confirm", "squad_wipe",
+  "bolt_click", "footstep_concrete", "footstep_dirt", "explosion_close", "explosion_far",
+];
+const LOOP_SLOTS = new Set(["suv_idle", "suv_rev", "atv_loop", "tire_skid", "fire_loop", "crate_hum", "plane_interior_loop", "plane_exterior_loop", "skydive_wind_loop", "chute_flutter_loop", "self_revive_loop"]);
+const COMBAT_SLOTS = new Set([
+  "gun_ar", "gun_ump", "gun_smg", "gun_shotgun", "gun_sniper", "gun_pistol", "gun_suppressed",
+  "hit_flesh", "hit_armor", "armor_break", "hit_headshot", "kill_confirm", "squad_wipe",
+  "explosion_close", "explosion_far", "car_crash",
+  "knife_throw", "knife_impact_flesh", "knife_impact_hard", "melee_swing", "melee_hit",
+]);
+const MAX_COMBAT_VOICES = 24;
+
 interface Burst {
   dur: number;
   gain: number;
@@ -9,29 +104,6 @@ interface Burst {
   q?: number;
   pan?: number;
   delay?: number;
-}
-
-interface EngineVoice {
-  osc: OscillatorNode; // sawtooth fundamental
-  osc2: OscillatorNode; // square fundamental (hollow body)
-  sub: OscillatorNode; // sine sub-octave thump
-  subGain: GainNode;
-  mix: GainNode;
-  filter: BiquadFilterNode; // main lowpass (RPM/load brightness)
-  exhaustFilter: BiquadFilterNode; // bandpass for exhaust noise
-  exhaust: GainNode;
-  windFilter: BiquadFilterNode;
-  wind: GainNode;
-  crackle: GainNode;
-  gain: GainNode; // voice master (caller volume)
-  pan: StereoPannerNode;
-  screechFilter: BiquadFilterNode;
-  screechGain: GainNode;
-  eng01: number; // smoothed in-gear RPM 0..1
-  gear: number;
-  prevLoad: number;
-  crackleUntil: number;
-  lastVol: number;
 }
 
 interface Tone {
@@ -44,35 +116,86 @@ interface Tone {
   pan?: number;
 }
 
-/** Per-weapon layered-gunshot profiles; see AudioEngine.shot. */
-export interface GunProfile {
-  subFrom: number; subTo: number; subDur: number; subGain: number; subTriangle?: boolean;
-  crackFreq: number; crackDur: number; crackGain: number;
-  bodyFreq: number; bodyQ: number; bodyDur: number; bodyGain: number;
-  boltFreq: number; boltDur: number;
-  echo: number; drive: number;
+interface SampleVoice {
+  src: AudioBufferSourceNode;
+  g: GainNode;
 }
 
-export const GUN_PROFILES: Record<"ar" | "smg" | "sniper" | "shotgun" | "pistol" | "suppressed", GunProfile> = {
-  ar:         { subFrom: 165, subTo: 38, subDur: 0.085, subGain: 0.72, crackFreq: 3200, crackDur: 0.022, crackGain: 0.85, bodyFreq: 850,  bodyQ: 0.9, bodyDur: 0.115, bodyGain: 0.68, boltFreq: 3600, boltDur: 0.024, echo: 0.24, drive: 2.8 },
-  smg:        { subFrom: 190, subTo: 52, subDur: 0.055, subGain: 0.52, crackFreq: 3900, crackDur: 0.016, crackGain: 0.72, bodyFreq: 1350, bodyQ: 1.1, bodyDur: 0.072, bodyGain: 0.56, boltFreq: 4400, boltDur: 0.018, echo: 0.16, drive: 2.3 },
-  sniper:     { subFrom: 130, subTo: 26, subDur: 0.165, subGain: 0.95, subTriangle: true, crackFreq: 2600, crackDur: 0.036, crackGain: 1.0, bodyFreq: 540, bodyQ: 0.7, bodyDur: 0.220, bodyGain: 0.88, boltFreq: 2900, boltDur: 0.055, echo: 0.42, drive: 3.6 },
-  shotgun:    { subFrom: 145, subTo: 30, subDur: 0.140, subGain: 0.92, crackFreq: 2100, crackDur: 0.032, crackGain: 0.88, bodyFreq: 620,  bodyQ: 0.6, bodyDur: 0.175, bodyGain: 0.85, boltFreq: 2400, boltDur: 0.220, echo: 0.34, drive: 3.4 },
-  pistol:     { subFrom: 210, subTo: 60, subDur: 0.052, subGain: 0.48, crackFreq: 3500, crackDur: 0.016, crackGain: 0.74, bodyFreq: 1150, bodyQ: 1.2, bodyDur: 0.068, bodyGain: 0.52, boltFreq: 4100, boltDur: 0.020, echo: 0.18, drive: 2.1 },
-  suppressed: { subFrom: 150, subTo: 48, subDur: 0.048, subGain: 0.40, crackFreq: 4600, crackDur: 0.012, crackGain: 0.32, bodyFreq: 1850, bodyQ: 1.8, bodyDur: 0.045, bodyGain: 0.26, boltFreq: 4800, boltDur: 0.016, echo: 0.04, drive: 1.4 },
+interface EngineVoice {
+  gain: GainNode; // voice master (caller volume)
+  pan: StereoPannerNode;
+  crackle: GainNode; // shift pops / decel crackle plug in here
+  idle: SampleVoice | null;
+  rev: SampleVoice | null;
+  atv: SampleVoice | null;
+  skid: SampleVoice | null;
+  skidPan: StereoPannerNode | null;
+  kind: "suv" | "atv" | "";
+  eng01: number; // smoothed in-gear RPM 0..1
+  gear: number;
+  prevLoad: number;
+  crackleUntil: number;
+  dipUntil: number;
+  lastVol: number;
+}
+
+const FALLBACK_GUNS: Record<WeaponId, { crack: number; body: number; crackDur: number; bodyDur: number }> = {
+  rifle: { crack: 2400, body: 850, crackDur: 0.02, bodyDur: 0.12 },
+  smg: { crack: 2000, body: 1200, crackDur: 0.016, bodyDur: 0.09 },
+  shotgun: { crack: 1500, body: 620, crackDur: 0.03, bodyDur: 0.18 },
+  sniper: { crack: 1800, body: 500, crackDur: 0.035, bodyDur: 0.22 },
+  ak762: { crack: 2100, body: 700, crackDur: 0.022, bodyDur: 0.13 },
+  st77: { crack: 2600, body: 900, crackDur: 0.018, bodyDur: 0.11 },
+  mcx13: { crack: 2800, body: 1100, crackDur: 0.016, bodyDur: 0.09 },
+  vx45: { crack: 3400, body: 1600, crackDur: 0.012, bodyDur: 0.07 },
+  pp41: { crack: 2400, body: 1300, crackDur: 0.015, bodyDur: 0.08 },
+  mp46: { crack: 3200, body: 1500, crackDur: 0.014, bodyDur: 0.08 },
+  mk14: { crack: 2400, body: 600, crackDur: 0.025, bodyDur: 0.16 },
+  hdr50: { crack: 1600, body: 420, crackDur: 0.04, bodyDur: 0.26 },
+  m870: { crack: 1900, body: 560, crackDur: 0.032, bodyDur: 0.19 },
+  pk249: { crack: 2000, body: 760, crackDur: 0.02, bodyDur: 0.12 },
+  p9x: { crack: 3000, body: 1400, crackDur: 0.014, bodyDur: 0.07 },
 };
 
-/** Every sound is synthesised with WebAudio — no audio files needed. */
+const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+
 export class AudioEngine {
   private ctx: AudioContext | null = null;
-  private master: GainNode | null = null;
+  private master: GainNode | null = null; // user master gain
+  private muffle: BiquadFilterNode | null = null; // flashbang lowpass riding the whole mix
+  private busIn: GainNode | null = null; // everything sums here, pre-master
+  private sfxBus: GainNode | null = null;
+  private vehBus: GainNode | null = null;
+  private lowShelf: BiquadFilterNode | null = null;
+  private highShelf: BiquadFilterNode | null = null;
+  private comp: DynamicsCompressorNode | null = null;
+  private wetOut: ConvolverNode | null = null;
+  private wetIn: ConvolverNode | null = null;
   private noise: AudioBuffer | null = null;
+  private samples = new Map<string, AudioBuffer>();
+  private loadingStarted = false;
+  private muted = false;
   private enabled = true;
+  private volMaster = 1;
+  private volSfx = 1;
+  private volVeh = 1;
+  private preset: AudioPreset = "boost_high";
   private engOwn: EngineVoice | null = null;
   private engFar: EngineVoice | null = null;
   private gasGain: GainNode | null = null;
   private gasLevel = 0;
+  private beds = new Map<string, { gain: GainNode; pan: StereoPannerNode; level: number; panVal: number; max: number }>();
+  private windGain: GainNode | null = null;
+  private windFilter: BiquadFilterNode | null = null;
+  private windLevel = 0;
   private stepSide = 1;
+  private combatVoices = new Map<AudioBufferSourceNode, { dist: number }>();
+
+  private onVis = () => {
+    if (!this.ctx) return;
+    if (document.hidden) void this.ctx.suspend();
+    else if (this.enabled) void this.ctx.resume();
+  };
 
   /** Must be called from a user gesture. */
   unlock() {
@@ -84,50 +207,267 @@ export class AudioEngine {
       } catch {
         return;
       }
-      this.master = this.ctx.createGain();
-      this.master.gain.value = this.enabled ? 0.6 : 0;
-      const comp = this.ctx.createDynamicsCompressor();
-      comp.threshold.value = -10;
-      comp.knee.value = 12;
-      comp.ratio.value = 6;
-      comp.attack.value = 0.002;
-      comp.release.value = 0.09;
-      this.master.connect(comp);
-      comp.connect(this.ctx.destination);
-      const len = this.ctx.sampleRate * 2;
-      this.noise = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+      const ctx = this.ctx;
+      // Boost High master bus: user master -> shelves -> glue compressor
+      this.master = ctx.createGain();
+      this.busIn = ctx.createGain();
+      this.sfxBus = ctx.createGain();
+      this.vehBus = ctx.createGain();
+      this.lowShelf = ctx.createBiquadFilter();
+      this.lowShelf.type = "lowshelf";
+      this.lowShelf.frequency.value = 85;
+      this.highShelf = ctx.createBiquadFilter();
+      this.highShelf.type = "highshelf";
+      this.highShelf.frequency.value = 3600;
+      this.comp = ctx.createDynamicsCompressor();
+      this.muffle = ctx.createBiquadFilter();
+      this.muffle.type = "lowpass";
+      this.muffle.frequency.value = 18000;
+      this.muffle.Q.value = 0.4;
+      this.busIn.connect(this.muffle);
+      this.muffle.connect(this.master);
+      this.master.connect(this.lowShelf);
+      this.lowShelf.connect(this.highShelf);
+      this.highShelf.connect(this.comp);
+      this.comp.connect(ctx.destination);
+      this.sfxBus.connect(this.busIn);
+      this.vehBus.connect(this.busIn);
+      // convolver wet returns (procedural impulses: long outdoor / short room)
+      const wetRet = ctx.createGain();
+      wetRet.gain.value = 0.9;
+      wetRet.connect(this.busIn);
+      this.wetOut = ctx.createConvolver();
+      this.wetOut.buffer = this.makeImpulse(1.7, 900);
+      this.wetOut.connect(wetRet);
+      this.wetIn = ctx.createConvolver();
+      this.wetIn.buffer = this.makeImpulse(0.35, 2200);
+      this.wetIn.connect(wetRet);
+      // shared noise buffer for synth fallbacks / gas hiss / exhaust pops
+      const len = ctx.sampleRate * 2;
+      this.noise = ctx.createBuffer(1, len, ctx.sampleRate);
       const data = this.noise.getChannelData(0);
       for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+      document.addEventListener("visibilitychange", this.onVis);
+      this.applyGraph();
+      this.loadSamples();
     }
     if (this.ctx.state === "suspended") void this.ctx.resume();
   }
 
+  private makeImpulse(durSec: number, cutoff: number) {
+    const ctx = this.ctx!;
+    const len = Math.max(1, Math.round(ctx.sampleRate * durSec));
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    const a = 1 - Math.exp((-2 * Math.PI * cutoff) / ctx.sampleRate);
+    let y = 0;
+    for (let i = 0; i < len; i++) {
+      const x = Math.random() * 2 - 1;
+      y += a * (x - y);
+      const env = Math.exp(-3.2 * (i / len)) * (1 - i / len);
+      d[i] = y * env * 0.55;
+    }
+    return buf;
+  }
+
+  private loadSamples() {
+    if (this.loadingStarted || !this.ctx) return;
+    this.loadingStarted = true;
+    const base = `${import.meta.env.BASE_URL}sfx/`;
+    let oggOk = false;
+    try {
+      oggOk = document.createElement("audio").canPlayType('audio/ogg; codecs="vorbis"') !== "";
+    } catch {
+      oggOk = false;
+    }
+    const loadOne = async (slot: string) => {
+      const ext = LOOP_SLOTS.has(slot) && oggOk ? "ogg" : "mp3";
+      try {
+        const res = await fetch(`${base}${slot}.${ext}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const ab = await res.arrayBuffer();
+        const buf = await this.ctx!.decodeAudioData(ab);
+        this.samples.set(slot, buf);
+      } catch {
+        console.warn(`[audio] failed to load sfx/${slot}.${ext}`);
+      }
+    };
+    void (async () => {
+      await Promise.all(PRIORITY_SLOTS.map(loadOne));
+      await Promise.all(ALL_SLOTS.filter((s) => !PRIORITY_SLOTS.includes(s)).map(loadOne));
+    })();
+  }
+
+  private applyGraph() {
+    if (!this.ctx || !this.master || !this.comp || !this.lowShelf || !this.highShelf) return;
+    const t = this.ctx.currentTime;
+    this.master.gain.setTargetAtTime(this.enabled ? 0.6 * this.volMaster : 0, t, 0.03);
+    this.sfxBus?.gain.setTargetAtTime(this.volSfx, t, 0.03);
+    this.vehBus?.gain.setTargetAtTime(this.volVeh, t, 0.03);
+    if (this.preset === "boost_high") {
+      this.lowShelf.gain.setTargetAtTime(3.5, t, 0.05);
+      this.highShelf.gain.setTargetAtTime(3.0, t, 0.05);
+      this.comp.threshold.value = -12;
+      this.comp.knee.value = 10;
+      this.comp.ratio.value = 8;
+      this.comp.attack.value = 0.002;
+      this.comp.release.value = 0.08;
+    } else {
+      this.lowShelf.gain.setTargetAtTime(0, t, 0.05);
+      this.highShelf.gain.setTargetAtTime(0, t, 0.05);
+      this.comp.threshold.value = -18;
+      this.comp.knee.value = 18;
+      this.comp.ratio.value = 3;
+      this.comp.attack.value = 0.01;
+      this.comp.release.value = 0.15;
+    }
+  }
+
   setEnabled(v: boolean) {
-    this.enabled = v;
-    if (this.master) this.master.gain.value = v ? 0.6 : 0;
+    this.enabled = v && !this.muted;
+    this.applyGraph();
+  }
+
+  applySettings(s: AudioSettings) {
+    this.muted = s.muted;
+    this.enabled = s.sound && !s.muted;
+    this.volMaster = clamp01(s.volMaster);
+    this.volSfx = clamp01(s.volSfx);
+    this.volVeh = clamp01(s.volVeh);
+    this.preset = s.audioPreset;
+    this.applyGraph();
   }
 
   dispose() {
+    document.removeEventListener("visibilitychange", this.onVis);
+    for (const v of [this.engOwn, this.engFar]) {
+      if (!v) continue;
+      for (const sv of [v.idle, v.rev, v.atv, v.skid]) {
+        try {
+          sv?.src.stop();
+        } catch {
+          /* already stopped */
+        }
+      }
+    }
     this.engOwn = null;
     this.engFar = null;
     this.gasGain = null;
     this.gasLevel = 0;
+    this.beds.clear();
+    this.windGain = null;
+    this.windFilter = null;
+    this.windLevel = 0;
+    this.samples.clear();
+    this.loadingStarted = false;
+    this.combatVoices.clear();
+    this.master = null;
+    this.muffle = null;
+    this.busIn = null;
+    this.sfxBus = null;
+    this.vehBus = null;
+    this.comp = null;
     void this.ctx?.close();
     this.ctx = null;
   }
 
-  private route(node: AudioNode, pan = 0) {
-    if (!this.ctx || !this.master) return;
-    if (pan && this.ctx.createStereoPanner) {
-      const p = this.ctx.createStereoPanner();
+  /* ------------------------------------------------------------ playback */
+
+  /**
+   * Play a baked sample. Returns false when the sample is not loaded yet
+   * (or audio is suspended/muted) so callers can fall back to a synth tick.
+   * Distance lowpass: 16 kHz close rolling off to 850 Hz past 100 m.
+   */
+  private play(
+    slot: string,
+    vol = 1,
+    pan = 0,
+    o: { dist?: number; rate?: number; delay?: number; wet?: number; indoor?: boolean; combat?: boolean; veh?: boolean; lpMul?: number } = {},
+  ): boolean {
+    const ctx = this.ctx;
+    const buf = this.samples.get(slot);
+    if (!ctx || !buf || !this.enabled || ctx.state !== "running" || vol <= 0.001) return false;
+    const dest = o.veh ? this.vehBus : this.sfxBus;
+    if (!dest) return false;
+    const dist = o.dist ?? 0;
+    const combat = o.combat ?? COMBAT_SLOTS.has(slot);
+    if (combat) {
+      if (this.combatVoices.size >= MAX_COMBAT_VOICES) {
+        // cull the farthest bot voice first; local (dist 0) voices win
+        let farSrc: AudioBufferSourceNode | null = null;
+        let farDist = -1;
+        let oldest: AudioBufferSourceNode | null = null;
+        for (const [s, v] of this.combatVoices) {
+          if (!oldest) oldest = s;
+          if (v.dist > farDist) {
+            farDist = v.dist;
+            farSrc = s;
+          }
+        }
+        if (farSrc && farDist > dist) {
+          try {
+            farSrc.stop();
+          } catch {
+            /* already stopped */
+          }
+          this.combatVoices.delete(farSrc);
+        } else if (dist === 0 && oldest) {
+          try {
+            oldest.stop();
+          } catch {
+            /* already stopped */
+          }
+          this.combatVoices.delete(oldest);
+        } else {
+          return false;
+        }
+      }
+    }
+    const t = ctx.currentTime + (o.delay ?? 0);
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    if (o.rate) src.playbackRate.value = o.rate;
+    const g = ctx.createGain();
+    g.gain.value = vol;
+    src.connect(g);
+    let head: AudioNode = g;
+    const lpMul = o.lpMul ?? 1;
+    if (dist > 1 || lpMul < 0.99) {
+      const f = (dist > 1 ? 16000 * Math.pow(850 / 16000, Math.min(dist, 100) / 100) : 16000) * lpMul;
+      if (f < 15000) {
+        const lp = ctx.createBiquadFilter();
+        lp.type = "lowpass";
+        lp.frequency.value = f;
+        g.connect(lp);
+        head = lp;
+      }
+    }
+    if (pan) {
+      const p = ctx.createStereoPanner();
       p.pan.value = Math.max(-1, Math.min(1, pan));
-      node.connect(p);
-      p.connect(this.master);
-    } else node.connect(this.master);
+      head.connect(p);
+      p.connect(dest);
+    } else {
+      head.connect(dest);
+    }
+    const conv = o.indoor ? this.wetIn : this.wetOut;
+    if (o.wet && o.wet > 0.001 && conv) {
+      const wg = ctx.createGain();
+      wg.gain.value = o.wet;
+      src.connect(wg);
+      wg.connect(conv);
+    }
+    src.start(t);
+    if (combat) {
+      this.combatVoices.set(src, { dist });
+      src.onended = () => this.combatVoices.delete(src);
+    }
+    return true;
   }
 
+  /** Noise burst through a filter — synth fallback/UI texture only. */
   private burst(o: Burst) {
-    if (!this.ctx || !this.noise || !this.enabled) return;
+    if (!this.ctx || !this.noise || !this.enabled || !this.sfxBus) return;
     const t = this.ctx.currentTime + (o.delay ?? 0);
     const src = this.ctx.createBufferSource();
     src.buffer = this.noise;
@@ -142,13 +482,21 @@ export class AudioEngine {
     g.gain.exponentialRampToValueAtTime(0.0001, t + o.dur);
     src.connect(f);
     f.connect(g);
-    this.route(g, o.pan);
+    if (o.pan && this.ctx.createStereoPanner) {
+      const p = this.ctx.createStereoPanner();
+      p.pan.value = Math.max(-1, Math.min(1, o.pan));
+      g.connect(p);
+      p.connect(this.sfxBus);
+    } else {
+      g.connect(this.sfxBus);
+    }
     src.start(t, Math.random());
     src.stop(t + o.dur + 0.05);
   }
 
+  /** Oscillator tick for UI stingers/fallbacks (fixed pitch unless `to`). */
   private tone(o: Tone) {
-    if (!this.ctx || !this.enabled) return;
+    if (!this.ctx || !this.enabled || !this.sfxBus) return;
     const t = this.ctx.currentTime + (o.delay ?? 0);
     const osc = this.ctx.createOscillator();
     osc.type = o.type ?? "sine";
@@ -159,146 +507,83 @@ export class AudioEngine {
     g.gain.exponentialRampToValueAtTime(Math.max(0.0002, o.gain), t + 0.008);
     g.gain.exponentialRampToValueAtTime(0.0001, t + o.dur);
     osc.connect(g);
-    this.route(g, o.pan);
+    if (o.pan && this.ctx.createStereoPanner) {
+      const p = this.ctx.createStereoPanner();
+      p.pan.value = Math.max(-1, Math.min(1, o.pan));
+      g.connect(p);
+      p.connect(this.sfxBus);
+    } else {
+      g.connect(this.sfxBus);
+    }
     osc.start(t);
     osc.stop(t + o.dur + 0.05);
   }
 
+  /* ------------------------------------------------------------- weapons */
+
   /**
-   * Layered gunshot synth (Warzone-style): sub thump + supersonic crack +
-   * bandpassed combustion body + mechanical bolt + room/valley echo taps,
-   * all through the shared master compressor. Per-shot pitch jitter keeps
-   * identical weapons from phasing. `dist` rolls off highs past ~18m so
-   * far fights thud instead of snapping; `indoor` swaps the long outdoor
-   * slapback for a short room slap.
+   * Baked gunshot sample per weapon class, with per-shot playback-rate and
+   * gain jitter. Own shots (dist 0) layer the mechanical bolt click and a
+   * right-panned casing drop. Falls back to a noise-only synth shot while
+   * samples are still streaming in.
    */
   shot(kind: WeaponId, vol = 1, pan = 0, dist = 0, indoor = false, suppressed = false) {
-    if (!this.ctx || !this.noise || !this.enabled || vol < 0.02) return;
-    const ctx = this.ctx;
-    const t = ctx.currentTime;
-    const prof = GUN_PROFILES[suppressed ? "suppressed" : kind === "rifle" ? "ar" : kind];
-    const jit = 0.94 + Math.random() * 0.12; // +-6% pitch/filter micro-randomization
-    const bus = ctx.createGain();
-    bus.gain.value = vol;
-    // distance air absorption: far shots lose their top end (>45m = heavy muffle)
-    let head: AudioNode = bus;
-    if (dist > 18) {
-      const lp = ctx.createBiquadFilter();
-      lp.type = "lowpass";
-      lp.frequency.value = Math.max(550, 14000 / (1 + dist * 0.09));
-      bus.connect(lp);
-      head = lp;
-    }
-    this.route(head, pan);
-
-    const shaper = (drive: number) => {
-      const ws = ctx.createWaveShaper();
-      const n = 256;
-      const curve = new Float32Array(n);
-      for (let i = 0; i < n; i++) {
-        const x = (i / (n - 1)) * 2 - 1;
-        curve[i] = Math.tanh(drive * x) / Math.tanh(drive);
-      }
-      ws.curve = curve;
-      ws.oversample = "2x";
-      return ws;
-    };
-    // noise voice: buffer source -> filter -> shaper? -> gain envelope -> bus
-    const noiseHit = (o: {
-      delay: number; dur: number; gain: number; type: BiquadFilterType; freq: number; q?: number;
-      drive?: number; sustain?: number;
-    }) => {
-      const src = ctx.createBufferSource();
-      src.buffer = this.noise;
-      const f = ctx.createBiquadFilter();
-      f.type = o.type;
-      f.frequency.value = o.freq;
-      f.Q.value = o.q ?? 0.8;
-      const g = ctx.createGain();
-      const a = t + o.delay;
-      const peak = Math.max(0.0002, o.gain);
-      g.gain.setValueAtTime(0.0001, a);
-      g.gain.exponentialRampToValueAtTime(peak, a + 0.003);
-      g.gain.exponentialRampToValueAtTime(Math.max(0.0001, peak * (o.sustain ?? 0)), a + o.dur * 0.35);
-      g.gain.exponentialRampToValueAtTime(0.0001, a + o.dur);
-      if (o.drive) {
-        const ws = shaper(o.drive);
-        src.connect(f); f.connect(ws); ws.connect(g);
-      } else {
-        src.connect(f); f.connect(g);
-      }
-      g.connect(bus);
-      src.start(a, Math.random());
-      src.stop(a + o.dur + 0.05);
-    };
-
-    // 1) sub-bass thump: chest punch that drops 165->38Hz (AR) / 130->26Hz (sniper)
-    const sub = ctx.createOscillator();
-    sub.type = prof.subTriangle ? "triangle" : "sine";
-    sub.frequency.setValueAtTime(prof.subFrom * jit, t);
-    sub.frequency.exponentialRampToValueAtTime(Math.max(20, prof.subTo * jit), t + prof.subDur);
-    const subG = ctx.createGain();
-    subG.gain.setValueAtTime(0.0001, t);
-    subG.gain.exponentialRampToValueAtTime(Math.max(0.0002, prof.subGain), t + 0.004);
-    subG.gain.exponentialRampToValueAtTime(0.0001, t + prof.subDur);
-    sub.connect(subG); subG.connect(bus);
-    sub.start(t); sub.stop(t + prof.subDur + 0.05);
-
-    // 2) supersonic crack: 14-36ms high-passed noise through soft-clip saturation
-    noiseHit({
-      delay: 0, dur: prof.crackDur, gain: prof.crackGain,
-      type: "highpass", freq: Math.min(5500, Math.max(2400, prof.crackFreq * 0.72 * jit)),
-      drive: prof.drive,
+    if (!this.ctx || vol < 0.02) return;
+    const slot = suppressed ? SUPPRESSED_SAMPLE : WEAPON_SAMPLES[kind];
+    const rate = (0.96 + Math.random() * 0.08) * (suppressed ? 1 : WEAPON_PITCH[kind]);
+    const gainJit = 0.94 + Math.random() * 0.12;
+    const played = this.play(slot, vol * 0.95 * gainJit, pan, {
+      dist,
+      rate,
+      indoor,
+      wet: indoor ? 0.22 : 0.1,
+      combat: true,
+      lpMul: suppressed ? 0.6 : WEAPON_LP[kind],
     });
-    // 3) combustion body: bandpassed midrange roar with gentle saturation
-    noiseHit({
-      delay: 0.002, dur: prof.bodyDur, gain: prof.bodyGain,
-      type: "bandpass", freq: prof.bodyFreq * jit, q: prof.bodyQ,
-      drive: 1 + prof.drive * 0.35,
-    });
-
-    // 4) mechanical signature: bolt clack 22ms later (+ pump rack on the shotgun),
-    //    plus a faint casing tinkle on hard surfaces indoors/close
-    if (kind === "shotgun" && !suppressed) {
-      noiseHit({ delay: 0.24, dur: 0.035, gain: 0.4, type: "bandpass", freq: prof.boltFreq * jit, q: 2.4 });
-      noiseHit({ delay: 0.36, dur: 0.03, gain: 0.32, type: "bandpass", freq: prof.boltFreq * 0.85 * jit, q: 2.4 });
-    } else {
-      noiseHit({ delay: 0.022, dur: prof.boltDur, gain: 0.3, type: "bandpass", freq: prof.boltFreq * jit, q: 2.6 });
+    if (!played) {
+      if (!this.enabled || this.ctx.state !== "running") return;
+      const f = FALLBACK_GUNS[kind];
+      const rolloff = dist > 18 ? Math.max(0.25, 1 - dist / 160) : 1;
+      this.burst({ dur: f.crackDur, gain: 0.7 * vol * rolloff, freq: f.crack, type: "highpass", pan });
+      this.burst({ dur: f.bodyDur, gain: 0.55 * vol * rolloff, freq: f.body, type: "bandpass", q: 0.9, pan });
+      this.tone({ freq: 58, dur: 0.09, gain: 0.28 * vol, pan });
     }
-    if (indoor || dist < 14) {
-      noiseHit({ delay: 0.28, dur: 0.03, gain: 0.05, type: "highpass", freq: 5200 * jit });
-    }
-
-    // 5) environment: outdoor slapback taps (~90/185/310ms) or tight indoor slap (~35ms)
-    const taps = indoor ? [0.032, 0.068] : [0.085, 0.175, 0.29];
-    const tapGains = [0.5, 0.34, 0.2];
-    const tapDur = 0.05 + prof.echo * 0.18;
-    taps.forEach((delay, i) => {
-      noiseHit({
-        delay, dur: tapDur, gain: prof.echo * tapGains[i],
-        type: "lowpass", freq: (700 + Math.random() * 400) * jit, q: 0.6,
-      });
-    });
   }
 
+  /* -------------------------------------------------------- combat feedback */
+
   hit() {
-    this.tone({ freq: 1900, to: 1300, dur: 0.05, gain: 0.14, type: "square" });
+    if (!this.play("hit_flesh", 0.5, 0, { combat: true })) {
+      this.tone({ freq: 1700, dur: 0.04, gain: 0.12, type: "square" });
+    }
   }
 
   headshot() {
-    this.tone({ freq: 2500, dur: 0.22, gain: 0.18 });
-    this.tone({ freq: 3740, dur: 0.16, gain: 0.1 });
-    this.burst({ dur: 0.05, gain: 0.25, freq: 4000, type: "highpass" });
+    if (!this.play("hit_headshot", 0.65, 0, { combat: true })) {
+      this.tone({ freq: 2500, dur: 0.18, gain: 0.14 });
+      this.burst({ dur: 0.05, gain: 0.22, freq: 4000, type: "highpass" });
+    }
   }
 
   kill() {
-    this.tone({ freq: 660, dur: 0.09, gain: 0.2, type: "triangle", delay: 0.05 });
-    this.tone({ freq: 990, dur: 0.14, gain: 0.2, type: "triangle", delay: 0.13 });
+    if (!this.play("kill_confirm", 0.7, 0, { combat: true })) {
+      this.tone({ freq: 660, dur: 0.09, gain: 0.18, type: "triangle", delay: 0.05 });
+      this.tone({ freq: 990, dur: 0.14, gain: 0.18, type: "triangle", delay: 0.13 });
+    }
+  }
+
+  /** squad-wipe / eliminated sting */
+  stinger() {
+    if (!this.play("squad_wipe", 0.85, 0, { combat: true })) {
+      this.tone({ freq: 220, dur: 0.16, gain: 0.2, type: "triangle" });
+      this.tone({ freq: 196, dur: 0.16, gain: 0.2, type: "triangle", delay: 0.15 });
+      this.tone({ freq: 147, dur: 0.45, gain: 0.22, type: "triangle", delay: 0.3 });
+    }
   }
 
   hurt() {
-    this.tone({ freq: 140, to: 55, dur: 0.18, gain: 0.5 });
-    this.burst({ dur: 0.12, gain: 0.3, freq: 600 });
+    this.tone({ freq: 120, dur: 0.16, gain: 0.42 });
+    this.burst({ dur: 0.12, gain: 0.28, freq: 600 });
   }
 
   whiz(pan: number) {
@@ -307,158 +592,229 @@ export class AudioEngine {
 
   /** bright metallic tick when a shot lands on armor plating */
   armorHit() {
-    this.tone({ freq: 2300, to: 1700, dur: 0.045, gain: 0.16, type: "square" });
-    this.burst({ dur: 0.04, gain: 0.14, freq: 5200, type: "highpass" });
+    if (!this.play("hit_armor", 0.55, 0, { combat: true })) {
+      this.tone({ freq: 2100, dur: 0.045, gain: 0.12, type: "square" });
+      this.burst({ dur: 0.04, gain: 0.14, freq: 5200, type: "highpass" });
+    }
   }
 
   /** ceramic/metallic crack of a plate shattering */
   armorBreak(vol = 1, pan = 0) {
     if (vol < 0.03) return;
-    this.burst({ dur: 0.16, gain: 0.5 * vol, freq: 3400, sweep: 500, type: "bandpass", q: 1.2, pan });
-    this.tone({ freq: 2800, to: 1400, dur: 0.12, gain: 0.2 * vol, type: "triangle", pan });
-    this.tone({ freq: 3600, to: 1900, dur: 0.1, gain: 0.15 * vol, type: "triangle", delay: 0.03, pan });
-    this.tone({ freq: 1500, to: 700, dur: 0.18, gain: 0.14 * vol, delay: 0.06, pan });
-    this.burst({ dur: 0.3, gain: 0.12 * vol, freq: 900, sweep: 300, delay: 0.05, pan });
+    if (!this.play("armor_break", vol * 0.9, pan, { combat: true })) {
+      this.burst({ dur: 0.16, gain: 0.45 * vol, freq: 3400, sweep: 500, type: "bandpass", q: 1.2, pan });
+      this.burst({ dur: 0.3, gain: 0.12 * vol, freq: 900, sweep: 300, delay: 0.05, pan });
+    }
   }
 
-  /** velcro rip pulling a plate from the pouch */
-  /** Warzone plate sequence: velcro rip (pull), ceramic thud (shove), metallic lock tick. */
+  /* ------------------------------------------------------------- actions */
+
+  /** Battle-royale plate sequence: velcro rip (pull), ceramic thud (shove), metallic lock tick. */
   plateSfx(phase: "pull" | "shove" | "plateInserted") {
     if (phase === "pull") {
-      this.burst({ dur: 0.16, gain: 0.2, freq: 1900, sweep: 3400, type: "bandpass", q: 1.4 });
+      if (!this.play("plate_pull", 0.7, 0, {})) this.burst({ dur: 0.16, gain: 0.18, freq: 1900, sweep: 3400, type: "bandpass", q: 1.4 });
     } else if (phase === "shove") {
-      this.tone({ freq: 165, to: 52, dur: 0.13, gain: 0.38, type: "triangle" });
-      this.burst({ dur: 0.09, gain: 0.12, freq: 700, sweep: 240 });
+      if (!this.play("plate_shove", 0.7, 0, {})) {
+        this.tone({ freq: 150, dur: 0.13, gain: 0.34, type: "triangle" });
+        this.burst({ dur: 0.09, gain: 0.12, freq: 700, sweep: 240 });
+      }
     } else {
-      this.tone({ freq: 980, to: 1520, dur: 0.07, gain: 0.16, type: "sine" });
+      this.plateLock();
+    }
+  }
+
+  private plateLock() {
+    if (!this.play("plate_lock", 0.7, 0, {})) {
+      this.tone({ freq: 1100, dur: 0.07, gain: 0.14, type: "sine" });
       this.burst({ dur: 0.05, gain: 0.08, freq: 3200, type: "highpass" });
     }
   }
 
   /** stim jab: pressurized hiss + plunger click */
   stim() {
-    this.burst({ dur: 0.35, gain: 0.15, freq: 4200, type: "highpass" });
-    this.tone({ freq: 1500, to: 900, dur: 0.09, gain: 0.12, type: "square" });
-    this.tone({ freq: 260, to: 180, dur: 0.12, gain: 0.1, type: "triangle" });
+    if (!this.play("stim_inject", 0.75, 0, {})) {
+      this.burst({ dur: 0.35, gain: 0.13, freq: 4200, type: "highpass" });
+      this.tone({ freq: 1200, dur: 0.09, gain: 0.1, type: "square" });
+    }
   }
 
-  /** UAV online chirp */
+  /** UAV online ping */
   uav() {
-    this.tone({ freq: 880, to: 1318, dur: 0.16, gain: 0.13, type: "sine" });
-    this.tone({ freq: 1318, to: 1760, dur: 0.14, gain: 0.1, type: "sine" });
+    if (!this.play("uav_ping", 0.7, 0, {})) {
+      this.tone({ freq: 880, dur: 0.16, gain: 0.12, type: "sine" });
+      this.tone({ freq: 1320, dur: 0.14, gain: 0.1, type: "sine", delay: 0.12 });
+    }
   }
 
   plateStart() {
-    this.burst({ dur: 0.22, gain: 0.3, freq: 900, sweep: 2600, type: "bandpass", q: 2 });
-    this.burst({ dur: 0.05, gain: 0.25, freq: 2400, type: "highpass", delay: 0.05 });
+    if (!this.play("plate_pull", 0.55, 0, {})) {
+      this.burst({ dur: 0.22, gain: 0.26, freq: 900, sweep: 2600, type: "bandpass", q: 2 });
+    }
   }
 
   /** plate seats with a clunk and latch clicks */
   plateDone() {
-    this.tone({ freq: 300, to: 120, dur: 0.1, gain: 0.3, type: "triangle" });
-    this.burst({ dur: 0.05, gain: 0.3, freq: 2800, type: "highpass", delay: 0.02 });
-    this.tone({ freq: 880, dur: 0.07, gain: 0.14, type: "square", delay: 0.08 });
+    if (!this.play("plate_lock", 0.75, 0, {})) {
+      this.tone({ freq: 220, dur: 0.1, gain: 0.26, type: "triangle" });
+      this.burst({ dur: 0.05, gain: 0.26, freq: 2800, type: "highpass", delay: 0.02 });
+    }
   }
 
   /** fabric whoosh as a slide launches */
   slide() {
-    this.burst({ dur: 0.3, gain: 0.32, freq: 500, sweep: 1500, type: "bandpass", q: 1.5 });
+    this.burst({ dur: 0.3, gain: 0.3, freq: 500, sweep: 1500, type: "bandpass", q: 1.5 });
   }
 
-  step(vol = 1, pan = 0, rate = 1) {
-    // layered footstep: soft thump + ground scuff + faint cloth tick, with
-    // per-step pitch variation and alternating L/R feet (own steps only) so
-    // running/walking doesn't sound like a repetitive noise zipper
+  /**
+   * Footstep sample (concrete/dirt) with per-step pitch variation and
+   * alternating L/R feet for the player's own steps.
+   */
+  step(vol = 1, pan = 0, rate = 1, dirt = false) {
+    if (!this.ctx || !this.enabled) return;
     const side = pan ? 0 : (this.stepSide = -this.stepSide) * 0.16;
     const p = pan || side;
-    const f = 600 * rate * (0.88 + Math.random() * 0.24);
+    const r = rate * (0.94 + Math.random() * 0.12);
+    if (this.play(dirt ? "footstep_dirt" : "footstep_concrete", vol * (dirt ? 0.3 : 0.22), p, { rate: r })) return;
+    const f = 600 * r;
     this.burst({ dur: 0.07, gain: 0.055 * vol, freq: f, q: 0.7, pan: p });
-    this.tone({ freq: 105 * rate, to: 52, dur: 0.08, gain: 0.04 * vol, type: "triangle", pan: p });
-    this.burst({ dur: 0.045, gain: 0.02 * vol, freq: 1900 * rate, type: "bandpass", q: 1.1, delay: 0.018, pan: p });
+    this.tone({ freq: 100 * rate, dur: 0.08, gain: 0.04 * vol, type: "triangle", pan: p });
   }
 
+  /** Explosion: close bunker-cracker for near blasts, rolling far rumble otherwise. */
   boom(vol = 1, pan = 0) {
-    this.burst({ dur: 0.7, gain: 0.9 * vol, freq: 1400, sweep: 90, pan });
-    this.tone({ freq: 90, to: 28, dur: 0.6, gain: 0.7 * vol, type: "triangle", pan });
-    this.burst({ dur: 1.4, gain: 0.14 * vol, freq: 500, delay: 0.1, pan });
+    if (vol < 0.02) return;
+    const slot = vol >= 0.5 ? "explosion_close" : "explosion_far";
+    if (this.play(slot, Math.min(1, vol) * 0.95, pan, { wet: 0.08, combat: true })) return;
+    this.burst({ dur: 0.7, gain: 0.8 * vol, freq: 1400, sweep: 90, pan });
+    this.tone({ freq: 48, dur: 0.6, gain: 0.6 * vol, type: "triangle", pan });
+  }
+
+  /** Tactical smoke deployment hiss (played once as the cloud bills out). */
+  smokeHiss(vol = 1, pan = 0) {
+    if (!this.play("smoke_hiss", vol * 0.8, pan, { wet: 0.06 })) {
+      this.burst({ dur: 0.5, gain: 0.12 * vol, freq: 4200, type: "highpass", pan });
+    }
   }
 
   land() {
-    this.burst({ dur: 0.2, gain: 0.35, freq: 420 });
+    this.burst({ dur: 0.2, gain: 0.32, freq: 420 });
   }
 
   reload() {
-    this.burst({ dur: 0.05, gain: 0.28, freq: 2600, type: "highpass" });
-    this.burst({ dur: 0.07, gain: 0.24, freq: 1400, type: "bandpass", delay: 0.28 });
+    if (!this.play("reload_mag_out", 0.75, 0, {})) {
+      this.burst({ dur: 0.05, gain: 0.24, freq: 2600, type: "highpass" });
+      this.burst({ dur: 0.07, gain: 0.2, freq: 1400, type: "bandpass", delay: 0.28 });
+    }
+  }
+
+  /** Magazine seats home (reload FSM phase trigger). */
+  reloadMagIn() {
+    if (!this.play("reload_mag_in", 0.8, 0, {})) {
+      this.burst({ dur: 0.04, gain: 0.26, freq: 3200, type: "highpass" });
+      this.tone({ freq: 300, dur: 0.06, gain: 0.13, type: "square", delay: 0.05 });
+    }
+  }
+
+  /** Bolt/charging-handle snap (reload FSM phase trigger). */
+  reloadBoltSfx() {
+    if (!this.play("reload_bolt", 0.75, 0, {})) {
+      this.burst({ dur: 0.05, gain: 0.24, freq: 2400, type: "highpass" });
+    }
+  }
+
+  /** Molotov bottle shatter at the impact point (distance/pan attenuated). */
+  molotovShatter(vol = 1, pan = 0, dist = 0) {
+    if (!this.play("molotov_shatter", vol, pan, { dist, combat: true, lpMul: 0.9 })) {
+      this.burst({ dur: 0.18, gain: 0.5 * vol, freq: 900, sweep: 300, type: "bandpass", pan });
+    }
+  }
+
+  /** Flashbang pop (distance/pan attenuated). */
+  flashBang(vol = 1, pan = 0, dist = 0) {
+    if (!this.play("flash_bang", vol, pan, { dist, combat: true })) {
+      this.burst({ dur: 0.12, gain: 0.6 * vol, freq: 4000, type: "highpass", pan });
+    }
+  }
+
+  /** Temporary master lowpass muffle while flashbanged (rides the whole mix, recovers smoothly). */
+  setMuffled(on: boolean) {
+    if (!this.ctx || !this.muffle) return;
+    this.muffle.frequency.setTargetAtTime(on ? 620 : 18000, this.ctx.currentTime, on ? 0.03 : 0.5);
   }
 
   reloadDone() {
-    this.burst({ dur: 0.04, gain: 0.3, freq: 3200, type: "highpass" });
-    this.tone({ freq: 420, to: 180, dur: 0.06, gain: 0.16, type: "square", delay: 0.05 });
+    if (this.play("reload_mag_in", 0.75, 0, {})) {
+      this.play("reload_bolt", 0.7, 0, { delay: 0.13 });
+      return;
+    }
+    this.burst({ dur: 0.04, gain: 0.26, freq: 3200, type: "highpass" });
+    this.tone({ freq: 300, dur: 0.06, gain: 0.13, type: "square", delay: 0.05 });
   }
 
   empty() {
-    this.burst({ dur: 0.03, gain: 0.25, freq: 3500, type: "highpass" });
+    if (!this.play("bolt_click", 0.55, 0, { rate: 0.82 })) {
+      this.burst({ dur: 0.03, gain: 0.22, freq: 3500, type: "highpass" });
+    }
   }
 
   swap() {
-    this.burst({ dur: 0.09, gain: 0.18, freq: 1800, type: "bandpass" });
+    if (!this.play("weapon_swap", 0.6, 0, {})) {
+      this.burst({ dur: 0.09, gain: 0.16, freq: 1800, type: "bandpass" });
+    }
   }
 
   pickup() {
-    this.tone({ freq: 520, to: 1040, dur: 0.14, gain: 0.18, type: "triangle" });
+    this.tone({ freq: 660, dur: 0.09, gain: 0.16, type: "triangle" });
+    this.tone({ freq: 990, dur: 0.12, gain: 0.15, type: "triangle", delay: 0.08 });
   }
 
   /** Contextual ping chirp; double-tap danger marks get a sharper two-note alarm. */
   ping(danger = false) {
+    if (this.play(danger ? "ping_enemy" : "ping_normal", danger ? 0.6 : 0.55, 0, {})) return;
     if (danger) {
-      this.tone({ freq: 880, to: 660, dur: 0.07, gain: 0.16, type: "square" });
-      this.tone({ freq: 660, to: 520, dur: 0.1, gain: 0.14, type: "square", delay: 0.07 });
+      this.tone({ freq: 880, dur: 0.07, gain: 0.14, type: "square" });
+      this.tone({ freq: 660, dur: 0.1, gain: 0.12, type: "square", delay: 0.07 });
     } else {
-      this.tone({ freq: 1320, to: 1760, dur: 0.07, gain: 0.12, type: "sine" });
-      this.burst({ dur: 0.03, gain: 0.06, freq: 5200, type: "highpass" });
+      this.tone({ freq: 1320, dur: 0.07, gain: 0.11, type: "sine" });
     }
   }
 
-  /**
-   * Layered shatter: impact snap, then 7 crystalline shard pings
-   * (2.8–6.8 kHz) staggering out over ~0.35s, plus a 200ms highpass
-   * dust sprinkle as fragments settle.
-   */
+  /* ---------------------------------------------------------------- glass */
+
+  /** Layered shatter with crystalline shard pings (baked sample). */
   glass(vol = 1, pan = 0) {
     if (vol < 0.03) return;
-    this.burst({ dur: 0.11, gain: 0.42 * vol, freq: 4200, sweep: 1200, type: "highpass", pan });
-    this.tone({ freq: 2900, to: 1900, dur: 0.09, gain: 0.16 * vol, type: "triangle", pan });
-    for (let i = 0; i < 7; i++) {
-      const d = 0.025 + i * 0.042 + Math.random() * 0.03;
-      this.burst({ dur: 0.05, gain: (0.17 - i * 0.015) * vol, freq: 2800 + Math.random() * 4000, type: "bandpass", q: 6, delay: d, pan });
-      this.tone({ freq: 2600 + Math.random() * 2200, dur: 0.04, gain: 0.07 * vol, type: "sine", delay: d, pan });
+    if (!this.play("glass_shatter", vol * 0.9, pan, { wet: 0.06 })) {
+      this.burst({ dur: 0.11, gain: 0.4 * vol, freq: 4200, sweep: 1200, type: "highpass", pan });
+      this.tone({ freq: 2900, dur: 0.09, gain: 0.14 * vol, type: "triangle", pan });
     }
-    this.burst({ dur: 0.2, gain: 0.06 * vol, freq: 6200, type: "highpass", delay: 0.03, pan });
   }
 
   /** Stage-1 crack "tink": one sharp tick + a bright ringing partial. */
   glassCrack(vol = 1, pan = 0) {
     if (vol < 0.03) return;
-    this.burst({ dur: 0.045, gain: 0.28 * vol, freq: 4600, type: "highpass", pan });
-    this.tone({ freq: 3800, to: 2700, dur: 0.07, gain: 0.14 * vol, type: "sine", pan });
-    this.tone({ freq: 5600, to: 4300, dur: 0.05, gain: 0.08 * vol, type: "sine", delay: 0.015, pan });
-    this.burst({ dur: 0.03, gain: 0.08 * vol, freq: 3200, type: "bandpass", q: 5, delay: 0.02, pan });
+    if (!this.play("glass_crack", vol * 0.8, pan, {})) {
+      this.burst({ dur: 0.045, gain: 0.26 * vol, freq: 4600, type: "highpass", pan });
+      this.tone({ freq: 3600, dur: 0.07, gain: 0.12 * vol, type: "sine", pan });
+    }
   }
 
   /** Tiny crunch tick when a boot lands on shattered floor flakes. */
   glassTick(vol = 1, pan = 0) {
     if (vol < 0.03) return;
-    this.burst({ dur: 0.03, gain: 0.13 * vol, freq: 5200, type: "bandpass", q: 7, pan });
-    this.tone({ freq: 3400 + Math.random() * 1600, dur: 0.025, gain: 0.05 * vol, type: "sine", pan });
+    if (!this.play("glass_crack", vol * 0.4, pan, { rate: 1.35 })) {
+      this.burst({ dur: 0.03, gain: 0.12 * vol, freq: 5200, type: "bandpass", q: 7, pan });
+    }
   }
+
+  /* ---------------------------------------------------------------- loops */
 
   /**
    * Looped toxic-gas hiss/wind: band-passed noise whose gain follows the
    * caller's 0..1 gas proximity (0 = silent). Created lazily after unlock.
    */
   gasHiss(level: number) {
-    if (!this.ctx || !this.master || !this.noise) return;
+    if (!this.ctx || !this.sfxBus || !this.noise) return;
     if (!this.gasGain) {
       const ctx = this.ctx;
       const src = ctx.createBufferSource();
@@ -488,228 +844,431 @@ export class AudioEngine {
       src.connect(lp);
       lp.connect(lpGain);
       lpGain.connect(this.gasGain);
-      this.gasGain.connect(this.master);
+      this.gasGain.connect(this.sfxBus);
       src.start(0, 0.7);
     }
-    const v = Math.max(0, Math.min(1, level)) * 0.13;
+    const v = clamp01(level) * 0.13;
     if (Math.abs(v - this.gasLevel) < 0.008) return;
     this.gasGain.gain.setTargetAtTime(v, this.ctx.currentTime, 0.45);
     this.gasLevel = v;
   }
 
+  /** Shared persistent-loop plumbing: one looping source per named bed, gain/pan-smoothed. */
+  private loopBed(slot: string, level: number, pan: number, key: string, max = 0.5) {
+    if (!this.ctx || !this.sfxBus) return;
+    const buf = this.samples.get(slot);
+    if (!buf) return;
+    const ctx = this.ctx;
+    let bed = this.beds.get(key);
+    if (!bed) {
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+      const gain = ctx.createGain();
+      gain.gain.value = 0;
+      const p = ctx.createStereoPanner();
+      src.connect(gain);
+      gain.connect(p);
+      p.connect(this.sfxBus);
+      src.start();
+      bed = { gain, pan: p, level: 0, panVal: 99, max };
+      this.beds.set(key, bed);
+    }
+    bed.max = max;
+    const p = Math.max(-1, Math.min(1, pan));
+    const lv = clamp01(level) * max;
+    if (Math.abs(lv - bed.level) < 0.008 && Math.abs(p - bed.panVal) < 0.03) return;
+    bed.gain.gain.setTargetAtTime(lv, ctx.currentTime, 0.25);
+    bed.pan.pan.setTargetAtTime(p, ctx.currentTime, 0.2);
+    bed.level = lv;
+    bed.panVal = p;
+  }
+
+  /** Crackling fire bed (nearest burning vehicle wreck), level 0..1. */
+  fireLoop(level: number, pan = 0) {
+    this.loopBed("fire_loop", level, pan, "fire", 0.5);
+  }
+
+  /** Supply-crate hum bed (nearest unopened crate), level 0..1. */
+  crateHum(level: number, pan = 0) {
+    this.loopBed("crate_hum", level, pan, "crate", 0.35);
+  }
+
+  /* ------------------------------------------------------- infil beds */
+
+  /** Cargo-bay interior drone while the intro cinematic plays. */
+  planeInterior(level: number) {
+    this.loopBed("plane_interior_loop", level, 0, "planeIn", 0.5);
+  }
+
+  /** External turboprop wash; driven by distance to the transport. */
+  planeExterior(level: number) {
+    this.loopBed("plane_exterior_loop", level, 0, "planeOut", 0.55);
+  }
+
+  /** Ram-air canopy canvas flutter while under canopy. */
+  chuteFlutter(level: number) {
+    this.loopBed("chute_flutter_loop", level, 0, "flutter", 0.4);
+  }
+
+  /**
+   * Freefall wind rush: gain + lowpass cutoff both track the real sink
+   * speed, so a dive screams and a glide just breathes.
+   */
+  skydiveWind(level: number, cutoffHz = 900) {
+    if (!this.ctx || !this.sfxBus) return;
+    const buf = this.samples.get("skydive_wind_loop");
+    if (!buf) return;
+    const ctx = this.ctx;
+    if (!this.windGain) {
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+      const f = ctx.createBiquadFilter();
+      f.type = "lowpass";
+      f.frequency.value = cutoffHz;
+      f.Q.value = 0.4;
+      const g = ctx.createGain();
+      g.gain.value = 0;
+      src.connect(f);
+      f.connect(g);
+      g.connect(this.sfxBus);
+      src.start();
+      this.windGain = g;
+      this.windFilter = f;
+    }
+    const lv = clamp01(level) * 0.6;
+    if (Math.abs(lv - this.windLevel) > 0.01) {
+      this.windGain.gain.setTargetAtTime(lv, ctx.currentTime, 0.12);
+      this.windLevel = lv;
+    }
+    this.windFilter?.frequency.setTargetAtTime(Math.max(240, Math.min(4200, cutoffHz)), ctx.currentTime, 0.15);
+  }
+
+  /** Rear ramp hydraulics driving down (intro cinematic). */
+  rampHydraulic() {
+    if (!this.play("ramp_hydraulic", 0.9, 0, {})) {
+      this.burst({ dur: 0.5, gain: 0.16, freq: 900, type: "bandpass", q: 6 });
+    }
+  }
+
+  /** Green-light jump klaxon. */
+  jumpHorn() {
+    if (!this.play("jump_horn", 1, 0, {})) {
+      this.tone({ freq: 430, dur: 0.8, gain: 0.22, type: "square" });
+    }
+  }
+
+  /** Canopy inflation snap-whhoosh on deploy / re-deploy. */
+  chuteOpen() {
+    if (!this.play("chute_open", 0.95, 0, {})) {
+      this.burst({ dur: 0.3, gain: 0.4, freq: 1200, type: "bandpass" });
+    }
+  }
+
+  /** Harness release click-snap when cutting the canopy away (C). */
+  chuteCut() {
+    if (!this.play("chute_cut", 0.9, 0, {})) {
+      this.burst({ dur: 0.05, gain: 0.3, freq: 2600, type: "highpass" });
+    }
+  }
+
+  /** Detention gate buzzer klaxon (duel start). */
+  arenaBuzzer() {
+    if (!this.play("arena_buzzer", 1, 0, {})) {
+      this.burst({ dur: 0.5, gain: 0.35, freq: 620, type: "bandpass", q: 1.6 });
+    }
+  }
+
+  /** Duel victory percussion sting. */
+  arenaWin() {
+    if (!this.play("arena_win", 1, 0, {})) {
+      this.burst({ dur: 0.4, gain: 0.4, freq: 200, type: "lowpass" });
+    }
+  }
+
+  /** Sixth Sense off-screen threat pulse (directional, deliberately quiet). */
+  alertSense(pan = 0) {
+    if (!this.play("alert_sense", 0.5, pan, {})) {
+      this.burst({ dur: 0.18, gain: 0.12, freq: 210, type: "bandpass", q: 1.2 });
+    }
+  }
+
+  /** Bio-Scanner sweep pulse (every 2.4 s cycle while raised). */
+  scannerSweep() {
+    if (!this.play("scanner_sweep", 0.55, 0, {})) {
+      this.burst({ dur: 0.12, gain: 0.1, freq: 720, type: "bandpass", q: 2.5 });
+    }
+  }
+
+  /** Bio-Scanner contact chirp (twin rising blip). */
+  scannerPing() {
+    if (!this.play("scanner_ping", 0.7, 0, {})) {
+      this.burst({ dur: 0.1, gain: 0.16, freq: 1560, type: "bandpass", q: 4 });
+    }
+  }
+
+  /** Silent Step activation inhale/whoosh. */
+  silentStepOn() {
+    if (!this.play("silent_step_on", 0.8, 0, {})) {
+      this.burst({ dur: 0.35, gain: 0.18, freq: 320, type: "bandpass", q: 0.8 });
+    }
+  }
+
+  /** Interceptor Pod tripod click-lock. */
+  podDeploy() {
+    if (!this.play("pod_deploy", 0.85, 0, {})) {
+      this.burst({ dur: 0.08, gain: 0.25, freq: 1500, type: "bandpass", q: 2 });
+    }
+  }
+
+  /** Interceptor Pod mid-air zap (positional). */
+  podIntercept(vol = 0.8, pan = 0) {
+    if (!this.play("pod_intercept", vol, pan, {})) {
+      this.burst({ dur: 0.1, gain: 0.3 * vol, freq: 2600, type: "highpass" });
+    }
+  }
+
+  /** Munitions Crate heavy steel thud. */
+  crateDeploy() {
+    if (!this.play("crate_deploy", 0.9, 0, {})) {
+      this.burst({ dur: 0.25, gain: 0.4, freq: 180, type: "lowpass" });
+    }
+  }
+
+  /** Urgent metallic chirp: arena closed / surge disabled. */
+  redeployAlert() {
+    if (!this.play("redeploy_alert", 0.95, 0, {})) {
+      this.burst({ dur: 0.3, gain: 0.3, freq: 1800, type: "bandpass", q: 3 });
+    }
+  }
+
+  /** Self-revive syringe hold loop (hiss + heartbeat bed), on/off. */
+  setSelfRevive(on: boolean) {
+    this.loopBed("self_revive_loop", on ? 1 : 0, 0, "revive", 0.55);
+  }
+
+  /** Crisp cash-bundle rustle + chime (own pickup). */
+  cashPickup() {
+    if (!this.play("cash_pickup", 0.9, 0, {})) {
+      this.burst({ dur: 0.14, gain: 0.3, freq: 3200, type: "highpass" });
+    }
+  }
+
+  /** Buy Station terminal confirm (double-beep + latch). */
+  buyConfirm() {
+    if (!this.play("buy_confirm", 0.9, 0, {})) {
+      this.burst({ dur: 0.12, gain: 0.25, freq: 1900, type: "bandpass", q: 6 });
+    }
+  }
+
+  /** Contract radio accept (static burst + tactical tone). */
+  contractAccept() {
+    if (!this.play("contract_accept", 0.95, 0, {})) {
+      this.burst({ dur: 0.2, gain: 0.3, freq: 1500, type: "bandpass", q: 1.2 });
+    }
+  }
+
+  /** Contract payout confirmation chord. */
+  contractComplete() {
+    if (!this.play("contract_complete", 0.95, 0, {})) {
+      this.burst({ dur: 0.4, gain: 0.25, freq: 500, type: "bandpass", q: 1.5 });
+    }
+  }
+
+  /** Twin-jet doppler flyby roar (vol/pan from the strike corridor). */
+  jetFlyby(vol = 1, pan = 0, dist = 0) {
+    if (!this.play("jet_flyby", vol, pan, { dist })) {
+      this.burst({ dur: 1.6, gain: 0.4 * vol, freq: 700, type: "bandpass", q: 0.8, pan });
+    }
+  }
+
+  /** Rotary cannon BRRRT + valley thunder (vol/pan from the impacts). */
+  airstrikeBrrrt(vol = 1, pan = 0, dist = 0) {
+    if (!this.play("airstrike_brrrt", vol, pan, { dist })) {
+      this.burst({ dur: 0.9, gain: 0.5 * vol, freq: 240, type: "lowpass", pan });
+    }
+  }
+
+  /** Throwing-knife release (own throw, full volume). */
+  knifeThrow() {
+    if (!this.play("knife_throw", 1, 0, {})) {
+      this.burst({ dur: 0.16, gain: 0.3, freq: 2100, type: "bandpass", q: 1.2 });
+    }
+  }
+
+  /** Wet blade-into-flesh thud (vol/pan from the hit point). */
+  knifeImpactFlesh(vol = 1, pan = 0, dist = 0) {
+    if (!this.play("knife_impact_flesh", vol, pan, { dist })) {
+      this.burst({ dur: 0.12, gain: 0.4 * vol, freq: 380, pan });
+    }
+  }
+
+  /** Metallic ricochet/embed ting off a hard surface. */
+  knifeImpactHard(vol = 1, pan = 0, dist = 0) {
+    if (!this.play("knife_impact_hard", vol, pan, { dist })) {
+      this.burst({ dur: 0.2, gain: 0.3 * vol, freq: 3800, type: "bandpass", q: 8, pan });
+    }
+  }
+
+  /** Quiet steel shing when a knife is recovered off the ground. */
+  knifePickup() {
+    if (!this.play("knife_pickup", 0.8, 0, {})) {
+      this.burst({ dur: 0.1, gain: 0.18, freq: 5200, type: "bandpass", q: 9 });
+    }
+  }
+
+  /** Gun-butt / blade swing whoosh. */
+  meleeSwing() {
+    if (!this.play("melee_swing", 0.95, 0, {})) {
+      this.burst({ dur: 0.16, gain: 0.3, freq: 800, type: "lowpass" });
+    }
+  }
+
+  /** Blunt stock crunch on melee impact (own hit or nearby). */
+  meleeHit(vol = 1, pan = 0, dist = 0) {
+    if (!this.play("melee_hit", vol, pan, { dist })) {
+      this.burst({ dur: 0.18, gain: 0.5 * vol, freq: 300, pan });
+    }
+  }
+
+  /** Weighty infil touchdown: boots, dirt/concrete and gear rattle. */
+  landHeavy(vol = 1, pan = 0, dist = 0) {
+    if (!this.play("land_heavy", vol, pan, { dist })) {
+      this.burst({ dur: 0.2, gain: 0.32 * vol, freq: 420, pan });
+    }
+  }
+
+  /* ---------------------------------------------------------------- doors */
+
   /** Sprint-burst door: wood crack + latch snap. */
   doorBurst(pan = 0) {
-    this.burst({ dur: 0.16, gain: 0.5, freq: 900, sweep: 220, pan });
-    this.tone({ freq: 140, to: 55, dur: 0.14, gain: 0.35, type: "triangle", pan });
-    this.burst({ dur: 0.05, gain: 0.28, freq: 2800, type: "highpass", delay: 0.02, pan });
+    if (!this.play("door_bash", 0.9, pan, { combat: true })) {
+      this.burst({ dur: 0.16, gain: 0.45, freq: 900, sweep: 220, pan });
+      this.burst({ dur: 0.05, gain: 0.25, freq: 2800, type: "highpass", delay: 0.02, pan });
+    }
   }
 
   /** Quiet hinge sweep when a door is eased open/closed (not when bashed). */
   doorCreak(vol = 0.8, pan = 0, steel = false) {
-    this.burst({ dur: 0.34, gain: 0.1 * vol, freq: steel ? 900 : 480, sweep: steel ? 1500 : 300, type: "bandpass", q: 7, pan });
-    this.tone({ freq: steel ? 210 : 130, to: steel ? 150 : 95, dur: 0.3, gain: 0.05 * vol, type: "sine", pan });
+    if (!this.play("door_open", vol * 0.55, pan, { rate: steel ? 1.06 : 0.94 })) {
+      this.burst({ dur: 0.34, gain: 0.09 * vol, freq: steel ? 900 : 480, sweep: steel ? 1500 : 300, type: "bandpass", q: 7, pan });
+    }
   }
 
   /** Bullet/explosion strike on a door: woody thock-crack or hollow steel clang. */
   doorHit(steel: boolean, vol = 1, pan = 0) {
     if (steel) {
-      this.tone({ freq: 430, to: 170, dur: 0.16, gain: 0.3 * vol, type: "square", pan });
-      this.burst({ dur: 0.14, gain: 0.16 * vol, freq: 2400, type: "bandpass", q: 3, pan });
-      this.burst({ dur: 0.05, gain: 0.3 * vol, freq: 3200, type: "highpass", pan });
+      this.tone({ freq: 210, dur: 0.14, gain: 0.24 * vol, type: "square", pan });
+      this.burst({ dur: 0.14, gain: 0.14 * vol, freq: 2400, type: "bandpass", q: 3, pan });
+      this.burst({ dur: 0.05, gain: 0.26 * vol, freq: 3200, type: "highpass", pan });
     } else {
-      this.tone({ freq: 150, to: 68, dur: 0.11, gain: 0.34 * vol, type: "triangle", pan });
-      this.burst({ dur: 0.09, gain: 0.4 * vol, freq: 750, sweep: 260, pan });
-      this.burst({ dur: 0.04, gain: 0.22 * vol, freq: 2600, type: "highpass", pan });
+      this.tone({ freq: 110, dur: 0.1, gain: 0.3 * vol, type: "triangle", pan });
+      this.burst({ dur: 0.09, gain: 0.36 * vol, freq: 750, sweep: 260, pan });
+      this.burst({ dur: 0.04, gain: 0.2 * vol, freq: 2600, type: "highpass", pan });
     }
   }
 
   /** Latch kick: a closed door rattled ajar by a near-lock hit. */
   doorKick(vol = 0.9, pan = 0) {
-    this.burst({ dur: 0.13, gain: 0.42 * vol, freq: 520, sweep: 180, pan });
-    this.tone({ freq: 95, to: 55, dur: 0.12, gain: 0.3 * vol, type: "triangle", pan });
+    this.burst({ dur: 0.13, gain: 0.38 * vol, freq: 520, sweep: 180, pan });
+    this.tone({ freq: 85, dur: 0.12, gain: 0.28 * vol, type: "triangle", pan });
   }
 
   /** Door blown off its hinges: frame crack, slab crash, debris ticks. */
   doorCrunch(vol = 1, pan = 0) {
-    this.burst({ dur: 0.5, gain: 0.75 * vol, freq: 340, sweep: 90, pan });
-    this.tone({ freq: 78, to: 30, dur: 0.42, gain: 0.5 * vol, type: "triangle", pan });
-    this.burst({ dur: 0.08, gain: 0.4 * vol, freq: 2400, type: "highpass", pan });
-    this.burst({ dur: 0.06, gain: 0.22 * vol, freq: 3000, type: "highpass", delay: 0.16, pan });
-    this.burst({ dur: 0.06, gain: 0.14 * vol, freq: 3400, type: "highpass", delay: 0.3, pan });
-  }
-
-  heal() {
-    this.tone({ freq: 440, dur: 0.18, gain: 0.14 });
-    this.tone({ freq: 660, dur: 0.25, gain: 0.14, delay: 0.1 });
-  }
-
-  warning() {
-    this.tone({ freq: 520, dur: 0.18, gain: 0.16, type: "square" });
-    this.tone({ freq: 520, dur: 0.18, gain: 0.16, type: "square", delay: 0.28 });
-  }
-
-  victory() {
-    [523, 659, 784, 1047, 784, 1047].forEach((f, i) =>
-      this.tone({ freq: f, dur: i === 5 ? 0.8 : 0.22, gain: 0.2, type: "triangle", delay: i * 0.15 }),
-    );
-  }
-
-  defeat() {
-    [392, 330, 262, 196].forEach((f, i) => this.tone({ freq: f, dur: 0.4, gain: 0.18, type: "triangle", delay: i * 0.25 }));
-  }
-
-  /** squad-wipe / eliminated sting: three descending pulses */
-  stinger() {
-    this.tone({ freq: 220, dur: 0.16, gain: 0.2, type: "triangle" });
-    this.tone({ freq: 196, dur: 0.16, gain: 0.2, type: "triangle", delay: 0.15 });
-    this.tone({ freq: 147, dur: 0.45, gain: 0.22, type: "triangle", delay: 0.3 });
-  }
-
-  plane() {
-    for (const freq of [58, 61.5, 118]) {
-      this.tone({ freq, to: freq * 0.82, dur: 6, gain: freq > 100 ? 0.035 : 0.09, type: "sawtooth" });
+    if (!this.play("door_bash", vol * 0.95, pan, { rate: 0.82, combat: true })) {
+      this.burst({ dur: 0.5, gain: 0.65 * vol, freq: 340, sweep: 90, pan });
     }
-    this.burst({ dur: 6, gain: 0.06, freq: 320 });
+    this.burst({ dur: 0.4, gain: 0.3 * vol, freq: 300, sweep: 90, pan });
   }
 
-  private makeEngineVoice(): EngineVoice {
-    const ctx = this.ctx!;
-    const osc = ctx.createOscillator();
-    osc.type = "sawtooth";
-    osc.frequency.value = 55;
-    const osc2 = ctx.createOscillator();
-    osc2.type = "sine"; // smooth octave, no buzzy harmonic edge
-    osc2.frequency.value = 110;
-    const sub = ctx.createOscillator();
-    sub.type = "sine";
-    sub.frequency.value = 28;
-    // slow detune wander so the note sounds mechanical, not digital
-    const lfo = ctx.createOscillator();
-    lfo.type = "sine";
-    lfo.frequency.value = 7.3;
-    const lfoGain = ctx.createGain();
-    lfoGain.gain.value = 2; // barely-there mechanical wander (more = ear-itch warble)
-    lfo.connect(lfoGain);
-    lfoGain.connect(osc.detune);
-    lfoGain.connect(osc2.detune);
+  /* ------------------------------------------------------------- vehicles */
 
-    const mix = ctx.createGain();
-    mix.gain.value = 0.5;
-    const sawGain = ctx.createGain();
-    sawGain.gain.value = 0.22; // saw kept faint under the sine body
-    const g2 = ctx.createGain();
-    g2.gain.value = 0.18;
-    const subGain = ctx.createGain();
-    subGain.gain.value = 0.85;
-    osc.connect(sawGain);
-    sawGain.connect(mix);
-    osc2.connect(g2);
-    g2.connect(mix);
-    sub.connect(subGain);
-    subGain.connect(mix);
-
-    // main lowpass, then two fixed formants for the chesty engine growl
-    const filter = ctx.createBiquadFilter();
-    filter.type = "lowpass";
-    filter.frequency.value = 420;
-    filter.Q.value = 1.1;
-    const formant = (freq: number, q: number, gainDb: number) => {
-      const f = ctx.createBiquadFilter();
-      f.type = "peaking";
-      f.frequency.value = freq;
-      f.Q.value = q;
-      f.gain.value = gainDb;
-      return f;
-    };
-    const f1 = formant(320, 1.0, 1.5);
-    const f2 = formant(700, 1.4, 0.8);
-
-    // two saturation stages for exhaust grit: soft tanh body, then a harder
-    // clip that only bites at high RPM/load
-    const shaper = ctx.createWaveShaper();
-    const curve = new Float32Array(256);
-    for (let i = 0; i < 256; i++) {
-      const x = (i / 128) - 1;
-      curve[i] = Math.tanh(1.0 * x) * 0.7;
+  /** Car door slam (enter/exit). */
+  carDoor(vol = 1, pan = 0) {
+    if (!this.play("car_door", vol * 0.85, pan, {})) {
+      this.burst({ dur: 0.09, gain: 0.3 * vol, freq: 300, pan });
     }
-    shaper.curve = curve;
-    shaper.oversample = "2x";
-    const shaper2 = ctx.createWaveShaper();
-    const curve2 = new Float32Array(256);
-    for (let i = 0; i < 256; i++) {
-      const x = (i / 128) - 1;
-      curve2[i] = Math.tanh(2.4 * x) * 0.85;
-    }
-    shaper2.curve = curve2;
-    shaper2.oversample = "2x";
+  }
 
+  /** Hard vehicle impact. */
+  carCrash(vol = 1, pan = 0) {
+    if (!this.play("car_crash", Math.min(1, vol) * 0.9, pan, { combat: true })) {
+      this.burst({ dur: 0.25, gain: 0.5 * vol, freq: 500, sweep: 120, pan });
+      this.burst({ dur: 0.12, gain: 0.3 * vol, freq: 3000, type: "highpass", pan });
+    }
+  }
+
+  /** Supply crate lid thrown open. */
+  crateOpen(vol = 1, pan = 0) {
+    if (!this.play("crate_open", vol * 0.9, pan, { wet: 0.05 })) {
+      this.burst({ dur: 0.12, gain: 0.3 * vol, freq: 600, sweep: 200, pan });
+      this.burst({ dur: 0.05, gain: 0.2 * vol, freq: 2400, type: "highpass", delay: 0.03, pan });
+    }
+  }
+
+  private ensureVoice(idx: number): EngineVoice | null {
+    if (!this.ctx || !this.vehBus) return null;
+    let v = idx === 0 ? this.engOwn : this.engFar;
+    if (v) return v;
+    const ctx = this.ctx;
     const gain = ctx.createGain();
     gain.gain.value = 0;
     const pan = ctx.createStereoPanner();
-    mix.connect(filter);
-    filter.connect(f1);
-    f1.connect(f2);
-    f2.connect(shaper);
-    shaper.connect(shaper2);
-    shaper2.connect(gain);
-
-
-    // exhaust bark: looped noise through a bandpass, level follows load
-    const noiseSrc = (offset: number) => {
-      const src = ctx.createBufferSource();
-      src.buffer = this.noise;
-      src.loop = true;
-      src.start(0, offset);
-      return src;
-    };
-    const exhaustFilter = ctx.createBiquadFilter();
-    exhaustFilter.type = "bandpass";
-    exhaustFilter.frequency.value = 400;
-    exhaustFilter.Q.value = 0.9;
-    const exhaust = ctx.createGain();
-    exhaust.gain.value = 0;
-    noiseSrc(0.3).connect(exhaustFilter);
-    exhaustFilter.connect(exhaust);
-    exhaust.connect(mix);
-
-    // wind/road rush, bypasses the saturation but follows voice volume
-    const windFilter = ctx.createBiquadFilter();
-    windFilter.type = "lowpass";
-    windFilter.frequency.value = 420;
-    const wind = ctx.createGain();
-    wind.gain.value = 0;
-    noiseSrc(1.1).connect(windFilter);
-    windFilter.connect(wind);
-    wind.connect(gain);
-
-    // decel/gear-shift pops plug in here
+    gain.connect(pan);
+    pan.connect(this.vehBus);
     const crackle = ctx.createGain();
     crackle.gain.value = 1;
     crackle.connect(gain);
-
-    // tire screech: looped noise through a resonant bandpass, driven by the
-    // lateral-slip amount (handbrake drifts); shares the voice pan bus
-    const screechFilter = ctx.createBiquadFilter();
-    screechFilter.type = "bandpass";
-    screechFilter.frequency.value = 900;
-    screechFilter.Q.value = 3.2;
-    const screechGain = ctx.createGain();
-    screechGain.gain.value = 0;
-    noiseSrc(0.7).connect(screechFilter);
-    screechFilter.connect(screechGain);
-
-    gain.connect(pan);
-    screechGain.connect(pan);
-    pan.connect(this.master!);
-    osc.start();
-    osc2.start();
-    sub.start();
-    lfo.start();
-    return {
-      osc, osc2, sub, subGain, mix, filter, exhaustFilter, exhaust, windFilter, wind, crackle, gain, pan,
-      screechFilter, screechGain,
-      eng01: 0.22, gear: 1, prevLoad: 0, crackleUntil: 0, lastVol: 0,
+    v = {
+      gain, pan, crackle,
+      idle: null, rev: null, atv: null, skid: null, skidPan: null,
+      kind: "",
+      eng01: 0.22, gear: 1, prevLoad: 0, crackleUntil: 0, dipUntil: 0, lastVol: 0,
     };
+    if (idx === 0) this.engOwn = v;
+    else this.engFar = v;
+    return v;
+  }
+
+  private startEngineLoop(v: EngineVoice, which: "idle" | "rev" | "atv" | "skid") {
+    if (v[which] || !this.ctx) return;
+    const slot = which === "idle" ? "suv_idle" : which === "rev" ? "suv_rev" : which === "atv" ? "atv_loop" : "tire_skid";
+    const buf = this.samples.get(slot);
+    if (!buf || !this.vehBus) return;
+    const ctx = this.ctx;
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.loop = true;
+    const g = ctx.createGain();
+    g.gain.value = 0;
+    if (which === "skid") {
+      const p = ctx.createStereoPanner();
+      src.connect(g);
+      g.connect(p);
+      p.connect(this.vehBus);
+      v.skidPan = p;
+    } else {
+      src.connect(g);
+      g.connect(v.gain);
+    }
+    src.start();
+    v[which] = { src, g };
+  }
+
+  private stopEngineLoops(v: EngineVoice) {
+    for (const which of ["idle", "rev", "atv"] as const) {
+      const sv = v[which];
+      if (sv) {
+        try {
+          sv.src.stop();
+        } catch {
+          /* already stopped */
+        }
+        v[which] = null;
+      }
+    }
   }
 
   /** Short exhaust pop through the voice's own pan/volume path. */
@@ -734,36 +1293,45 @@ export class AudioEngine {
   }
 
   /**
-   * Continuous buggy engine. `speed01` is road speed 0..1 (≈ ÷19 m/s);
-   * `load` is throttle 0..1. Gears subdivide the speed range, so pitch
-   * climbs within each gear and drops at shift points like a real car.
-   * voice 0 = the player's own vehicle, voice 1 = nearest heard vehicle.
+   * Sample-loop vehicle engine (no oscillators). `speed01` is road speed
+   * 0..1 (≈ ÷19 m/s); `load` is throttle 0..1. SUVs crossfade the idle and
+   * rev loops by load; ATVs run their pop-train loop. Four gear bands map
+   * to playback-rate shifts (0.90→1.30) with a shift dip. Voice 0 = the
+   * player's own vehicle, voice 1 = nearest heard vehicle.
    */
-  engine(speed01: number, vol: number, pan = 0, voice = 0, load = 0) {
-    if (!this.ctx || !this.master) return;
-    let v = voice === 0 ? this.engOwn : this.engFar;
-    if (!v) {
-      v = this.makeEngineVoice();
-      if (voice === 0) this.engOwn = v;
-      else this.engFar = v;
+  engine(speed01: number, vol: number, pan = 0, voice = 0, load = 0, kind: "suv" | "atv" = "suv") {
+    if (!this.ctx || !this.vehBus) return;
+    const v = this.ensureVoice(voice);
+    if (!v) return;
+    if (v.kind !== kind) {
+      this.stopEngineLoops(v);
+      v.kind = kind;
     }
-    const s = Math.max(0, Math.min(1, speed01));
-    const ld = Math.max(0, Math.min(1, load));
+    if (kind === "atv") this.startEngineLoop(v, "atv");
+    else {
+      this.startEngineLoop(v, "idle");
+      this.startEngineLoop(v, "rev");
+    }
+    const s = clamp01(speed01);
+    const ld = clamp01(load);
     const t = this.ctx.currentTime;
 
-    // gear bands over speed01; RPM sweeps 0.22..1 inside each gear
-    const edges = [0, 0.16, 0.34, 0.54, 0.76, 1.05];
-    let gear = 5;
+    // gear bands over speed01; rate sweeps 0.90..1.30 inside each gear
+    const edges = [0, 0.22, 0.45, 0.7, 1.05];
+    let gear = 4;
     for (let i = 1; i < edges.length; i++) {
       if (s < edges[i]) {
         gear = i;
         break;
       }
     }
-    const frac = Math.max(0, Math.min(1, (s - edges[gear - 1]) / (edges[gear] - edges[gear - 1])));
+    const frac = clamp01((s - edges[gear - 1]) / (edges[gear] - edges[gear - 1]));
     const target = 0.22 + 0.78 * frac;
     v.eng01 += (target - v.eng01) * (target > v.eng01 ? 0.14 : 0.09); // falls a touch slower: shift feel
-    if (gear > v.gear && ld > 0.25 && Math.random() < 0.35) this.pop(v, 0.3); // shift bark
+    if (gear > v.gear && ld > 0.25) {
+      v.dipUntil = t + 0.14; // gear-shift pitch dip
+      if (Math.random() < 0.35) this.pop(v, 0.3); // shift bark
+    }
     v.gear = gear;
 
     // lifting off the throttle at revs -> exhaust crackle for a second
@@ -775,47 +1343,101 @@ export class AudioEngine {
     if (t < v.crackleUntil && Math.random() < 0.012) this.pop(v, 0.4);
 
     const e = v.eng01;
-    const f = 30 + e * 122; // ≈57 Hz idle burble → ≈152 Hz at the redline (deep, not buzzy)
-    v.osc.frequency.setTargetAtTime(f, t, 0.05);
-    v.osc2.frequency.setTargetAtTime(f * 2.003, t, 0.05);
-    v.sub.frequency.setTargetAtTime(f * 0.5, t, 0.05);
-    v.subGain.gain.setTargetAtTime(0.85 - e * 0.3, t, 0.1);
-    v.filter.frequency.setTargetAtTime(260 + e * 620 + ld * 160, t, 0.07);
-    v.exhaustFilter.frequency.setTargetAtTime(180 + e * 320, t, 0.1);
-    v.exhaust.gain.setTargetAtTime(0.015 + e * 0.035 + ld * 0.07, t, 0.09);
-    v.windFilter.frequency.setTargetAtTime(300 + s * 450, t, 0.15);
-    v.wind.gain.setTargetAtTime(s * s * 0.16, t, 0.15);
-    v.gain.gain.setTargetAtTime(Math.max(0, vol) * (0.13 + e * 0.07 + ld * 0.02), t, 0.09);
-    v.pan.pan.setTargetAtTime(Math.max(-1, Math.min(1, pan)), t, 0.1);
+    let rate = 0.9 + frac * 0.4;
+    if (t < v.dipUntil) rate *= 0.88;
+    if (kind === "atv") {
+      if (v.atv) {
+        v.atv.src.playbackRate.setTargetAtTime(rate * (0.95 + ld * 0.1), t, 0.06);
+        v.atv.g.gain.setTargetAtTime(0.55 + ld * 0.3, t, 0.09);
+      }
+    } else {
+      // dual-loop crossfade: idle bed gives way to the rev loop under load
+      const revShare = clamp01(ld * 0.85 + s * 0.25);
+      if (v.idle) {
+        v.idle.src.playbackRate.setTargetAtTime(rate * 0.92, t, 0.06);
+        v.idle.g.gain.setTargetAtTime((1 - revShare) * 0.85, t, 0.09);
+      }
+      if (v.rev) {
+        v.rev.src.playbackRate.setTargetAtTime(rate * 1.02, t, 0.06);
+        v.rev.g.gain.setTargetAtTime(revShare * 0.9 + 0.04, t, 0.09);
+      }
+    }
+    v.gain.gain.setTargetAtTime(Math.max(0, vol) * (0.5 + e * 0.12 + ld * 0.06), t, 0.09);
+    const p = Math.max(-1, Math.min(1, pan));
+    v.pan.pan.setTargetAtTime(p, t, 0.1);
+    if (v.skidPan) v.skidPan.pan.setTargetAtTime(p, t, 0.1);
     v.lastVol = Math.max(0, vol);
-    if (Math.max(0, vol) <= 0.001) v.screechGain.gain.setTargetAtTime(0, t, 0.08);
+    if (Math.max(0, vol) <= 0.001 && v.skid) v.skid.g.gain.setTargetAtTime(0, t, 0.08);
   }
 
   /**
-   * Tire screech for handbrake drifts. `amount` 0..1 is the lateral-slip
+   * Tire skid loop for handbrake drifts. `amount` 0..1 is the lateral-slip
    * amount; voice 0 = own vehicle (driver), voice 1 = nearest heard vehicle.
    */
   screech(amount: number, vol: number, pan = 0, voice = 0) {
-    if (!this.ctx || !this.master) return;
-    let v = voice === 0 ? this.engOwn : this.engFar;
-    if (!v) {
-      v = this.makeEngineVoice();
-      if (voice === 0) this.engOwn = v;
-      else this.engFar = v;
-    }
+    if (!this.ctx || !this.vehBus) return;
+    const v = this.ensureVoice(voice);
+    if (!v) return;
+    this.startEngineLoop(v, "skid");
     const t = this.ctx.currentTime;
-    const a = Math.max(0, Math.min(1, amount));
-    v.screechFilter.frequency.setTargetAtTime(650 + a * 750, t, 0.06);
-    v.screechGain.gain.setTargetAtTime(a * a * Math.max(0, vol) * 0.2, t, 0.07);
-    v.pan.pan.setTargetAtTime(Math.max(-1, Math.min(1, pan)), t, 0.1);
+    const a = clamp01(amount);
+    if (v.skid) {
+      v.skid.src.playbackRate.setTargetAtTime(0.9 + a * 0.3, t, 0.08);
+      v.skid.g.gain.setTargetAtTime(a * a * Math.max(0, vol) * 0.5, t, 0.07);
+    }
+    if (v.skidPan) v.skidPan.pan.setTargetAtTime(Math.max(-1, Math.min(1, pan)), t, 0.1);
   }
 
-  /** Starter motor cranking, then the engine catches with a flare and a pop. */
+  /** Car door slam, then starter cranking that catches with a flare. */
   ignition() {
-    this.tone({ freq: 46, to: 68, dur: 0.55, gain: 0.13, type: "square" });
-    this.burst({ dur: 0.5, gain: 0.07, freq: 520, sweep: 260, type: "bandpass", q: 1.1 });
-    this.tone({ freq: 80, to: 155, dur: 0.4, gain: 0.12, type: "triangle", delay: 0.52 });
-    this.burst({ dur: 0.09, gain: 0.08, freq: 1200, type: "highpass", delay: 0.54 });
-    this.tone({ freq: 66, to: 50, dur: 0.85, gain: 0.12, type: "triangle", delay: 0.6 });
+    this.carDoor(0.9, 0);
+    this.burst({ dur: 0.5, gain: 0.06, freq: 520, type: "bandpass", q: 1.1 });
+    this.tone({ freq: 72, dur: 0.4, gain: 0.1, type: "triangle", delay: 0.52 });
+    this.burst({ dur: 0.09, gain: 0.07, freq: 1200, type: "highpass", delay: 0.54 });
+  }
+
+  /* ------------------------------------------------------------ UI tones */
+
+  heal() {
+    this.tone({ freq: 440, dur: 0.18, gain: 0.13 });
+    this.tone({ freq: 660, dur: 0.25, gain: 0.13, delay: 0.1 });
+  }
+
+  warning() {
+    this.tone({ freq: 520, dur: 0.18, gain: 0.15, type: "square" });
+    this.tone({ freq: 520, dur: 0.18, gain: 0.15, type: "square", delay: 0.28 });
+  }
+
+  victory() {
+    [523, 659, 784, 1047, 784, 1047].forEach((f, i) =>
+      this.tone({ freq: f, dur: i === 5 ? 0.8 : 0.22, gain: 0.19, type: "triangle", delay: i * 0.15 }),
+    );
+  }
+
+  defeat() {
+    [392, 330, 262, 196].forEach((f, i) => this.tone({ freq: f, dur: 0.4, gain: 0.17, type: "triangle", delay: i * 0.25 }));
+  }
+
+  /** Distant cargo-plane pass: washed noise + a fixed low drone. */
+  plane() {
+    if (!this.ctx || !this.noise || !this.enabled || !this.sfxBus) return;
+    const ctx = this.ctx;
+    const t = ctx.currentTime;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noise;
+    src.loop = true;
+    const lp = ctx.createBiquadFilter();
+    lp.type = "lowpass";
+    lp.frequency.value = 240;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.11, t + 2.2);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 6);
+    src.connect(lp);
+    lp.connect(g);
+    g.connect(this.sfxBus);
+    src.start(t, Math.random());
+    src.stop(t + 6.1);
+    this.tone({ freq: 56, dur: 6, gain: 0.04, type: "triangle" });
   }
 }

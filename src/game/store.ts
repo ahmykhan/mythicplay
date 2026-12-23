@@ -2,7 +2,7 @@ import type { Profile } from "./accounts";
 import type { OpticId, WeaponId } from "./config";
 import type { FriendEntry } from "./friends";
 import type { Loadout } from "./loadout";
-import type { FriendPresenceState, LobbyPlayer, MatchMode, Nade } from "./types";
+import type { FriendPresenceState, LobbyPlayer, MatchMode, Nade, TacticalId } from "./types";
 
 export type Phase = "auth" | "menu" | "lobby" | "playing" | "paused" | "results";
 
@@ -30,6 +30,10 @@ export interface Results {
   field: number;
   kills: number;
   headshots: number;
+  damage: number;
+  breaks: number;
+  platesUsed: number;
+  loadoutName: string;
   accuracy: number;
   time: number;
   lines: [string, number][];
@@ -69,7 +73,7 @@ export interface Settings {
   autoFire: boolean;
   /** tap Shift to toggle sprint lock instead of always holding Shift */
   sprintLock: boolean;
-  /** sprinting forward engages tactical sprint automatically (Warzone-style) */
+  /** sprinting forward engages tactical sprint automatically (Battle-royale-style) */
   autoTac: boolean;
   /** voice chat: keep the mic live instead of push-to-talk (hold V) */
   openMic: boolean;
@@ -80,9 +84,27 @@ export interface Settings {
   brMode: "solos" | "duos";
   /** Resurgence: eliminated fighters redeploy after 12s in the early circles */
   resurgence: boolean;
+  /** match variant: BATTLE ROYALE (Detention Arena) or SURGE REDEPLOY (8s drops) */
+  variant: "br" | "surge";
+  /** master volume 0..1 */
+  volMaster: number;
+  /** effects (SFX bus) volume 0..1 */
+  volSfx: number;
+  /** vehicle bus volume 0..1 */
+  volVeh: number;
+  /** master-bus EQ preset */
+  audioPreset: "boost_high" | "balanced";
+  /** quick mute (key 0), independent of the Sound switch */
+  muted: boolean;
+  /** skip the cargo-bay intro and drop straight into the flight chase */
+  quickDrop: boolean;
+  /** Sixth Sense: amber edge pulse for off-screen aiming threats (default on) */
+  sixthSense: boolean;
+  /** visual preset: gritty tactical grade (default) or classic bright */
+  visual: "gritty" | "bright";
 }
 
-export type PopKind = "armor" | "elim" | "head" | "long" | "multi" | "info";
+export type PopKind = "armor" | "elim" | "head" | "long" | "multi" | "info" | "silent" | "melee" | "cash" | "downed";
 
 export interface VoicePeerView {
   slot: number;
@@ -153,9 +175,38 @@ export interface HudState {
   helmet: boolean;
   medkits: number;
   frags: number;
+  knives: number;
   smokes: number;
+  molotovs: number;
+  flashes: number;
+  knifeInv: number;
+  /** flashbang whiteout 0..1 (decaying) */
+  flash: number;
+  /** infil stage: 0 none, 1 cargo bay, 2 plane flyover, 3 freefall, 4 under canopy */
+  infilStage: number;
+  /** combatants still in the plane (IN PLANE counter) */
+  inPlane: number;
+  fallSpeed: number;
+  /** dive intensity 0..1 (wind streaks overlay) */
+  airDive: number;
   lethal: Nade;
-  tactical: Nade;
+  tactical: TacticalId;
+  /** 3-slot perk package ids ("marathon" | "scavenger" | "flak" | "" etc) */
+  perk1: string;
+  perk2: string;
+  perk3: string;
+  /** held Field Upgrade: "silent" | "pod" | "crate" | "" */
+  fieldKind: string;
+  /** Field Upgrade charge 0..1 (1 = ready to spend) */
+  fieldFrac: number;
+  /** Silent Step seconds remaining (0 = inactive) */
+  silentT: number;
+  /** Bio-Scanner battery 0..1 */
+  scannerBat: number;
+  /** Munitions Crate in F-use range (prompt only) */
+  nearCrate: boolean;
+  /** Bio-Scanner raised right now (HUD frame accent) */
+  scannerUp: boolean;
   weapon: WeaponId;
   arsenal: { id: WeaponId; mag: number; reserve: number; optic: OpticId }[];
   /** 0..1 progress, or -1 when idle */
@@ -181,15 +232,24 @@ export interface HudState {
   /** sprint is locked on by tapping Shift */
   sprintLock: boolean;
   sliding: boolean;
+  buyPrompt: boolean;
   doorPrompt: string | null;
   stateName: string;
   plates: number;
   plating: number;
   downed: number;
+  /** 0..1 bleed-out remaining while downed (100 HP bar) */
+  bleedFrac: number;
+  /** Detention Arena: countdown/banner text ("" = none) */
+  arenaText: string;
+  /** full-screen fade 0..1 (arena transitions) */
+  fadeK: number;
   /** 0..1 hold-F self-revive progress while downed, or -1 */
   selfRevive: number;
   reviving: boolean;
   invOpen: boolean;
+  /** All Guns Sandbox: quick-cycle through all 15 weapons instead of the 2-gun loadout. */
+  sandboxGuns: boolean;
   team: { name: string; hp: number; alive: boolean; kills: number }[];
   zoneLabel: string;
   zoneWarn: boolean;
@@ -202,10 +262,25 @@ export interface HudState {
   spectating: string | null;
   feed: FeedEntry[];
   toast: Toast | null;
-  marker: { id: number; kind: "hit" | "head" | "armor" | "kill" } | null;
+  marker: { id: number; kind: "hit" | "head" | "armor" | "break" | "kill" | "veh" } | null;
+  /** Sixth Sense edge intensities 0..1 (left / right / rear threats) */
+  sense: { left: number; right: number; bottom: number };
   pop: PopItem[];
   stims: number;
   uavCharges: number;
+  /** Precision Jet Strike: equipped charges held + airspace cooldown seconds */
+  strikeHeld: number;
+  strikeCd: number;
+  /** designator binoculars raised + rangefinder distance (m) */
+  binoc: boolean;
+  binocDist: number;
+  /** active tactical contract presentation state ("" = none) */
+  contractKind: string;
+  contractT: number;
+  contractBars: number;
+  contractProg: number;
+  /** Buy Station index in interact range (-1 = none) */
+  buyNear: number;
   /** ground-cash wallet */
   cash: number;
   /** gas-mask filter seconds remaining (0 = none) */

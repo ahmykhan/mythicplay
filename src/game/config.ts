@@ -1,10 +1,19 @@
-export type WeaponId = "rifle" | "smg" | "shotgun" | "sniper";
+export type WeaponId =
+  | "rifle" | "smg" | "shotgun" | "sniper"
+  | "ak762" | "st77" | "mcx13"
+  | "vx45" | "pp41" | "mp46"
+  | "mk14" | "hdr50" | "m870" | "pk249" | "p9x";
 export type EnemyKind = "grunt" | "rusher" | "sniper" | "heavy";
+
+export type WeaponCategory = "ar" | "smg" | "sniper" | "marksman" | "shotgun" | "lmg" | "pistol";
+export type FireMode = "auto" | "semi" | "burst3" | "bolt" | "pump";
+export type ReloadStyle = "front_mag" | "bullpup_rear" | "drum" | "belt_box" | "shell_tube" | "bolt_clip" | "pistol_grip";
 
 export interface WeaponDef {
   id: WeaponId;
   name: string;
   mode: string;
+  /** close-range (per-pellet) damage; kept in sync with dmgClose for legacy callers */
   damage: number;
   pellets: number;
   interval: number;
@@ -12,12 +21,15 @@ export interface WeaponDef {
   reserve: number;
   maxReserve: number;
   ammoPickup: number;
+  /** tactical reload time (mag partially full); kept in sync with tacticalReloadSec */
   reload: number;
   hipSpread: number;
   adsSpread: number;
   recoil: number;
+  /** legacy falloff anchor (metres); kept in sync with rangeMidM */
   falloff: number;
   range: number;
+  /** kept in sync with headshotMult */
   headMult: number;
   /** metres of wall a bullet can punch through */
   penetration: number;
@@ -27,36 +39,324 @@ export interface WeaponDef {
   adsTime: number;
   /** damage multiplier for hits to arms and legs */
   limbMult: number;
+  /* --- meta-balancing schema (Part 1) --- */
+  category: WeaponCategory;
+  /** short tactical badge shown in the loadout */
+  roleTag: string;
+  fireMode: FireMode;
+  rpm: number;
+  magSize: number;
+  reserveMax: number;
+  /** full reload from empty (seconds) */
+  reloadSec: number;
+  /** reload with rounds still in the mag (seconds) */
+  tacticalReloadSec: number;
+  adsMs: number;
+  sprintToFireMs: number;
+  swapSec: number;
+  moveSpeedMult: number;
+  adsStrafeMult: number;
+  bulletVelocity: number;
+  pelletCount: number;
+  vehicleDmgMult: number;
+  /** spread multiplier while slide-shooting (2.2 default; drum SMGs tighter) */
+  slideSpreadMult: number;
+  /* 3-tier damage falloff, calibrated vs 250 effective HP (100 HP + 150 armor) */
+  dmgClose: number;
+  dmgMid: number;
+  dmgLong: number;
+  rangeCloseM: number;
+  rangeMidM: number;
+  headshotMult: number;
+  /** headshots one-shot a full-HP/armor target out to this range (0 = never; 999 = always) */
+  oneShotHeadshotMaxM: number;
+  /** pause between 3-round bursts (burst3 weapons only) */
+  burstDelaySec: number;
+  reloadStyle: ReloadStyle;
 }
 
 export const WEAPONS: Record<WeaponId, WeaponDef> = {
   rifle: {
-    id: "rifle", name: "M416", mode: "AUTO", damage: 34, pellets: 1, interval: 0.095,
+    id: "rifle", name: "M416", mode: "AUTO", damage: 32, pellets: 1, interval: 0.08,
     mag: 30, reserve: 150, maxReserve: 300, ammoPickup: 45, reload: 1.6,
-    hipSpread: 0.022, adsSpread: 0.006, recoil: 0.0085, falloff: 45, range: 160,
-    headMult: 2.2, penetration: 0.55, sprintOut: 0.21, adsTime: 0.16, limbMult: 0.9,
+    hipSpread: 0.022, adsSpread: 0.006, recoil: 0.0085, falloff: 55, range: 170,
+    headMult: 1.45, penetration: 0.55, sprintOut: 0.21, adsTime: 0.24, limbMult: 0.9,
+    category: "ar", roleTag: "ALL-ROUNDER", fireMode: "auto", rpm: 750,
+    magSize: 30, reserveMax: 300, reloadSec: 1.9, tacticalReloadSec: 1.6, adsMs: 240,
+    sprintToFireMs: 210, swapSec: 0.38, moveSpeedMult: 0.95, adsStrafeMult: 0.92,
+    bulletVelocity: 720, pelletCount: 1, vehicleDmgMult: 1, slideSpreadMult: 2.2,
+    dmgClose: 32, dmgMid: 27, dmgLong: 23, rangeCloseM: 32, rangeMidM: 55,
+    headshotMult: 1.45, oneShotHeadshotMaxM: 0, burstDelaySec: 0, reloadStyle: "front_mag",
+  },
+  ak762: {
+    id: "ak762", name: "AK-762", mode: "AUTO", damage: 41, pellets: 1, interval: 0.1,
+    mag: 30, reserve: 150, maxReserve: 300, ammoPickup: 45, reload: 1.9,
+    hipSpread: 0.024, adsSpread: 0.007, recoil: 0.012, falloff: 62, range: 175,
+    headMult: 1.55, penetration: 0.6, sprintOut: 0.24, adsTime: 0.275, limbMult: 0.9,
+    category: "ar", roleTag: "HEAVY HITTER", fireMode: "auto", rpm: 600,
+    magSize: 30, reserveMax: 300, reloadSec: 2.2, tacticalReloadSec: 1.9, adsMs: 275,
+    sprintToFireMs: 240, swapSec: 0.4, moveSpeedMult: 0.92, adsStrafeMult: 0.88,
+    bulletVelocity: 720, pelletCount: 1, vehicleDmgMult: 1.1, slideSpreadMult: 2.2,
+    dmgClose: 41, dmgMid: 35, dmgLong: 30, rangeCloseM: 36, rangeMidM: 62,
+    headshotMult: 1.55, oneShotHeadshotMaxM: 0, burstDelaySec: 0, reloadStyle: "front_mag",
+  },
+  st77: {
+    id: "st77", name: "ST-77", mode: "AUTO", damage: 31, pellets: 1, interval: 0.0845,
+    mag: 45, reserve: 180, maxReserve: 360, ammoPickup: 45, reload: 1.8,
+    hipSpread: 0.02, adsSpread: 0.005, recoil: 0.0055, falloff: 75, range: 185,
+    headMult: 1.45, penetration: 0.6, sprintOut: 0.26, adsTime: 0.285, limbMult: 0.9,
+    category: "ar", roleTag: "LONG-RANGE BEAM", fireMode: "auto", rpm: 710,
+    magSize: 45, reserveMax: 360, reloadSec: 2.2, tacticalReloadSec: 1.8, adsMs: 285,
+    sprintToFireMs: 260, swapSec: 0.42, moveSpeedMult: 0.91, adsStrafeMult: 0.85,
+    bulletVelocity: 760, pelletCount: 1, vehicleDmgMult: 1, slideSpreadMult: 2.2,
+    dmgClose: 31, dmgMid: 28, dmgLong: 25, rangeCloseM: 40, rangeMidM: 75,
+    headshotMult: 1.45, oneShotHeadshotMaxM: 0, burstDelaySec: 0, reloadStyle: "bullpup_rear",
+  },
+  mcx13: {
+    id: "mcx13", name: "MCX-13", mode: "AUTO", damage: 27, pellets: 1, interval: 0.0674,
+    mag: 40, reserve: 150, maxReserve: 300, ammoPickup: 45, reload: 1.5,
+    hipSpread: 0.02, adsSpread: 0.007, recoil: 0.007, falloff: 46, range: 150,
+    headMult: 1.45, penetration: 0.55, sprintOut: 0.19, adsTime: 0.205, limbMult: 0.9,
+    category: "ar", roleTag: "SNIPER SUPPORT", fireMode: "auto", rpm: 890,
+    magSize: 40, reserveMax: 300, reloadSec: 1.8, tacticalReloadSec: 1.5, adsMs: 205,
+    sprintToFireMs: 190, swapSec: 0.36, moveSpeedMult: 0.98, adsStrafeMult: 1.0,
+    bulletVelocity: 700, pelletCount: 1, vehicleDmgMult: 1, slideSpreadMult: 2.2,
+    dmgClose: 27, dmgMid: 22, dmgLong: 18, rangeCloseM: 24, rangeMidM: 46,
+    headshotMult: 1.45, oneShotHeadshotMaxM: 0, burstDelaySec: 0, reloadStyle: "front_mag",
   },
   smg: {
-    id: "smg", name: "UMP45", mode: "AUTO", damage: 28, pellets: 1, interval: 0.075,
-    mag: 25, reserve: 100, maxReserve: 250, ammoPickup: 35, reload: 1.2,
-    hipSpread: 0.018, adsSpread: 0.009, recoil: 0.006, falloff: 24, range: 90,
-    headMult: 1.8, penetration: 0.35, sprintOut: 0.18, adsTime: 0.15, limbMult: 0.9,
+    id: "smg", name: "UMP45", mode: "AUTO", damage: 38, pellets: 1, interval: 0.0937,
+    mag: 32, reserve: 120, maxReserve: 240, ammoPickup: 40, reload: 1.4,
+    hipSpread: 0.02, adsSpread: 0.01, recoil: 0.0065, falloff: 30, range: 95,
+    headMult: 1.4, penetration: 0.35, sprintOut: 0.18, adsTime: 0.185, limbMult: 0.9,
+    category: "smg", roleTag: "HEAVY .45", fireMode: "auto", rpm: 640,
+    magSize: 32, reserveMax: 240, reloadSec: 1.7, tacticalReloadSec: 1.4, adsMs: 185,
+    sprintToFireMs: 180, swapSec: 0.36, moveSpeedMult: 1.02, adsStrafeMult: 0.95,
+    bulletVelocity: 420, pelletCount: 1, vehicleDmgMult: 1, slideSpreadMult: 2.2,
+    dmgClose: 38, dmgMid: 29, dmgLong: 21, rangeCloseM: 16, rangeMidM: 30,
+    headshotMult: 1.4, oneShotHeadshotMaxM: 0, burstDelaySec: 0, reloadStyle: "front_mag",
   },
-  shotgun: {
-    id: "shotgun", name: "S12K", mode: "SEMI", damage: 14, pellets: 8, interval: 0.42,
-    mag: 7, reserve: 28, maxReserve: 56, ammoPickup: 10, reload: 2.4,
-    hipSpread: 0.062, adsSpread: 0.045, recoil: 0.032, falloff: 12, range: 45,
-    headMult: 1.5, penetration: 0.2, sprintOut: 0.24, adsTime: 0.3, limbMult: 0.85,
+  vx45: {
+    id: "vx45", name: "VX-45", mode: "AUTO", damage: 25, pellets: 1, interval: 0.0545,
+    mag: 40, reserve: 120, maxReserve: 240, ammoPickup: 40, reload: 1.3,
+    hipSpread: 0.02, adsSpread: 0.011, recoil: 0.005, falloff: 21, range: 80,
+    headMult: 1.35, penetration: 0.3, sprintOut: 0.11, adsTime: 0.135, limbMult: 0.85,
+    category: "smg", roleTag: "CQB MELTER", fireMode: "auto", rpm: 1100,
+    magSize: 40, reserveMax: 240, reloadSec: 1.6, tacticalReloadSec: 1.3, adsMs: 135,
+    sprintToFireMs: 110, swapSec: 0.3, moveSpeedMult: 1.05, adsStrafeMult: 1.0,
+    bulletVelocity: 420, pelletCount: 1, vehicleDmgMult: 1, slideSpreadMult: 1.8,
+    dmgClose: 25, dmgMid: 17, dmgLong: 13, rangeCloseM: 11, rangeMidM: 21,
+    headshotMult: 1.35, oneShotHeadshotMaxM: 0, burstDelaySec: 0, reloadStyle: "front_mag",
+  },
+  pp41: {
+    id: "pp41", name: "PP-41", mode: "AUTO", damage: 26, pellets: 1, interval: 0.0638,
+    mag: 55, reserve: 165, maxReserve: 330, ammoPickup: 55, reload: 2.4,
+    hipSpread: 0.014, adsSpread: 0.012, recoil: 0.006, falloff: 24, range: 85,
+    headMult: 1.35, penetration: 0.3, sprintOut: 0.17, adsTime: 0.175, limbMult: 0.85,
+    category: "smg", roleTag: "DRUM RUSHER", fireMode: "auto", rpm: 940,
+    magSize: 55, reserveMax: 330, reloadSec: 2.9, tacticalReloadSec: 2.4, adsMs: 175,
+    sprintToFireMs: 170, swapSec: 0.44, moveSpeedMult: 1.03, adsStrafeMult: 0.98,
+    bulletVelocity: 430, pelletCount: 1, vehicleDmgMult: 1, slideSpreadMult: 1.25,
+    dmgClose: 26, dmgMid: 19, dmgLong: 14, rangeCloseM: 13, rangeMidM: 24,
+    headshotMult: 1.35, oneShotHeadshotMaxM: 0, burstDelaySec: 0, reloadStyle: "drum",
+  },
+  mp46: {
+    id: "mp46", name: "MP-46", mode: "AUTO", damage: 28, pellets: 1, interval: 0.0723,
+    mag: 40, reserve: 120, maxReserve: 240, ammoPickup: 40, reload: 1.4,
+    hipSpread: 0.016, adsSpread: 0.007, recoil: 0.0048, falloff: 34, range: 110,
+    headMult: 1.4, penetration: 0.4, sprintOut: 0.16, adsTime: 0.16, limbMult: 0.9,
+    category: "smg", roleTag: "SNIPER SUPPORT", fireMode: "auto", rpm: 830,
+    magSize: 40, reserveMax: 240, reloadSec: 1.7, tacticalReloadSec: 1.4, adsMs: 160,
+    sprintToFireMs: 160, swapSec: 0.34, moveSpeedMult: 1.06, adsStrafeMult: 1.02,
+    bulletVelocity: 460, pelletCount: 1, vehicleDmgMult: 1, slideSpreadMult: 2.2,
+    dmgClose: 28, dmgMid: 23, dmgLong: 17, rangeCloseM: 18, rangeMidM: 34,
+    headshotMult: 1.4, oneShotHeadshotMaxM: 0, burstDelaySec: 0, reloadStyle: "pistol_grip",
   },
   sniper: {
-    id: "sniper", name: "Kar98k", mode: "BOLT", damage: 105, pellets: 1, interval: 1.3,
+    id: "sniper", name: "Kar98k", mode: "BOLT", damage: 118, pellets: 1, interval: 1.25,
     mag: 5, reserve: 20, maxReserve: 40, ammoPickup: 7, reload: 2.8,
-    hipSpread: 0.035, adsSpread: 0.0005, recoil: 0.045, falloff: 130, range: 260,
-    headMult: 2.5, penetration: 1.3, sprintOut: 0.25, adsTime: 0.38, limbMult: 1,
+    hipSpread: 0.035, adsSpread: 0.0005, recoil: 0.045, falloff: 110, range: 280,
+    headMult: 2.25, penetration: 1.3, sprintOut: 0.25, adsTime: 0.34, limbMult: 1,
+    category: "sniper", roleTag: "QUICKSCOPE", fireMode: "bolt", rpm: 48,
+    magSize: 5, reserveMax: 40, reloadSec: 3.4, tacticalReloadSec: 2.8, adsMs: 340,
+    sprintToFireMs: 250, swapSec: 0.45, moveSpeedMult: 0.92, adsStrafeMult: 0.8,
+    bulletVelocity: 880, pelletCount: 1, vehicleDmgMult: 1.2, slideSpreadMult: 2.2,
+    dmgClose: 118, dmgMid: 105, dmgLong: 92, rangeCloseM: 45, rangeMidM: 110,
+    headshotMult: 2.25, oneShotHeadshotMaxM: 95, burstDelaySec: 0, reloadStyle: "bolt_clip",
+  },
+  hdr50: {
+    id: "hdr50", name: "HDR-50", mode: "BOLT", damage: 138, pellets: 1, interval: 1.6667,
+    mag: 5, reserve: 15, maxReserve: 30, ammoPickup: 5, reload: 3.2,
+    hipSpread: 0.04, adsSpread: 0.0005, recoil: 0.06, falloff: 140, range: 320,
+    headMult: 2, penetration: 1.8, sprintOut: 0.3, adsTime: 0.52, limbMult: 1,
+    category: "sniper", roleTag: "HEAVY .50", fireMode: "bolt", rpm: 36,
+    magSize: 5, reserveMax: 30, reloadSec: 3.8, tacticalReloadSec: 3.2, adsMs: 520,
+    sprintToFireMs: 300, swapSec: 0.5, moveSpeedMult: 0.85, adsStrafeMult: 0.72,
+    bulletVelocity: 1180, pelletCount: 1, vehicleDmgMult: 1.8, slideSpreadMult: 2.2,
+    dmgClose: 138, dmgMid: 130, dmgLong: 122, rangeCloseM: 60, rangeMidM: 140,
+    headshotMult: 2, oneShotHeadshotMaxM: 999, burstDelaySec: 0, reloadStyle: "bolt_clip",
+  },
+  mk14: {
+    id: "mk14", name: "MK-14", mode: "SEMI", damage: 64, pellets: 1, interval: 0.1875,
+    mag: 20, reserve: 60, maxReserve: 120, ammoPickup: 20, reload: 1.7,
+    hipSpread: 0.024, adsSpread: 0.004, recoil: 0.02, falloff: 85, range: 240,
+    headMult: 2, penetration: 0.9, sprintOut: 0.24, adsTime: 0.265, limbMult: 0.95,
+    category: "marksman", roleTag: "TACTICAL DMR", fireMode: "semi", rpm: 320,
+    magSize: 20, reserveMax: 120, reloadSec: 2.0, tacticalReloadSec: 1.7, adsMs: 265,
+    sprintToFireMs: 240, swapSec: 0.4, moveSpeedMult: 0.94, adsStrafeMult: 0.85,
+    bulletVelocity: 850, pelletCount: 1, vehicleDmgMult: 1.2, slideSpreadMult: 2.2,
+    dmgClose: 64, dmgMid: 56, dmgLong: 48, rangeCloseM: 45, rangeMidM: 85,
+    headshotMult: 2, oneShotHeadshotMaxM: 0, burstDelaySec: 0, reloadStyle: "front_mag",
+  },
+  shotgun: {
+    id: "shotgun", name: "S12K", mode: "SEMI", damage: 21, pellets: 8, interval: 0.2308,
+    mag: 10, reserve: 40, maxReserve: 80, ammoPickup: 16, reload: 2.2,
+    hipSpread: 0.06, adsSpread: 0.04, recoil: 0.026, falloff: 13, range: 50,
+    headMult: 1.5, penetration: 0.2, sprintOut: 0.24, adsTime: 0.3, limbMult: 0.85,
+    category: "shotgun", roleTag: "AUTO BREACH", fireMode: "semi", rpm: 260,
+    magSize: 10, reserveMax: 80, reloadSec: 2.8, tacticalReloadSec: 2.2, adsMs: 300,
+    sprintToFireMs: 240, swapSec: 0.4, moveSpeedMult: 0.95, adsStrafeMult: 0.9,
+    bulletVelocity: 380, pelletCount: 8, vehicleDmgMult: 1, slideSpreadMult: 2.2,
+    dmgClose: 21, dmgMid: 11, dmgLong: 5, rangeCloseM: 7, rangeMidM: 13,
+    headshotMult: 1.5, oneShotHeadshotMaxM: 0, burstDelaySec: 0, reloadStyle: "front_mag",
+  },
+  m870: {
+    id: "m870", name: "M870", mode: "PUMP", damage: 34, pellets: 8, interval: 0.8333,
+    mag: 6, reserve: 24, maxReserve: 48, ammoPickup: 8, reload: 2.6,
+    hipSpread: 0.045, adsSpread: 0.02, recoil: 0.045, falloff: 16, range: 55,
+    headMult: 1.5, penetration: 0.25, sprintOut: 0.26, adsTime: 0.24, limbMult: 0.85,
+    category: "shotgun", roleTag: "TACTICAL PUMP", fireMode: "pump", rpm: 72,
+    magSize: 6, reserveMax: 48, reloadSec: 3.4, tacticalReloadSec: 2.6, adsMs: 240,
+    sprintToFireMs: 260, swapSec: 0.42, moveSpeedMult: 0.96, adsStrafeMult: 0.92,
+    bulletVelocity: 390, pelletCount: 8, vehicleDmgMult: 1, slideSpreadMult: 2.2,
+    dmgClose: 34, dmgMid: 18, dmgLong: 7, rangeCloseM: 9, rangeMidM: 16,
+    headshotMult: 1.5, oneShotHeadshotMaxM: 0, burstDelaySec: 0, reloadStyle: "shell_tube",
+  },
+  pk249: {
+    id: "pk249", name: "PK-249", mode: "AUTO", damage: 34, pellets: 1, interval: 0.0789,
+    mag: 100, reserve: 200, maxReserve: 400, ammoPickup: 100, reload: 3.6,
+    hipSpread: 0.03, adsSpread: 0.012, recoil: 0.011, falloff: 85, range: 200,
+    headMult: 1.4, penetration: 0.7, sprintOut: 0.32, adsTime: 0.43, limbMult: 0.9,
+    category: "lmg", roleTag: "SUPPRESSION", fireMode: "auto", rpm: 760,
+    magSize: 100, reserveMax: 400, reloadSec: 3.9, tacticalReloadSec: 3.6, adsMs: 430,
+    sprintToFireMs: 320, swapSec: 0.55, moveSpeedMult: 0.84, adsStrafeMult: 0.68,
+    bulletVelocity: 700, pelletCount: 1, vehicleDmgMult: 2.1, slideSpreadMult: 2.2,
+    dmgClose: 34, dmgMid: 31, dmgLong: 27, rangeCloseM: 45, rangeMidM: 85,
+    headshotMult: 1.4, oneShotHeadshotMaxM: 0, burstDelaySec: 0, reloadStyle: "belt_box",
+  },
+  p9x: {
+    id: "p9x", name: "P-9X", mode: "BURST", damage: 30, pellets: 1, interval: 0.0732,
+    mag: 21, reserve: 84, maxReserve: 168, ammoPickup: 42, reload: 1.1,
+    hipSpread: 0.016, adsSpread: 0.01, recoil: 0.005, falloff: 28, range: 90,
+    headMult: 1.45, penetration: 0.25, sprintOut: 0.1, adsTime: 0.12, limbMult: 0.85,
+    category: "pistol", roleTag: "FAST SWAP", fireMode: "burst3", rpm: 820,
+    magSize: 21, reserveMax: 168, reloadSec: 1.4, tacticalReloadSec: 1.1, adsMs: 120,
+    sprintToFireMs: 100, swapSec: 0.14, moveSpeedMult: 1.08, adsStrafeMult: 1.05,
+    bulletVelocity: 450, pelletCount: 1, vehicleDmgMult: 1, slideSpreadMult: 2.2,
+    dmgClose: 30, dmgMid: 22, dmgLong: 15, rangeCloseM: 15, rangeMidM: 28,
+    headshotMult: 1.45, oneShotHeadshotMaxM: 0, burstDelaySec: 0.18, reloadStyle: "pistol_grip",
   },
 };
 
-export const WEAPON_ORDER: WeaponId[] = ["rifle", "smg", "shotgun", "sniper"];
+export const WEAPON_ORDER: WeaponId[] = [
+  "rifle", "smg", "shotgun", "sniper",
+  "ak762", "st77", "mcx13",
+  "vx45", "pp41", "mp46",
+  "mk14", "hdr50", "m870", "pk249", "p9x",
+];
+
+/**
+ * 3-tier damage falloff (per pellet): full dmgClose inside rangeCloseM,
+ * linear fade to dmgMid at rangeMidM, then a second fade to dmgLong over
+ * another rangeMidM metres, holding dmgLong beyond that.
+ */
+/* ------------------------------------------------------- gunsmith lite */
+
+export type OpticSlot = "iron" | "reflex" | "optic2x" | "scope4x" | "sniper8x";
+export type MuzzleSlot = "standard" | "suppressor" | "compensator";
+export type MagSlot = "standard" | "extended_mag" | "fast_hands";
+
+export interface WeaponAttachments {
+  optic: OpticSlot;
+  muzzle: MuzzleSlot;
+  mag: MagSlot;
+}
+
+/** Gunsmith optic slot -> existing optic id (mesh/anchor machinery unchanged). */
+export const ATTACHMENT_OPTIC: Record<OpticSlot, OpticId> = {
+  iron: "iron",
+  reflex: "reddot",
+  optic2x: "2x",
+  scope4x: "4x",
+  sniper8x: "8x",
+};
+
+/** Reverse map for the in-game optic cycle (holo/3x have no gunsmith slot). */
+export const OPTIC_ATTACHMENT: Partial<Record<OpticId, OpticSlot>> = {
+  iron: "iron",
+  reddot: "reflex",
+  "2x": "optic2x",
+  "4x": "scope4x",
+  "8x": "sniper8x",
+};
+
+/** Class legality: 8x glass only on snipers; 4x precision glass on AR/DMR/LMG/snipers. */
+export function opticLegal(def: WeaponDef, optic: OpticSlot): boolean {
+  if (optic === "sniper8x") return def.category === "sniper";
+  if (optic === "scope4x") {
+    return def.category === "ar" || def.category === "marksman" || def.category === "lmg" || def.category === "sniper";
+  }
+  return true;
+}
+
+/**
+ * Live stats for a weapon with attachments fitted. Returns a derived copy;
+ * the base WEAPONS table (and bot damage) stays untouched.
+ *  - suppressor: +10% velocity/range, +18 ms ADS, hides minimap blips, quiet audio
+ *  - compensator: -22% recoil
+ *  - extended_mag: +35% capacity, +20 ms ADS, -2% move speed
+ *  - fast_hands: -22% reloads, -18 ms ADS, -18% sprint-to-fire
+ *  - optics: iron -20 ms, 2x +15 ms, 4x +40 ms, 8x +25 ms ADS
+ */
+export function effectiveDef(def: WeaponDef, att: WeaponAttachments): WeaponDef {
+  const d: WeaponDef = { ...def };
+  let adsDelta = att.optic === "iron" ? -20 : att.optic === "optic2x" ? 15 : att.optic === "scope4x" ? 40 : att.optic === "sniper8x" ? 25 : 0;
+  if (att.muzzle === "suppressor") {
+    adsDelta += 18;
+    d.bulletVelocity = Math.round(d.bulletVelocity * 1.1);
+    d.range = Math.round(d.range * 1.1);
+    d.rangeMidM = Math.round(d.rangeMidM * 1.1);
+  }
+  if (att.muzzle === "compensator") d.recoil *= 0.78;
+  if (att.mag === "extended_mag") {
+    d.mag = Math.floor(d.mag * 1.35);
+    d.magSize = d.mag;
+    adsDelta += 20;
+    d.moveSpeedMult *= 0.98;
+  }
+  if (att.mag === "fast_hands") {
+    d.reloadSec *= 0.78;
+    d.tacticalReloadSec *= 0.78;
+    d.reload = d.tacticalReloadSec;
+    adsDelta -= 18;
+    d.sprintToFireMs = Math.round(d.sprintToFireMs * 0.82);
+    d.sprintOut = d.sprintToFireMs / 1000;
+  }
+  d.adsMs = Math.max(60, d.adsMs + adsDelta);
+  d.adsTime = d.adsMs / 1000;
+  return d;
+}
+
+export function damageAt(def: WeaponDef, dist: number): number {
+  const d = Math.max(0, dist);
+  if (d <= def.rangeCloseM) return def.dmgClose;
+  if (d <= def.rangeMidM) {
+    const t = (d - def.rangeCloseM) / Math.max(1, def.rangeMidM - def.rangeCloseM);
+    return def.dmgClose + (def.dmgMid - def.dmgClose) * t;
+  }
+  const t = Math.min(1, (d - def.rangeMidM) / Math.max(10, def.rangeMidM));
+  return def.dmgMid + (def.dmgLong - def.dmgMid) * t;
+}
 
 /* --------------------------------------------------------------- optics */
 
@@ -99,13 +399,24 @@ export const WEAPON_OPTICS: Record<WeaponId, OpticId> = {
   smg: "reddot",
   shotgun: "iron",
   sniper: "8x",
+  ak762: "iron",
+  st77: "2x",
+  mcx13: "reddot",
+  vx45: "reddot",
+  pp41: "iron",
+  mp46: "reddot",
+  mk14: "3x",
+  hdr50: "8x",
+  m870: "iron",
+  pk249: "2x",
+  p9x: "iron",
 };
 
 /** Armor is 3 plates of 50 = 150 max, on top of 100 HP. */
 export const MAX_ARMOR = 150;
 export const PLATE_ARMOR = 50;
 
-/** Warzone-style movement tuning. Speeds are m/s; times are seconds. */
+/** Battle-royale-style movement tuning. Speeds are m/s; times are seconds. */
 export const MOVE = {
   walk: 5.3,
   sprint: 8.0,
@@ -133,7 +444,7 @@ export const MOVE = {
   slideEndSpeed: 4.3,
   /** exponential friction decay rate for the slide */
   slideFriction: 1.35,
-  /** Warzone-style ground velocity model: linear accel/decel (m/s²) */
+  /** Battle-royale-style ground velocity model: linear accel/decel (m/s²) */
   groundAccel: 58,
   groundDecel: 42,
   /** gentler velocity blend while airborne (momentum mostly preserved) */
@@ -145,26 +456,30 @@ export const MOVE = {
 
 /* ------------------------------------------------------------ Buy Stations */
 
-export type BuyItemId = "plate" | "gasmask" | "selfrevive" | "uav" | "counter" | "airstrike" | "redeploy";
+export type BuyItemId = "plate" | "refill" | "gasmask" | "airstrike" | "uav" | "selfrevive" | "counter" | "redeploy" | "fieldup";
 
 export const BUY_PRICES: Record<BuyItemId, number> = {
-  plate: 300,
-  gasmask: 2500,
+  plate: 1500,
+  refill: 2000,
+  gasmask: 3000,
   selfrevive: 4000,
   uav: 4000,
   counter: 3500,
-  airstrike: 4500,
+  airstrike: 3500,
   redeploy: 4000,
+  fieldup: 2000,
 };
 
 export const BUY_MENU: { id: BuyItemId; label: string; desc: string }[] = [
-  { id: "plate", label: "Armor Plate", desc: "+1 plate (press 4)" },
-  { id: "gasmask", label: "Gas Mask", desc: "fresh 12s filter" },
-  { id: "selfrevive", label: "Self-Revive", desc: "hold F while downed" },
-  { id: "uav", label: "UAV", desc: "charge — U to launch (3 stacked = Advanced)" },
+  { id: "plate", label: "Armor Plate Bundle (×3)", desc: "refills plates to max (press 4)" },
+  { id: "refill", label: "Munitions Refill", desc: "max ammo + lethals/tacticals restocked" },
+  { id: "gasmask", label: "Gas Mask", desc: "fresh 12s filter, auto-equips in gas" },
+  { id: "airstrike", label: "Precision Jet Strike", desc: "equip twin-jet strike — press 5 + LMB to lock" },
+  { id: "uav", label: "Recon UAV", desc: "charge — U to launch (3 stacked = Advanced)" },
+  { id: "selfrevive", label: "Self-Revive Kit", desc: "hold F while downed" },
   { id: "counter", label: "Counter-UAV", desc: "scrambles enemy minimaps nearby" },
-  { id: "airstrike", label: "Precision Airstrike", desc: "twin-jet strike on your aim point" },
   { id: "redeploy", label: "Squadmate Redeploy", desc: "Duos — send a dead mate back in" },
+  { id: "fieldup", label: "Field Upgrade", desc: "random upgrade, fully charged (X)" },
 ];
 
 /** Fixed Buy Station kiosks (roadside offsets from their POI centres). */
@@ -174,6 +489,9 @@ export const BUY_STATIONS: BuyStationDef[] = [
   { name: "CROSSROADS", x: 6, z: 8 },
   { name: "DOWNTOWN", x: -42, z: 140 },
   { name: "IRONWORKS", x: -189, z: 75 },
+  { name: "THE ACADEMY", x: 150, z: -52 },
+  { name: "OLD FARM", x: -166, z: 152 },
+  { name: "EAST VILLAS", x: 210, z: 20 },
 ];
 
 /** Trophy System: protection sphere radius and intercept charges per device. */

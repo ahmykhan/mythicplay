@@ -5,8 +5,11 @@ import { BOT_VARIANTS } from "./cosmetics";
 import { createParachute, type SoldierKind } from "./models";
 import { Soldier } from "./soldier";
 import type { ActorSeed } from "./types";
-import { damp, lerp } from "./utils";
+import { clamp, damp, lerp } from "./utils";
 import { PLAY_RADIUS, WATER_Y, type World } from "./world";
+
+/** ~15% of bots run the PHANTOM signature (scanner/UAV invisible), deterministic by id */
+export const botIsPhantom = (id: number) => (((id + 1) * 2654435761) >>> 0) % 100 < 15;
 
 export const GROUND = 0;
 export const PLANE = 1;
@@ -38,6 +41,13 @@ function raySphere(o: THREE.Vector3, d: THREE.Vector3, c: THREE.Vector3, r: numb
 
 const tmp = new THREE.Vector3();
 
+/** Shared dive-trail cone: apex at the actor, widening/fading up the slipstream. */
+const TRAIL_GEO = (() => {
+  const g = new THREE.CylinderGeometry(0.5, 0.06, 9, 6, 1, true);
+  g.translate(0, 4.5, 0);
+  return g;
+})();
+
 export type LifeState = "alive" | "downed" | "eliminated";
 
 /** Any combatant on the island: you, another human, or a bot. */
@@ -52,6 +62,8 @@ export class Actor {
   readonly bot: boolean;
   readonly soldier: Soldier;
   readonly chute: THREE.Group;
+  /** faint wind-dive trail rendered while freefalling */
+  readonly trail: THREE.Mesh;
   readonly pos = new THREE.Vector3();
   yaw = 0;
   pitch = 0;
@@ -66,6 +78,12 @@ export class Actor {
   mz = 1;
   weapon: WeaponId;
   aiming = false;
+  suppressed = false;
+  /** bot perception: flashbang blind-until match time (0 = unaffected) */
+  blindedUntil = 0;
+  /** world-space push direction of the killing blow (corpse collapse axis) */
+  deathDirX = 0;
+  deathDirZ = 1;
   /** animation-only state flags written by the owning brain (bot/local) each frame */
   poseSlide = false;
   poseTac = false;
@@ -96,6 +114,25 @@ export class Actor {
   kills = 0;
   /** ground-cash wallet (host-owned; mirrored to guests in the snapshot) */
   cash = 0;
+  /** Precision Jet Strike equipped (bought, not yet called) + airspace cooldown stamp */
+  strikeHeld = false;
+  strikeReadyAt = 0;
+  /** 1v1 Detention Arena second chance already spent */
+  arenaUsed = false;
+  /** 3-slot perk ids ("" = none; host mirrors these into damage/loot logic) */
+  perk1 = "";
+  perk2 = "";
+  perk3 = "";
+  /** PHANTOM signature: hidden from Bio-Scanners and recon minimaps while moving */
+  phantom = false;
+  /** starting Field Upgrade kind ("silent" | "pod" | "crate", "" = none for bots) */
+  fieldKind = "";
+  /** Silent Step seconds remaining (host-decremented; bots stop hearing this actor) */
+  silentT = 0;
+  /** Field Upgrade recharge seconds remaining (host-owned) */
+  fieldCdT = 0;
+  /** hidden reserve bot held back for Detention Arena duels */
+  arenaReserve = false;
   /** Counter-UAV seconds remaining (mirror field — the owner decrements it) */
   counterT = 0;
   lastShot = -99;
@@ -111,6 +148,19 @@ export class Actor {
     this.kind = seed.kind;
     this.bot = seed.bot;
     this.weapon = this.shownWeapon = weapon;
+    if (seed.bot && !seed.perks?.length) {
+      // bots roll a full perk package; ~15% carry the PHANTOM signature
+      const h = ((seed.id + 1) * 2654435761) >>> 0;
+      this.perk1 = (["marathon", "scavenger", "flak"] as const)[h % 3];
+      this.perk2 = (["tempered", "rapidmend", "restock"] as const)[(h >> 2) % 3];
+      this.perk3 = botIsPhantom(seed.id) ? "phantom" : (["phantom", "sixthsense", "amped"] as const)[(h >> 4) % 3];
+    } else {
+      this.perk1 = seed.perks?.[0] ?? "";
+      this.perk2 = seed.perks?.[1] ?? "";
+      this.perk3 = seed.perks?.[2] ?? "";
+    }
+    this.phantom = this.perk3 === "phantom";
+    this.fieldKind = seed.field ?? "";
     if (seed.bot && seed.kind !== "player") {
       // bots get a random appearance variant for their kind
       const variants = BOT_VARIANTS[seed.kind];
@@ -122,6 +172,11 @@ export class Actor {
     }
     this.chute = seed.bot ? createParachute(0x8a3a2a, 0x3a3f46) : createParachute();
     this.chute.visible = false;
+    this.trail = new THREE.Mesh(TRAIL_GEO, new THREE.MeshBasicMaterial({
+      color: seed.bot ? 0xff9a66 : 0x86d8ff, transparent: true, opacity: 0.2,
+      blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+    }));
+    this.trail.visible = false;
   }
 
   /** Position of hit sphere `i` (0 = head), following stance and lean. */
@@ -166,6 +221,11 @@ export class Actor {
       this.shownWeapon = this.weapon;
       s.setWeapon(this.weapon);
     }
+    this.trail.visible = this.alive && this.air === FALL;
+    if (this.trail.visible) {
+      this.trail.position.set(this.pos.x, this.pos.y + 0.5, this.pos.z);
+      this.trail.rotation.set(0, this.yaw, 0);
+    }
     this.chute.visible = this.alive && this.air === CHUTE;
     if (this.chute.visible) {
       this.chute.position.copy(this.pos);
@@ -173,13 +233,15 @@ export class Actor {
     }
     if (!this.alive) {
       this.deadFor += dt;
-      const t = Math.min(1, this.deadFor / 0.55);
-      const sink = Math.max(0, this.deadFor - 14) * 0.25;
-      s.die(t, this.stanceT);
-      root.position.set(this.pos.x, this.pos.y + t * 0.22 - sink, this.pos.z);
-      root.visible = sink < 1;
+      const t = Math.min(1, this.deadFor / 0.45);
+      s.die(t, this.stanceT, this.deathDirX, this.deathDirZ, this.yaw);
+      const fade = clamp((this.deadFor - 4) / 0.7, 0, 1);
+      if (fade > 0) s.setFade(1 - fade);
+      root.position.set(this.pos.x, this.pos.y + t * 0.22, this.pos.z);
+      root.visible = fade < 1;
       return;
     }
+    s.setFade(1);
     root.visible = this.air !== PLANE;
     root.position.copy(this.pos);
     const driving = this.veh >= 0;
@@ -213,7 +275,8 @@ export class Actor {
       Math.ceil(this.hp), Math.ceil(this.armor), this.helmet ? 1 : 0, this.alive ? 1 : 0, this.kills, r(Math.min(9, time - this.lastShot)),
       this.downed ? 1 : 0, Math.round(this.gasMask * 10) / 10,
       this.veh >= 0 ? this.seat : -1,
-      Math.round(this.cash), Math.round(this.counterT),
+      Math.round(this.cash), Math.round(this.counterT), this.suppressed ? 1 : 0,
+      this.phantom ? 1 : 0,
     ];
   }
 
@@ -230,6 +293,8 @@ export class Actor {
     this.mz = d[10];
     this.weapon = WEAPON_ORDER[d[11]] ?? "rifle";
     this.aiming = d[12] === 1;
+    this.suppressed = d[26] === 1;
+    this.phantom = d[27] === 1;
     this.reload = d[13];
     this.veh = d[14];
     this.seat = d[23] ?? -1;
@@ -246,11 +311,36 @@ export class Actor {
  * Shared skydive physics for humans and bots. `dx/dz` is the steering direction,
  * `dive` 0..1 trades glide for speed. Returns true on touchdown.
  */
-export function descend(a: Actor, world: World, dt: number, dx: number, dz: number, dive: number, noAutoChute = false) {
+export interface DescendOpts {
+  /** height above the surface below at which the canopy auto-deploys (default CHUTE_HEIGHT) */
+  autoHeight?: number;
+  /** momentum velocity (m/s, mutated): eases toward the steering target instead of snapping */
+  vel?: { x: number; z: number };
+}
+
+/**
+ * One physics substep of `descend`. `dive` 0..1 trades glide for sink:
+ * freefall glides at ~21 m/s sinking 14 m/s, full dive sinks ~38 m/s with
+ * little forward drive; under canopy it's a gentle 13 m/s glide at −6.2 m/s.
+ */
+function descendStep(a: Actor, world: World, dt: number, dx: number, dz: number, dive: number, noAutoChute: boolean, opts?: DescendOpts) {
   const falling = a.air === FALL;
-  const glide = falling ? 19 - dive * 8 : 11;
-  a.pos.x += dx * glide * dt;
-  a.pos.z += dz * glide * dt;
+  const speed = falling ? 21 - dive * 13 : 13;
+  const dl = Math.hypot(dx, dz);
+  const ux = dl > 0.001 ? dx / dl : 0;
+  const uz = dl > 0.001 ? dz / dl : 0;
+  if (opts?.vel) {
+    // momentum: the ejection carries the plane's speed, then eases into the steering target
+    const rate = falling ? 2.2 : 3.5;
+    const k = 1 - Math.exp(-rate * dt);
+    opts.vel.x += (ux * speed - opts.vel.x) * k;
+    opts.vel.z += (uz * speed - opts.vel.z) * k;
+    a.pos.x += opts.vel.x * dt;
+    a.pos.z += opts.vel.z * dt;
+  } else {
+    a.pos.x += ux * speed * dt;
+    a.pos.z += uz * speed * dt;
+  }
   const r = Math.hypot(a.pos.x, a.pos.z);
   const limit = PLAY_RADIUS - 6;
   if (r > limit) {
@@ -259,13 +349,23 @@ export function descend(a: Actor, world: World, dt: number, dx: number, dz: numb
     a.pos.x *= k;
     a.pos.z *= k;
   }
-  a.pos.y -= (falling ? 24 + dive * 20 : 8.5) * dt;
+  a.pos.y -= (falling ? 14 + dive * 24 : 6.2) * dt;
   const ground = Math.max(world.supportHeight(a.pos.x, a.pos.z, a.pos.y), WATER_Y - 1.15); // never sink under the sea
-  if (falling && !noAutoChute && a.pos.y - ground < CHUTE_HEIGHT) a.air = CHUTE;
+  if (falling && !noAutoChute && a.pos.y - ground < (opts?.autoHeight ?? CHUTE_HEIGHT)) a.air = CHUTE;
   if (a.pos.y > ground) return false;
   a.pos.y = ground;
   world.moveCircle(a.pos, 0, 0, 0.55, 1.8);
   a.pos.y = Math.max(world.supportHeight(a.pos.x, a.pos.z, a.pos.y), WATER_Y - 1.15);
   a.air = GROUND;
   return true;
+}
+
+export function descend(a: Actor, world: World, dt: number, dx: number, dz: number, dive: number, noAutoChute = false, opts?: DescendOpts) {
+  // substep fast falls so a thin roof slab can't be tunneled in one frame
+  const steps = Math.max(1, Math.min(8, Math.ceil(dt / (1 / 120))));
+  const sdt = dt / steps;
+  for (let s = 0; s < steps; s++) {
+    if (descendStep(a, world, sdt, dx, dz, dive, noAutoChute, opts)) return true;
+  }
+  return false;
 }

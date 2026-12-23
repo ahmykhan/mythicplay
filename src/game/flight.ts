@@ -1,8 +1,8 @@
 import * as THREE from "three";
 import type { Flight } from "./types";
 
-export const PLANE_SPEED = 58;
-export const PLANE_ALTITUDE = 150;
+export const PLANE_SPEED = 32;
+export const PLANE_ALTITUDE = 128;
 /** players may jump while the plane is within this distance of the island centre */
 const ISLAND = 230;
 

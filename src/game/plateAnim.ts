@@ -3,12 +3,12 @@ import * as THREE from "three";
 export type PlateAnimEvent = "none" | "pull" | "shove" | "plateInserted" | "finished";
 
 /**
- * First-person Warzone armor-plate insertion: a gloved hand pulls a chamfered
+ * First-person Battle-royale armor-plate insertion: a gloved hand pulls a chamfered
  * SAPI plate from a chest pouch, shoves it into the carrier (camera nod +
  * micro roll), and chains straight into the next plate while the weapon
  * stays dropped. Events drive the armor grant and the synth SFX.
  */
-export class WarzonePlateAnimation {
+export class PlateAnimation {
   readonly group = new THREE.Group();
   readonly handPivot = new THREE.Group();
 
@@ -18,7 +18,7 @@ export class WarzonePlateAnimation {
   cameraPitchKick = 0; // add directly to camera pitch for the chest-shove nod
   cameraRollKick = 0;
 
-  private readonly duration = 1.32; // snappy Warzone timing (seconds per plate)
+  private readonly duration = 1.32; // snappy Battle-royale timing (seconds per plate)
   private playedPull = false;
   private playedShove = false;
   private insertedThisCycle = false;
