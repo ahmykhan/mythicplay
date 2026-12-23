@@ -1928,6 +1928,25 @@ export class LocalPlayer {
     }
   }
 
+  /** True when the eye ray reaches the door centre without crossing a wall
+   *  (centre-distance alone prompts/opens doors through thin walls). */
+  private doorVisible(i: number) {
+    const me = this.me;
+    const d = this.d.world.doors[i];
+    const eyeY = me.pos.y + eyeHeight(me.stanceT);
+    const dx = d.x - me.pos.x;
+    const dy = d.baseY + 1.2 - eyeY;
+    const dz = d.z - me.pos.z;
+    const total = Math.hypot(dx, dy, dz);
+    if (total < 0.4) return true;
+    const hit = this.d.world.raycast(
+      this.v2.set(me.pos.x, eyeY, me.pos.z),
+      this.v1.set(dx / total, dy / total, dz / total),
+      total + 0.01, 0,
+    );
+    return hit >= total - 0.35;
+  }
+
   doorTarget() {
     const me = this.me;
     this.aimBasis();
@@ -1943,6 +1962,7 @@ export class LocalPlayer {
       if (dd >= bd) continue;
       const len = Math.sqrt(dd);
       if (len > 0.05 && (this.forward.x * dx + this.forward.z * dz) / len <= 0.35) continue;
+      if (!this.doorVisible(i)) continue;
       bd = dd;
       best = i;
     }
@@ -2427,7 +2447,7 @@ export class LocalPlayer {
             const dx = door.x - me.pos.x;
             const dz = door.z - me.pos.z;
             const len = Math.hypot(dx, dz) || 1;
-            if ((this.velX * dx + this.velZ * dz) / (len * spd) > 0.3) {
+            if ((this.velX * dx + this.velZ * dz) / (len * spd) > 0.3 && this.doorVisible(di)) {
               this.autoDoorIdx = di;
               this.autoDoorAt = this.t;
               this.d.door(di, true);
@@ -2453,7 +2473,7 @@ export class LocalPlayer {
             const dx = door.x - me.pos.x;
             const dz = door.z - me.pos.z;
             const len = Math.hypot(dx, dz) || 1;
-            if ((this.velX * dx + this.velZ * dz) / (len * spd) > 0.45) {
+            if ((this.velX * dx + this.velZ * dz) / (len * spd) > 0.45 && this.doorVisible(di)) {
               this.walkDoorIdx = di;
               this.walkDoorAt = this.t;
               this.d.door(di);

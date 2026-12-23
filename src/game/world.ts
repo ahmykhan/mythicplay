@@ -1429,7 +1429,9 @@ export class World {
       const entrance = i === 0 ? [{ at: 0, w: 2.6, y0: yB, y1: yB + 2.6, double: true }] : [];
       this.outerWalls(cx, cz, yB, yT, W, D, T, "brick", 0xc9977a, {
         S: [...entrance, ...winRow(yB, 18.5, 5.3, (at) => Math.abs(at) < 3.2)],
-        N: winRow(yB, 18.5, 5.3),
+        // GF window at at=-18.5 sits right where the SW flight passes: the
+        // treads entomb it (unclimbable, shots clip the flight) — skip it
+        N: winRow(yB, 18.5, 5.3, (at) => i === 0 && Math.abs(at + 18.5) < 0.7),
         W: winRow(yB, 12, 6),
         E: [...(i === 0 ? [doorOp(2, yB)] : []), ...winRow(yB, 10, 6, (at) => Math.abs(at - 2) < 2)],
       });
@@ -1469,6 +1471,12 @@ export class World {
     this.buildStairs(cx - 15.37, cz - 11.2, 1.9, "x", -1, fy(1), roofTop, "concrete", 0x9a958a);
     this.buildStairs(cx + 20.3, cz + 13.3, 1.9, "x", -1, fy(0), fy(1), "concrete", 0x9a958a);
     this.buildStairs(cx + 15.37, cz + 11.2, 1.9, "x", 1, fy(1), roofTop, "concrete", 0x9a958a);
+    // landing platforms at the dog-leg turns + roof bridges from the top
+    // treads to the roof slab (the shafts otherwise strand you over the well)
+    this.block("concrete", cx - 14.9, fy(1) - 0.11, cz - 12.25, 0.95, 0.26, 4.2, 0x9a958a); // SW turn
+    this.block("concrete", cx - 17.93, roofTop - 0.11, cz - 11.2, 5.5, 0.26, 2.0, 0x9a958a); // SW roof bridge
+    this.block("concrete", cx + 14.9, fy(1) - 0.11, cz + 12.25, 0.95, 0.26, 4.2, 0x9a958a); // NE turn
+    this.block("concrete", cx + 17.93, roofTop - 0.11, cz + 11.2, 5.5, 0.26, 2.0, 0x9a958a); // NE roof bridge
     // classroom desks (ground south rooms, first-floor north rooms)
     const desks = (roomCx: number, roomCz: number, y: number) => {
       for (let r = 0; r < 2; r++)
