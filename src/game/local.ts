@@ -390,6 +390,9 @@ export class LocalPlayer {
   private mantleDrop = false;
   private readonly mantleFrom = new THREE.Vector3();
   private readonly mantleTo = new THREE.Vector3();
+  /** ladder climb staging point (just outside the wall face) + active flag */
+  private readonly mantleMid = new THREE.Vector3();
+  private ladderClimb = false;
   private breathT = 0;
   private breathCd = 0;
   private landDip = 0;
@@ -1360,6 +1363,7 @@ export class LocalPlayer {
       this.zipPrompt = null;
       this.mantleFrom.copy(me.pos);
       this.mantleTo.copy(z.surfB); // +1.3 m inward, over the parapet
+      this.ladderClimb = false;
       this.mantleArc = 1.3;
       this.mantleDur = 0.26;
       this.mantleT = 0.26;
@@ -1950,15 +1954,20 @@ export class LocalPlayer {
   /** Jump toward a low wall and pull yourself up onto it. */
   private tryMantle(sprint = false) {
     const me = this.me;
-    // facade ladder: mantle straight up the wall and over the parapet
-    // (a sprint-vault never grabs ladders — it is for sills and cover)
+    // facade ladder: climb straight up the wall and over the parapet
+    // (a sprint-vault never grabs ladders — it is for sills and cover). The
+    // ride hugs the wall (rise at the ladder line, then step over) instead of
+    // lerping diagonally through it. Only grab it while facing the wall.
+    this.ladderClimb = false;
     const lad = sprint ? null : this.d.world.ladderAt(me.pos.x, me.pos.z, me.pos.y);
-    if (lad) {
+    if (lad && -(Math.sin(this.yaw) * lad.nx + Math.cos(this.yaw) * lad.nz) > 0.1) {
       this.mantleDur = MANTLE_TIME;
       this.mantleDrop = false;
+      this.ladderClimb = true;
       this.mantleFrom.copy(me.pos);
+      this.mantleMid.set(lad.x + lad.nx * 0.55, lad.y1, lad.z + lad.nz * 0.55);
       this.mantleTo.set(lad.x - lad.nx * 0.95, lad.y1, lad.z - lad.nz * 0.95);
-      this.mantleArc = 1.25;
+      this.mantleArc = 0.3;
       this.mantleT = Math.min(1.7, Math.max(0.45, (lad.y1 - me.pos.y) * 0.3));
       this.inspectT = 0;
       this.vy = 0;
@@ -2135,10 +2144,20 @@ export class LocalPlayer {
     if (this.mantleT > 0) {
       this.mantleT -= dt;
       const k = smooth(clamp(1 - Math.max(0, this.mantleT) / this.mantleDur, 0, 1));
-      me.pos.lerpVectors(this.mantleFrom, this.mantleTo, k);
-      me.pos.y += Math.sin(k * Math.PI) * this.mantleArc; // arc over the sill instead of clipping through it
+      if (this.ladderClimb) {
+        // rise vertically at the ladder line first, then step over the parapet
+        const ka = smooth(clamp(k / 0.3, 0, 1));
+        const kx = smooth(clamp((k - 0.62) / 0.38, 0, 1));
+        me.pos.x = lerp(lerp(this.mantleFrom.x, this.mantleMid.x, ka), this.mantleTo.x, kx);
+        me.pos.z = lerp(lerp(this.mantleFrom.z, this.mantleMid.z, ka), this.mantleTo.z, kx);
+        me.pos.y = lerp(this.mantleFrom.y, this.mantleTo.y, k) + Math.sin(kx * Math.PI) * this.mantleArc;
+      } else {
+        me.pos.lerpVectors(this.mantleFrom, this.mantleTo, k);
+        me.pos.y += Math.sin(k * Math.PI) * this.mantleArc; // arc over the sill instead of clipping through it
+      }
       me.speed = 0;
       if (this.mantleT <= 0) {
+        this.ladderClimb = false;
         if (this.mantleDrop) {
           // window exit over a long drop: release into freefall (Space = chute)
           this.mantleDrop = false;
