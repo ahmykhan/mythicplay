@@ -57,11 +57,11 @@ export type Ev =
   | { k: "nade"; id: number; kind: Nade; p: V3; v: V3 }
   | { k: "say"; title: string; sub: string; tone: "info" | "warn" | "good" | "gold" }
   | { k: "end"; team: number; winner: string }
-  | { k: "downed"; id: number }
+  | { k: "downed"; id: number; by?: number }
   | { k: "revived"; id: number }
   | { k: "armorBreak"; id: number; x: number; z: number; by: number }
   | { k: "glassBreak"; i: number; x: number; y: number; z: number; stage?: "cracked" | "broken"; u?: number; v?: number; dir?: V3 }
-  | { k: "vehBoom"; v: number; x: number; y: number; z: number }
+  | { k: "vehBoom"; v: number; x: number; y: number; z: number; by?: number }
   | { k: "knock"; id: number; x: number; y: number; z: number }
   | { k: "buyGrant"; id: number; item: BuyItemId }
   | { k: "buyFail"; id: number; item: BuyItemId; reason: string }

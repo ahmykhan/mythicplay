@@ -43,9 +43,9 @@ export const groundTexture = () =>
 
 export const plasterTexture = () =>
   make(256, (g, s) => {
-    g.fillStyle = gray(228);
+    g.fillStyle = gray(210);
     g.fillRect(0, 0, s, s);
-    speckle(g, s, 2600, 196, 250, 3);
+    speckle(g, s, 2600, 176, 232, 3);
     for (let i = 0; i < 18; i++) {
       const x = Math.random() * s;
       const y = Math.random() * s;
@@ -202,13 +202,13 @@ export const concreteTexture = () =>
 
 export const asphaltTexture = () =>
   make(256, (g, s) => {
-    g.fillStyle = gray(148);
+    g.fillStyle = gray(124);
     g.fillRect(0, 0, s, s);
-    speckle(g, s, 6500, 96, 196, 1.8);
+    speckle(g, s, 6500, 82, 172, 1.8);
     // patched repair rectangles with tar seams
     for (let i = 0; i < 5; i++) {
       const x = Math.random() * s, y = Math.random() * s, w = 40 + Math.random() * 80, h = 30 + Math.random() * 60;
-      g.fillStyle = gray(122 + Math.random() * 22);
+      g.fillStyle = gray(102 + Math.random() * 20);
       g.fillRect(x, y, w, h);
       g.strokeStyle = "rgba(40,40,44,0.65)";
       g.lineWidth = 3;
@@ -363,8 +363,8 @@ export const grassTexture = () =>
         const lean = (Math.random() - 0.5) * 34;
         const w = 3 + Math.random() * 4;
         const grd = g.createLinearGradient(0, s, 0, s - h);
-        grd.addColorStop(0, "#9aa88a");
-        grd.addColorStop(1, "#fdffe2");
+        grd.addColorStop(0, "#7f8a6e");
+        grd.addColorStop(1, "#c9cf9f");
         g.fillStyle = grd;
         g.beginPath();
         g.moveTo(x - w, s);
@@ -413,6 +413,41 @@ export const flashTexture = () =>
     },
     false,
   );
+
+/** Crisp star flare for magnified-optic glints: hot core + cross/diagonal rays. */
+export const glintTexture = () => {
+  const c = document.createElement("canvas");
+  c.width = c.height = 128;
+  const g = c.getContext("2d")!;
+  const cx = 64;
+  const core = g.createRadialGradient(cx, cx, 0, cx, cx, 26);
+  core.addColorStop(0, "rgba(255,255,255,1)");
+  core.addColorStop(0.35, "rgba(255,255,255,0.75)");
+  core.addColorStop(1, "rgba(255,255,255,0)");
+  g.fillStyle = core;
+  g.fillRect(0, 0, 128, 128);
+  const ray = (ang: number, len: number, wdt: number, a: number) => {
+    g.save();
+    g.translate(cx, cx);
+    g.rotate(ang);
+    const rg = g.createLinearGradient(0, 0, len, 0);
+    rg.addColorStop(0, `rgba(255,255,255,${a})`);
+    rg.addColorStop(1, "rgba(255,255,255,0)");
+    g.fillStyle = rg;
+    g.beginPath();
+    g.moveTo(0, -wdt / 2);
+    g.lineTo(len, 0);
+    g.lineTo(0, wdt / 2);
+    g.closePath();
+    g.fill();
+    g.restore();
+  };
+  for (const a of [0, Math.PI / 2, Math.PI, -Math.PI / 2]) ray(a, 62, 5, 0.85);
+  for (const a of [Math.PI / 4, (3 * Math.PI) / 4, (-3 * Math.PI) / 4, (-Math.PI) / 4]) ray(a, 34, 3, 0.4);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+};
 
 export const cloudTexture = () =>
   make(

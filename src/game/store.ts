@@ -98,9 +98,13 @@ export interface Settings {
   muted: boolean;
   /** skip the cargo-bay intro and drop straight into the flight chase */
   quickDrop: boolean;
+  /** Sixth Sense: amber edge pulse for off-screen aiming threats (default on) */
+  sixthSense: boolean;
+  /** visual preset: gritty tactical grade (default) or classic bright */
+  visual: "gritty" | "bright";
 }
 
-export type PopKind = "armor" | "elim" | "head" | "long" | "multi" | "info" | "silent" | "melee" | "cash";
+export type PopKind = "armor" | "elim" | "head" | "long" | "multi" | "info" | "silent" | "melee" | "cash" | "downed";
 
 export interface VoicePeerView {
   slot: number;
@@ -242,7 +246,9 @@ export interface HudState {
   spectating: string | null;
   feed: FeedEntry[];
   toast: Toast | null;
-  marker: { id: number; kind: "hit" | "head" | "armor" | "kill" } | null;
+  marker: { id: number; kind: "hit" | "head" | "armor" | "break" | "kill" | "veh" } | null;
+  /** Sixth Sense edge intensities 0..1 (left / right / rear threats) */
+  sense: { left: number; right: number; bottom: number };
   pop: PopItem[];
   stims: number;
   uavCharges: number;

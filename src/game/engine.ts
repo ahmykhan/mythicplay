@@ -164,6 +164,15 @@ export class Game {
   private nextReveal = false;
   /** predicted Resurgence redeploy time (match time) for the local player */
   private respawnDeadline = -1;
+  /** Sixth Sense + scope-glint scan state (scratch vectors reused, no per-frame allocation) */
+  private senseScanT = 0;
+  private readonly senseLevel = { left: 0, right: 0, bottom: 0 };
+  private readonly senseLastSound = new Map<number, number>();
+  private readonly scanEye = new THREE.Vector3();
+  private readonly scanFwd = new THREE.Vector3();
+  private readonly scanRight = new THREE.Vector3();
+  private themeExposure = 1.2;
+  private lastCanvasFilter = "";
   /** 1v1 Detention Arena cage instances (one per duel slot, built lazily) */
   private readonly cagePool: DetentionArena[] = [];
   /** which cage the LOCAL player is duelling in, if any */
@@ -213,7 +222,7 @@ export class Game {
   constructor(container: HTMLElement) {
     this.container = container;
     const touch = window.matchMedia?.("(pointer: coarse)").matches ?? false;
-    const settings = loadSettings({ sensitivity: 1, sound: true, autoFire: false, sprintLock: true, autoTac: true, openMic: false, voiceChannel: "all", quality: touch ? "low" : "high", brMode: "solos", resurgence: false, variant: "br", volMaster: 1, volSfx: 1, volVeh: 1, audioPreset: "boost_high", muted: false, quickDrop: false });
+    const settings = loadSettings({ sensitivity: 1, sound: true, autoFire: false, sprintLock: true, autoTac: true, openMic: false, voiceChannel: "all", quality: touch ? "low" : "high", brMode: "solos", resurgence: false, variant: "br", sixthSense: true, visual: "gritty", volMaster: 1, volSfx: 1, volVeh: 1, audioPreset: "boost_high", muted: false, quickDrop: false });
     const profile = this.accounts.restore();
     this.store = createStore<HudState>({
       phase: profile ? "menu" : "auth", touch, settings, profile, persistent: this.accounts.persistent,
@@ -227,7 +236,7 @@ export class Game {
       doorPrompt: null, loadout: this.loadout, stateName: "idle",
       plates: 0, plating: -1, downed: -1, bleedFrac: 0, arenaText: "", fadeK: 0, selfRevive: -1, reviving: false, invOpen: false, team: [],
       zoneLabel: "", zoneWarn: false, outside: false, location: "", mapOpen: false, needsClick: false, dying: false, spectating: null,
-      feed: [], toast: null, marker: null, pop: [], results: null, menuOpen: false, sandboxGuns: this.sandboxGuns,
+      feed: [], toast: null, marker: null, sense: { left: 0, right: 0, bottom: 0 }, pop: [], results: null, menuOpen: false, sandboxGuns: this.sandboxGuns,
     });
 
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
@@ -371,6 +380,7 @@ export class Game {
     this.voice?.setChannel(settings.voiceChannel);
     this.audio.applySettings(settings);
     if (partial.quality) this.applyQuality();
+    if (partial.visual) this.applyVisualGrade();
   }
 
   /* ------------------------------------------------------------- accounts */
@@ -620,7 +630,14 @@ export class Game {
 
   private applyTheme(cfg: LevelConfig) {
     this.world.setTheme(cfg.theme);
-    this.renderer.toneMappingExposure = cfg.theme.exposure;
+    this.themeExposure = cfg.theme.exposure;
+    this.applyVisualGrade();
+  }
+
+  /** Tactical-gritty vs classic-bright exposure trim (canvas filter applied per frame). */
+  private applyVisualGrade() {
+    const gritty = this.store.get().settings.visual !== "bright";
+    this.renderer.toneMappingExposure = this.themeExposure * (gritty ? 0.96 : 1.06);
   }
 
   private clearMatch() {
@@ -660,6 +677,10 @@ export class Game {
     this.surgeBannerDone = false;
     for (const c of this.cagePool) c.reset();
     this.renderer.domElement.style.filter = "";
+    this.lastCanvasFilter = "";
+    this.senseLevel.left = this.senseLevel.right = this.senseLevel.bottom = 0;
+    this.senseLastSound.clear();
+    this.effects.clearGlints();
     this.outside = false;
     this.resultsIn = -1;
     this.input.active = false;
@@ -1461,11 +1482,13 @@ export class Game {
         }
         if (me && e.by === me.id && e.id !== me.id) {
           this.pushPop("+50  ARMOR BROKEN", "armor");
+          this.mark("break");
           this.audio.armorBreak();
           this.stats.breaks++;
         }
         if (me && e.id === me.id) {
           this.store.set({ armorBreakAt: this.mt });
+          this.local?.punch(0.32);
           this.audio.armorBreak();
           this.announce("ARMOR BROKEN", "Press 4 to plate up", "gold");
         } else if (victim && me) {
@@ -1484,6 +1507,11 @@ export class Game {
         this.effects.puff(p, 0x2a2a2a, 3.2, 2.2, 1.4, 0.8, 1.5);
         this.audio.boom(vol, this.panTo(e.x, e.z));
         this.vehicles[e.v]?.explodeVisual();
+        if (me && e.by === me.id) {
+          this.score += 100;
+          this.pushPop("+100  VEHICLE DESTROYED", "elim");
+          this.hudTimer = 0;
+        }
         if (this.local && this.local.me.veh === e.v) this.local.forceExitVehicle();
         break;
       }
@@ -1697,6 +1725,10 @@ export class Game {
         if (me && e.id === me.id) {
           this.announce("YOU'RE DOWN", "Crawl to a team-mate", "warn");
           this.audio.defeat();
+        } else if (me && e.by === me.id) {
+          this.score += 50;
+          this.pushPop("+50  DOWNED", "downed");
+          this.hudTimer = 0;
         }
         break;
       case "revived":
@@ -1732,17 +1764,31 @@ export class Game {
       const s = this.stats;
       s.kills++;
       if (e.head) s.headshots++;
-      s.streak = this.mt - s.lastKill < 4 ? s.streak + 1 : 1;
+      s.streak = this.mt - s.lastKill <= 4.5 ? s.streak + 1 : 1;
       s.lastKill = this.mt;
-      const long = e.dist > 40;
-      const points = 100 + (e.head ? 50 : 0) + (long ? 150 : 0) + (s.streak > 1 ? (s.streak - 1) * 50 : 0);
+      const long = e.dist > 65;
+      const blank = e.dist < 7;
+      const streakPts = s.streak === 2 ? 150 : s.streak === 3 ? 250 : s.streak > 3 ? 250 + (s.streak - 3) * 50 : 0;
+      const points = 100 + (e.head ? 50 : 0) + (long ? 75 : 0) + (blank ? 50 : 0) + streakPts;
       this.score += points;
-      if (e.weapon === "THROWING KNIFE" || e.weapon === "KNIFE") this.pushPop("+100  SILENT KILL", "silent");
+      if (e.weapon === "THROWING KNIFE" || e.weapon === "KNIFE") this.pushPop("+100  SILENT KNIFE KILL", "silent");
       else if (e.weapon === "MELEE") this.pushPop("+100  MELEE ELIMINATION", "melee");
       else this.pushPop("+100  ELIMINATION", "elim");
       if (e.head) this.pushPop("+50  HEADSHOT", "head");
-      if (long) this.pushPop("+150  LONGSHOT", "long");
-      if (s.streak > 1) this.pushPop(STREAKS[Math.min(s.streak, STREAKS.length - 1)], "multi");
+      if (long) this.pushPop("+75  LONGSHOT", "long");
+      if (blank) this.pushPop("+50  POINT BLANK", "elim");
+      if (s.streak === 2) this.pushPop("+150  DOUBLE KILL", "multi");
+      else if (s.streak === 3) this.pushPop("+250  TRIPLE KILL", "multi");
+      else if (s.streak > 3) this.pushPop(`+${streakPts}  ${STREAKS[Math.min(s.streak, STREAKS.length - 1)]}`, "multi");
+      // squad wipe: last living member of a multi-man enemy team drops
+      const teamSize = this.actors.reduce((n, a) => n + (a.teamId === victim.teamId ? 1 : 0), 0);
+      if (
+        victim.teamId !== me.teamId && teamSize > 1 &&
+        !this.actors.some((a) => a.teamId === victim.teamId && a.alive)
+      ) {
+        this.score += 200;
+        this.pushPop("+200  SQUAD WIPED", "multi");
+      }
       if (s.streak === 3 && this.local) {
         this.local.activateUav();
         this.pushPop("UAV ONLINE", "info");
@@ -2109,8 +2155,17 @@ export class Game {
     this.match?.update(dt, this.mt);
     // Detention Arena upkeep: cage anim, gate timing, countdown pin, fade arc
     for (const c of this.cagePool) c.update(dt, this.mt);
-    // downed: desaturate the world under the pulsing red vignette
-    this.renderer.domElement.style.filter = local?.me.downed ? "saturate(0.35) contrast(1.06)" : "";
+    // canvas grade: downed desaturation wins over the visual preset
+    const flt = local?.me.downed
+      ? "saturate(0.32) contrast(1.08)"
+      : this.store.get().settings.visual === "bright"
+        ? "saturate(1.08) brightness(1.04)"
+        : "saturate(0.84) contrast(1.06) brightness(0.99)";
+    if (flt !== this.lastCanvasFilter) {
+      this.renderer.domElement.style.filter = flt;
+      this.lastCanvasFilter = flt;
+    }
+    this.senseScan(dt);
     if (this.myDuel && local) {
       const started = this.mt >= this.myDuel.startAtWall;
       if (started && !this.duelBuzzed) {
@@ -2558,11 +2613,102 @@ export class Game {
   /** Stacked score popups (armor broken / elimination / headshot / longshot / streaks). */
   private pushPop(text: string, kind: PopKind) {
     this.pops.push({ id: this.uid++, text, kind, at: this.mt });
-    if (this.pops.length > 4) this.pops = this.pops.slice(-4);
+    if (this.pops.length > 8) this.pops = this.pops.slice(-8); // ring of 8; HUD shows the last 4
     this.store.set({ pop: [...this.pops] });
   }
 
-  private mark(kind: "hit" | "head" | "armor" | "kill") {
+  /**
+   * Magnified-optic scope glints + Sixth Sense off-screen threat edges.
+   * Runs at 20 Hz with preallocated scratch vectors (zero per-frame allocation).
+   * Glint: enemy bot ADS with a magnified optic (Kar98k/HDR-50 8x tier, MK-14
+   * marksman tier), aim within ~28° of the player camera, clear LoS (walls,
+   * terrain, doors and smoke all block via world.lineOfSight).
+   * Sixth Sense: aiming enemy outside the central 48° of view within 120 m.
+   */
+  private senseScan(dt: number) {
+    this.senseScanT += dt;
+    if (this.senseScanT < 0.05) return;
+    const step = this.senseScanT;
+    this.senseScanT = 0;
+    const me = this.local?.me;
+    const settings = this.store.get().settings;
+    let tL = 0;
+    let tR = 0;
+    let tB = 0;
+    let slot = 0;
+    if (me && me.alive && me.air === GROUND) {
+      this.camera.getWorldDirection(this.scanFwd);
+      this.scanRight.set(1, 0, 0).applyQuaternion(this.camera.quaternion);
+      const cam = this.camera.position;
+      for (const a of this.actors) {
+        if (!a.bot || !a.alive || a.downed || a.air !== GROUND || !a.aiming) continue;
+        const dx = a.pos.x - cam.x;
+        const dy = a.pos.y - cam.y;
+        const dz = a.pos.z - cam.z;
+        const distSq = dx * dx + dy * dy + dz * dz;
+        if (distSq > 260 * 260) continue;
+        const tier = a.weapon === "sniper" || a.weapon === "hdr50" ? 2 : a.weapon === "mk14" ? 1 : 0;
+        const wantGlint = tier > 0;
+        const wantSense = settings.sixthSense && distSq < 120 * 120;
+        if (!wantGlint && !wantSense) continue;
+        const dist = Math.sqrt(distSq);
+        a.point(1, this.scanEye);
+        const cp = Math.cos(a.pitch);
+        const fx = Math.sin(a.yaw) * cp;
+        const fy = Math.sin(a.pitch);
+        const fz = Math.cos(a.yaw) * cp;
+        const tx = cam.x - this.scanEye.x;
+        const ty = cam.y - this.scanEye.y;
+        const tz = cam.z - this.scanEye.z;
+        const tl = Math.hypot(tx, ty, tz) || 1;
+        const aimDot = (fx * tx + fy * ty + fz * tz) / tl;
+        const viewDot = -(this.scanFwd.x * tx + this.scanFwd.y * ty + this.scanFwd.z * tz) / tl;
+        let clear: boolean | null = null;
+        if (wantGlint && aimDot > 0.883 && viewDot > 0.08) {
+          clear = this.world.lineOfSight(this.scanEye, cam);
+          if (clear) {
+            const k = clamp((aimDot - 0.883) / 0.117, 0, 1);
+            const rangeK = clamp((dist - 45) / 195, 0, 1);
+            const scale = (tier === 2 ? 1.15 : 0.72) * (0.72 + 0.6 * rangeK);
+            let op = (tier === 2 ? 0.95 : 0.7) * (0.35 + 0.65 * k);
+            if (dist < 14) op *= 0.55; // never blinding up close
+            this.effects.setGlint(
+              slot++,
+              this.scanEye.x + fx * 0.45, this.scanEye.y + fy * 0.45, this.scanEye.z + fz * 0.45,
+              scale, op, tier === 2 ? 0xfff1d4 : 0xbdf3ff,
+            );
+          }
+        }
+        if (wantSense && viewDot < 0.669 && aimDot > 0.85) {
+          clear ??= this.world.lineOfSight(this.scanEye, cam);
+          if (clear) {
+            const hl = Math.hypot(tx, tz) || 1;
+            const r = -(this.scanRight.x * tx + this.scanRight.z * tz) / hl;
+            const f = -(this.scanFwd.x * tx + this.scanFwd.z * tz) / hl;
+            const behind = f < -0.35;
+            if (behind) tB = 1;
+            else if (r >= 0) tR = 1;
+            else tL = 1;
+            const last = this.senseLastSound.get(a.id);
+            if (last === undefined || this.mt - last >= 0.3) {
+              this.senseLastSound.set(a.id, this.mt);
+              this.audio.alertSense(behind ? 0 : r >= 0 ? 0.6 : -0.6);
+            }
+          }
+        }
+      }
+    }
+    this.effects.hideGlints(slot);
+    // smooth attack/decay so the edge pulse feels urgent without flicker
+    const atk = Math.min(1, step * 11);
+    const dec = Math.min(1, step * 3.2);
+    const lvl = this.senseLevel;
+    lvl.left += (tL - lvl.left) * (tL > lvl.left ? atk : dec);
+    lvl.right += (tR - lvl.right) * (tR > lvl.right ? atk : dec);
+    lvl.bottom += (tB - lvl.bottom) * (tB > lvl.bottom ? atk : dec);
+  }
+
+  private mark(kind: "hit" | "head" | "armor" | "break" | "kill" | "veh") {
     this.store.set({ marker: { id: this.uid++, kind } });
   }
 
@@ -2572,7 +2718,7 @@ export class Game {
     if (!local || !this.setup) return;
     const me = local.me;
     this.feed = this.feed.filter((f) => this.mt - f.at < 6);
-    if (this.pops.some((pp) => this.mt - pp.at >= 2.4)) this.pops = this.pops.filter((pp) => this.mt - pp.at < 2.4);
+    if (this.pops.some((pp) => this.mt - pp.at >= 1.6)) this.pops = this.pops.filter((pp) => this.mt - pp.at < 1.6);
     const s = this.store.get();
     this.store.set({
       mode: this.setup.mode,
@@ -2667,6 +2813,7 @@ export class Game {
               ? "FIGHT!"
               : "",
       fadeK: this.fadeK,
+      sense: { left: this.senseLevel.left, right: this.senseLevel.right, bottom: this.senseLevel.bottom },
       selfRevive: local.selfReviveProgress,
       reviving: me.downed && me.revive > 0,
       invOpen: this.invOpen,

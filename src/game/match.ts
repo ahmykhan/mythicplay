@@ -227,7 +227,7 @@ export class Match {
       target.bleedoutTimer = target.bleed;
       target.revive = 0;
       target.veh = -1;
-      this.d.emit({ k: "downed", id: target.id });
+      this.d.emit({ k: "downed", id: target.id, by: by?.id });
       return;
     }
     this.kill(target, by, head, weapon);
@@ -1195,7 +1195,7 @@ export class Match {
       }
     }
     v.seats.fill(-1);
-    this.d.emit({ k: "vehBoom", v: i, x: cx, y: v.pos.y + 1, z: cz });
+    this.d.emit({ k: "vehBoom", v: i, x: cx, y: v.pos.y + 1, z: cz, by: by?.id });
     for (const b of this.bots.values()) b.hear(v.pos, 30);
   }
 

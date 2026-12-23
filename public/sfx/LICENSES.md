@@ -11,11 +11,12 @@ recordings are used.
 
 Build note: outbound access to public CC0 hosts (kenney.nl, freesound.org)
 was unavailable from the build environment, so no downloaded CC0 packs were
-used; all 71 slots are original bakes.
+used; all 72 slots are original bakes.
 
 ## Assets
 
 - `airstrike_brrrt` — Original Procedural Acoustic Bake
+- `alert_sense` — Original Procedural Acoustic Bake
 - `arena_buzzer` — Original Procedural Acoustic Bake
 - `arena_win` — Original Procedural Acoustic Bake
 - `armor_break` — Original Procedural Acoustic Bake
@@ -87,4 +88,4 @@ used; all 71 slots are original bakes.
 - `uav_ping` — Original Procedural Acoustic Bake
 - `weapon_swap` — Original Procedural Acoustic Bake
 
-Total payload: 1259 KB across 71 slots.
+Total payload: 1263 KB across 72 slots.

@@ -734,6 +734,19 @@ function redeployAlert(name) {
   });
 }
 
+function alertSense(name) {
+  return oneShot(name, 0.22, (o, r) => {
+    const w = white(r, secs(0.22));
+    const br = brown(r, secs(0.22));
+    // subtle low-mid sonar-cloth warning: muted pulse under a soft cloth swish
+    seg(o, env(bp(w, 190, 1.2), { attack: 0.01, tau: 0.09 }), 0, 0.55);
+    seg(o, env(bp(w, 380, 2), { attack: 0.008, tau: 0.07 }), 0.01, 0.32);
+    seg(o, env(lp(br, 300), { attack: 0.01, tau: 0.1 }), 0, 0.5);
+    seg(o, env(bp(w, 950, 0.8), { attack: 0.005, tau: 0.05 }), 0.03, 0.16); // cloth edge
+    tick(o, r, { at: 0.02, f: 190, q: 1, dur: 0.05, g: 0.3 });
+  });
+}
+
 /* --------------------------------------------------------------- one-shots */
 
 function oneShot(name, dur, render) {
@@ -888,6 +901,7 @@ self_revive_loop: () => selfReviveLoop("self_revive_loop"),
   arena_buzzer: () => arenaBuzzer("arena_buzzer"),
   arena_win: () => arenaWin("arena_win"),
   redeploy_alert: () => redeployAlert("redeploy_alert"),
+  alert_sense: () => alertSense("alert_sense"),
   cash_pickup: () => cashPickup("cash_pickup"),
   buy_confirm: () => buyConfirm("buy_confirm"),
   contract_accept: () => contractAccept("contract_accept"),

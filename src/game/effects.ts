@@ -54,6 +54,8 @@ export class Effects {
   private readonly shards: Shard[] = [];
   private readonly beams: { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; t: number }[] = [];
   private readonly flames: THREE.Sprite[] = [];
+  /** pooled magnified-optic glint sprites (engine-driven, slot-assigned per scan) */
+  private readonly glints: { sprite: THREE.Sprite; mat: THREE.SpriteMaterial }[] = [];
   private readonly scorches: { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; fadeAt: number }[] = [];
   private nextScorch = 0;
   /** live molotov fire zones (read by the audio fire-loop driver) */
@@ -125,6 +127,21 @@ export class Effects {
       sp.visible = false;
       scene.add(sp);
       this.flames.push(sp);
+    }
+
+    // scope glints: additive star sprites, depth-tested so walls/terrain occlude
+    const glintMap = Tex.glintTexture();
+    for (let i = 0; i < 20; i++) {
+      const mat = new THREE.SpriteMaterial({
+        map: glintMap, transparent: true, depthWrite: false, depthTest: true,
+        blending: THREE.AdditiveBlending, fog: false,
+      });
+      mat.rotation = (i * 1.37) % Math.PI;
+      const sp = new THREE.Sprite(mat);
+      sp.visible = false;
+      sp.frustumCulled = false;
+      scene.add(sp);
+      this.glints.push({ sprite: sp, mat });
     }
 
     // molotov scorch decals: pooled flat discs hugging the ground
@@ -260,6 +277,26 @@ export class Effects {
     ch.size = 0.035;
     this.chunkMesh.setColorAt(idx, new THREE.Color(0xd8a928));
     if (this.chunkMesh.instanceColor) this.chunkMesh.instanceColor.needsUpdate = true;
+  }
+
+  /** Show one scope-glint sprite in a scan slot (engine assigns slots per scan). */
+  setGlint(slot: number, x: number, y: number, z: number, scale: number, opacity: number, color: number) {
+    const g = this.glints[slot];
+    if (!g) return;
+    g.sprite.visible = true;
+    g.sprite.position.set(x, y, z);
+    g.sprite.scale.set(scale, scale, 1);
+    g.mat.opacity = opacity;
+    g.mat.color.setHex(color);
+  }
+
+  /** Hide glint slots [from, end) — call after each scan with the live count. */
+  hideGlints(from: number) {
+    for (let i = from; i < this.glints.length; i++) this.glints[i].sprite.visible = false;
+  }
+
+  clearGlints() {
+    this.hideGlints(0);
   }
 
   muzzle(pos: THREE.Vector3, size: number, withLight: boolean) {

@@ -38,7 +38,7 @@ export interface LocalDeps {
   vehicles: Vehicle[];
   actors: Actor[];
   req: (r: Req) => void;
-  marker: (kind: "hit" | "head" | "armor") => void;
+  marker: (kind: "hit" | "head" | "armor" | "veh") => void;
   dmg: (pos: THREE.Vector3, amount: number, head: boolean) => void;
   door: (i: number, loud?: boolean, ajar?: boolean) => void;
   pickups?: Pickups;
@@ -315,6 +315,11 @@ export class LocalPlayer {
   private selfReviveT = 0;
   private recoil = 0;
   private recoilSide = 1;
+  /** visual-only recoil kicks (spring-settled in updateCamera; shots unaffected) */
+  private camPitchKick = 0;
+  private camRollKick = 0;
+  /** directional strafe camera tilt (±1.1°) */
+  private strafeTilt = 0;
   private bloom = 0;
   private vy = 0;
   private grounded = true;
@@ -750,6 +755,11 @@ export class LocalPlayer {
     this.molotovs = 0;
     this.knives = 0;
     this.applyViewWeapon(weapon);
+  }
+
+  /** Micro camera punch: brief shake impulse (armor break / door bash / blast). */
+  punch(k: number) {
+    this.shake = Math.max(this.shake, k);
   }
 
   /** Hard teleport (arena gates / sky redeploy): position + velocity reset. */
@@ -1693,6 +1703,7 @@ export class LocalPlayer {
           // deliberate breach: F at a sprint bursts the shut door loud
           this.d.door(di, true);
           audio.doorBurst();
+          this.shake = Math.max(this.shake, 0.2); // breach punch
           const cp = this.v1.set(door.x, me.pos.y + 1.2, door.z);
           this.d.effects.burst(cp, door.steel ? 0x8a959e : 0x8a6a48, 8, 2.2, 0.06);
           this.d.effects.splinters(cp, this.v2.set(Math.sin(this.yaw), 0.25, Math.cos(this.yaw)).normalize(), door.steel);
@@ -1821,7 +1832,7 @@ export class LocalPlayer {
       }
     }
     this.bloom = damp(this.bloom, 0, 5, dt);
-    const settle = this.recoil * Math.min(1, dt * 7);
+    const settle = this.recoil * Math.min(1, dt * 10);
     this.recoil -= settle;
     this.pitch -= settle * 0.6;
 
@@ -2508,6 +2519,7 @@ export class LocalPlayer {
     this.d.req({ k: "shot", w, m: [muzzle.x, muzzle.y, muzzle.z], ends });
     if (struck.size) this.d.stats.hits++;
     for (const [vi, hit] of vehDmg) {
+      if (hit.dmg > 0) this.d.marker("veh");
       this.d.req({ k: "vehHit", v: vi, dmg: hit.dmg, x: hit.point.x, y: hit.point.y, z: hit.point.z });
     }
     for (const [di, hit] of doorDmg) {
@@ -2540,6 +2552,9 @@ export class LocalPlayer {
     // scoped with the sniper) — never random, so shots stay predictable
     const driftScale = def.fireMode === "bolt" && this.aimT > 0.5 ? 0.25 : 1;
     this.yaw += 0.22 * this.recoilSide * kick * driftScale;
+    // visual-only camera weight: pitch climbs, roll bucks with the drift side
+    this.camPitchKick = Math.min(0.05, this.camPitchKick + kick * 0.55);
+    this.camRollKick = clamp(this.camRollKick + kick * 0.5 * this.recoilSide, -0.035, 0.035);
     this.recoilSide *= -1;
     this.bloom = Math.min(this.bloom + def.recoil * 1.2, 0.04);
     const heavy = def.pellets > 1 || def.fireMode === "bolt";
@@ -2942,8 +2957,13 @@ export class LocalPlayer {
     else {
       camera.lookAt(infilDrive ? this.v2.copy(f.infilCam!.look) : this.v2.copy(cam).add(this.forward));
       if (!infilDrive) {
-        camera.rotateX(this.plateAnim.cameraPitchKick - this.diveK * 0.4); // chest-shove nod + dolphin-dive arc
-        camera.rotateZ(this.plateAnim.cameraRollKick);
+        // spring-settled recoil weight + directional strafe tilt (±1.1°)
+        this.camPitchKick = damp(this.camPitchKick, 0, 11, dt);
+        this.camRollKick = damp(this.camRollKick, 0, 12, dt);
+        const strafe = onFoot && this.grounded && !f.blocked ? this.d.input.move().x : 0;
+        this.strafeTilt = damp(this.strafeTilt, -strafe * 0.0192, 8, dt);
+        camera.rotateX(this.plateAnim.cameraPitchKick - this.diveK * 0.4 + this.camPitchKick); // chest-shove nod + dolphin-dive arc
+        camera.rotateZ(this.plateAnim.cameraRollKick + this.camRollKick + this.strafeTilt);
       }
       if (this.ejectRollT > 0) {
         // 0.35 s roll-stabilize as you clear the ramp

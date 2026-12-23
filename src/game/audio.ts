@@ -77,7 +77,7 @@ const ALL_SLOTS = [
   "ramp_hydraulic", "jump_horn", "chute_open", "chute_cut", "land_heavy",
   "knife_throw", "knife_impact_flesh", "knife_impact_hard", "knife_pickup", "melee_swing", "melee_hit",
   "cash_pickup", "buy_confirm", "contract_accept", "contract_complete", "jet_flyby", "airstrike_brrrt",
-  "arena_buzzer", "arena_win", "redeploy_alert", "self_revive_loop",
+  "arena_buzzer", "arena_win", "redeploy_alert", "self_revive_loop", "alert_sense",
 ];
 /** Loaded first so combat audio is ready immediately after unlock. */
 const PRIORITY_SLOTS = [
@@ -983,6 +983,13 @@ export class AudioEngine {
   arenaWin() {
     if (!this.play("arena_win", 1, 0, {})) {
       this.burst({ dur: 0.4, gain: 0.4, freq: 200, type: "lowpass" });
+    }
+  }
+
+  /** Sixth Sense off-screen threat pulse (directional, deliberately quiet). */
+  alertSense(pan = 0) {
+    if (!this.play("alert_sense", 0.5, pan, {})) {
+      this.burst({ dur: 0.18, gain: 0.12, freq: 210, type: "bandpass", q: 1.2 });
     }
   }
 

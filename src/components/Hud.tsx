@@ -35,15 +35,16 @@ function ProgressRing({ value, label }: { value: number; label: string }) {
 }
 
 const POP_COLORS: Record<string, string> = {
-  armor: "#6fc3ff",
-  elim: "#ffd75e",
-  head: "#ff8a5e",
-  long: "#c09aff",
-  multi: "#ff5e7a",
+  armor: "#38bdf8",
+  elim: "#f5b027",
+  head: "#f5b027",
+  long: "#f5b027",
+  multi: "#f5b027",
   info: "#9be7ff",
-  silent: "#ffb020",
-  melee: "#ff8a3d",
+  silent: "#f5b027",
+  melee: "#f5b027",
   cash: "#7dff6a",
+  downed: "#f5b027",
 };
 
 export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
@@ -281,6 +282,16 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
       {hud.marker && (
         <div key={hud.marker.id} className={cn("hitmarker", hud.marker.kind)}>
           <i /><i /><i /><i />
+          {(hud.marker.kind === "armor" || hud.marker.kind === "break") && (
+            <span className={cn("hitmarker-plate", hud.marker.kind === "break" && "break")}>
+              <Icon name="vest" className="h-full w-full" />
+            </span>
+          )}
+          {hud.marker.kind === "veh" && (
+            <span className="hitmarker-plate veh">
+              <Icon name="car" className="h-full w-full" />
+            </span>
+          )}
         </div>
       )}
       {hud.armorBreakAt > 0 && (
@@ -352,17 +363,26 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
         </div>
       )}
 
-      {/* stacked score popups, center-right */}
-      <div className="absolute right-[16%] top-[38%] flex flex-col items-end gap-1 portrait:right-[6%] portrait:top-[30%]">
-        {hud.pop.map((pp) => (
-          <div
-            key={pp.id}
-            className="pop text-shadow whitespace-nowrap font-display text-2xl tracking-wide short:text-xl"
-            style={{ color: POP_COLORS[pp.kind] }}
-          >
-            {pp.text}
-          </div>
-        ))}
+      {/* stacked score popups, +110px right of the crosshair */}
+      <div className="absolute left-[calc(50%+110px)] top-[44%] flex flex-col items-start gap-0.5 portrait:left-auto portrait:right-[6%] portrait:top-[30%] portrait:items-end">
+        {hud.pop.slice(-4).map((pp) => {
+          const m = pp.text.match(/^(\+\$?[\d,]+)\s+(.*)$/);
+          return (
+            <div
+              key={pp.id}
+              className="pop whitespace-nowrap font-cond text-[22px] font-semibold tracking-wide tabular-nums short:text-lg"
+            >
+              {m ? (
+                <>
+                  <span style={{ color: POP_COLORS[pp.kind] ?? "#f5b027" }}>{m[1]}</span>{" "}
+                  <span className="text-white">{m[2]}</span>
+                </>
+              ) : (
+                <span style={{ color: POP_COLORS[pp.kind] ?? "#f5b027" }}>{pp.text}</span>
+              )}
+            </div>
+          );
+        })}
       </div>
 
       <div ref={damageRef} className="absolute inset-0">
@@ -741,6 +761,10 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
       {hud.fadeK > 0.01 && (
         <div className="pointer-events-none absolute inset-0 bg-black" style={{ opacity: hud.fadeK }} />
       )}
+
+      {hud.sense.left > 0.01 && <div className="sense-edge sense-l" style={{ opacity: hud.sense.left * 0.35 }} />}
+      {hud.sense.right > 0.01 && <div className="sense-edge sense-r" style={{ opacity: hud.sense.right * 0.35 }} />}
+      {hud.sense.bottom > 0.01 && <div className="sense-edge sense-b" style={{ opacity: hud.sense.bottom * 0.35 }} />}
 
       {hud.downed >= 0 && (
         <div

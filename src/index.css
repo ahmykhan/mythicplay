@@ -165,22 +165,69 @@ kbd.key {
   position: absolute;
   left: 50%;
   top: 50%;
-  animation: hit 0.4s ease-out both;
+  animation: hit var(--dur, 0.29s) ease-out both;
   --c: #fff;
+  --pop: 1.35;
 }
 .hitmarker.head {
-  --c: #ffd21f;
+  --c: #f5b027;
+  --pop: 1.4;
+}
+.hitmarker.head i {
+  width: 4px;
+  height: 13px;
+  box-shadow: 1px 1px 0 rgba(0, 0, 0, 0.65), 3px 0 0 -1px #f5b027, 0 0 4px rgba(245, 176, 39, 0.65);
 }
 .hitmarker.armor {
-  --c: #5db4ff;
+  --c: #fff;
+  --pop: 1.3;
+}
+.hitmarker.break {
+  --c: #a5f3fc;
+  --pop: 1.55;
+  animation-duration: 0.62s;
+}
+.hitmarker.break i {
+  width: 4px;
+  height: 14px;
 }
 .hitmarker.kill i {
   width: 4px;
   height: 15px;
 }
 .hitmarker.kill {
-  --c: #ff3528;
-  animation-duration: 0.7s;
+  --c: #ef4444;
+  --pop: 1.65;
+  animation-duration: 0.66s;
+}
+.hitmarker.veh {
+  --c: #d9d9de;
+  --pop: 1.15;
+  animation-duration: 0.26s;
+}
+.hitmarker.veh i {
+  height: 9px;
+}
+.hitmarker-plate {
+  position: absolute;
+  left: 11px;
+  top: 7px;
+  width: 12px;
+  height: 12px;
+  color: #38bdf8;
+  filter: drop-shadow(1px 1px 0 rgba(0, 0, 0, 0.65));
+}
+.hitmarker-plate.break {
+  left: 15px;
+  top: 11px;
+  width: 19px;
+  height: 19px;
+  color: #7dd3fc;
+}
+.hitmarker-plate.veh {
+  width: 15px;
+  height: 15px;
+  color: #d6d6da;
 }
 .hitmarker i {
   position: absolute;
@@ -189,7 +236,7 @@ kbd.key {
   width: 3px;
   height: 12px;
   background: var(--c);
-  box-shadow: 0 0 3px #000;
+  box-shadow: 1px 1px 0 rgba(0, 0, 0, 0.6);
 }
 .hitmarker i:nth-child(1) {
   transform: rotate(45deg) translateY(-14px);
@@ -231,9 +278,9 @@ kbd.key {
 @keyframes hit {
   0% {
     opacity: 1;
-    scale: 1.35;
+    scale: var(--pop, 1.35);
   }
-  60% {
+  38% {
     opacity: 1;
     scale: 1;
   }
@@ -241,6 +288,34 @@ kbd.key {
     opacity: 0;
     scale: 1;
   }
+}
+
+/* Sixth Sense: warm amber edge glow for off-screen threats (opacity = level × 0.35) */
+.sense-edge {
+  position: absolute;
+  pointer-events: none;
+  transition: opacity 0.18s linear;
+}
+.sense-l {
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 56px;
+  background: linear-gradient(to right, #ff9f1c, transparent);
+}
+.sense-r {
+  right: 0;
+  top: 0;
+  bottom: 0;
+  width: 56px;
+  background: linear-gradient(to left, #ff9f1c, transparent);
+}
+.sense-b {
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 56px;
+  background: linear-gradient(to top, #ff9f1c, transparent);
 }
 
 .damage-arc {
@@ -293,24 +368,25 @@ kbd.key {
 }
 
 .pop {
-  translate: -50% 0;
-  animation: pop 1.5s ease both;
+  animation: pop 1.5s ease-out both;
+  text-shadow: 1px 1px 0 rgba(0, 0, 0, 0.65), 0 0 6px rgba(0, 0, 0, 0.35);
 }
 @keyframes pop {
   0% {
     opacity: 0;
-    scale: 1.5;
+    transform: translateY(9px) scale(1.28);
   }
-  12% {
+  14% {
     opacity: 1;
-    scale: 1;
+    transform: translateY(0) scale(1);
   }
-  75% {
+  72% {
     opacity: 1;
+    transform: translateY(-4px) scale(1);
   }
   100% {
     opacity: 0;
-    transform: translateY(-14px);
+    transform: translateY(-12px) scale(1);
   }
 }
 
