@@ -162,6 +162,8 @@ export class Actor {
   lastShot = -99;
   lastHurt = -99;
   landedAt = 1e9;
+  /** true while falling from a plane exit (auto-chute + fall-damage exempt) */
+  skyFall = false;
   deadFor = 0;
   private shownWeapon: WeaponId;
 
@@ -399,6 +401,7 @@ function descendStep(a: Actor, world: World, dt: number, dx: number, dz: number,
   world.moveCircle(a.pos, 0, 0, 0.55, 1.8);
   a.pos.y = Math.max(world.supportHeight(a.pos.x, a.pos.z, a.pos.y), WATER_Y - 1.15);
   a.air = GROUND;
+  a.skyFall = false;
   return true;
 }
 

@@ -287,6 +287,9 @@ export class LocalPlayer {
   /** last auto-opened door + time (approach trigger debounce) */
   private autoDoorIdx = -1;
   private autoDoorAt = -10;
+  /** last walk-opened door + time (push-open debounce) */
+  private walkDoorIdx = -1;
+  private walkDoorAt = -10;
   private scannerVm!: BioScanner;
   private scannerTap = false;
   private scannerK = 0;
@@ -387,6 +390,9 @@ export class LocalPlayer {
   private mantleDrop = false;
   private readonly mantleFrom = new THREE.Vector3();
   private readonly mantleTo = new THREE.Vector3();
+  /** ladder climb staging point (just outside the wall face) + active flag */
+  private readonly mantleMid = new THREE.Vector3();
+  private ladderClimb = false;
   private breathT = 0;
   private breathCd = 0;
   private landDip = 0;
@@ -750,6 +756,13 @@ export class LocalPlayer {
     fore.scale.set(1, foreLen, 1);
   }
 
+
+  /** In mid-air, on foot and high enough (4.5 m) to open the chute. */
+  get canRedeploy() {
+    const me = this.me;
+    return me.alive && !me.downed && me.air === GROUND && me.veh < 0 && !this.grounded && this.vy < -2.5 && this.mantleT <= 0
+      && me.pos.y - this.d.world.supportHeight(me.pos.x, me.pos.z, me.pos.y) > 4.5;
+  }
 
   get sliding() {
     return this.slideT > 0;
@@ -1174,6 +1187,7 @@ export class LocalPlayer {
         me.air = FALL;
         this.fallStartY = me.pos.y;
         this.skyFall = true;
+        me.skyFall = true;
         this.ejectRollT = 0.35;
       }
       this.state = "fall";
@@ -1350,6 +1364,7 @@ export class LocalPlayer {
       this.zipPrompt = null;
       this.mantleFrom.copy(me.pos);
       this.mantleTo.copy(z.surfB); // +1.3 m inward, over the parapet
+      this.ladderClimb = false;
       this.mantleArc = 1.3;
       this.mantleDur = 0.26;
       this.mantleT = 0.26;
@@ -1482,7 +1497,7 @@ export class LocalPlayer {
     this.fallY = me.pos.y;
     const landed = descend(
       me, this.d.world, dt, fx * move.y - fz * move.x, fz * move.y + fx * move.x, dive,
-      this.chuteLock > 0, { autoHeight: 18, vel: this.airVel },
+      this.chuteLock > 0, { autoHeight: this.skyFall ? 18 : 0, vel: this.airVel },
     );
     this.checkBodyGlass(this.prevBodyPos, dt); // falling through a window shatters it on the way down
     this.airSink = sinkNow;
@@ -1940,15 +1955,20 @@ export class LocalPlayer {
   /** Jump toward a low wall and pull yourself up onto it. */
   private tryMantle(sprint = false) {
     const me = this.me;
-    // facade ladder: mantle straight up the wall and over the parapet
-    // (a sprint-vault never grabs ladders — it is for sills and cover)
+    // facade ladder: climb straight up the wall and over the parapet
+    // (a sprint-vault never grabs ladders — it is for sills and cover). The
+    // ride hugs the wall (rise at the ladder line, then step over) instead of
+    // lerping diagonally through it. Only grab it while facing the wall.
+    this.ladderClimb = false;
     const lad = sprint ? null : this.d.world.ladderAt(me.pos.x, me.pos.z, me.pos.y);
-    if (lad) {
+    if (lad && -(Math.sin(this.yaw) * lad.nx + Math.cos(this.yaw) * lad.nz) > 0.1) {
       this.mantleDur = MANTLE_TIME;
       this.mantleDrop = false;
+      this.ladderClimb = true;
       this.mantleFrom.copy(me.pos);
+      this.mantleMid.set(lad.x + lad.nx * 0.55, lad.y1, lad.z + lad.nz * 0.55);
       this.mantleTo.set(lad.x - lad.nx * 0.95, lad.y1, lad.z - lad.nz * 0.95);
-      this.mantleArc = 1.25;
+      this.mantleArc = 0.3;
       this.mantleT = Math.min(1.7, Math.max(0.45, (lad.y1 - me.pos.y) * 0.3));
       this.inspectT = 0;
       this.vy = 0;
@@ -2125,10 +2145,20 @@ export class LocalPlayer {
     if (this.mantleT > 0) {
       this.mantleT -= dt;
       const k = smooth(clamp(1 - Math.max(0, this.mantleT) / this.mantleDur, 0, 1));
-      me.pos.lerpVectors(this.mantleFrom, this.mantleTo, k);
-      me.pos.y += Math.sin(k * Math.PI) * this.mantleArc; // arc over the sill instead of clipping through it
+      if (this.ladderClimb) {
+        // rise vertically at the ladder line first, then step over the parapet
+        const ka = smooth(clamp(k / 0.3, 0, 1));
+        const kx = smooth(clamp((k - 0.62) / 0.38, 0, 1));
+        me.pos.x = lerp(lerp(this.mantleFrom.x, this.mantleMid.x, ka), this.mantleTo.x, kx);
+        me.pos.z = lerp(lerp(this.mantleFrom.z, this.mantleMid.z, ka), this.mantleTo.z, kx);
+        me.pos.y = lerp(this.mantleFrom.y, this.mantleTo.y, k) + Math.sin(kx * Math.PI) * this.mantleArc;
+      } else {
+        me.pos.lerpVectors(this.mantleFrom, this.mantleTo, k);
+        me.pos.y += Math.sin(k * Math.PI) * this.mantleArc; // arc over the sill instead of clipping through it
+      }
       me.speed = 0;
       if (this.mantleT <= 0) {
+        this.ladderClimb = false;
         if (this.mantleDrop) {
           // window exit over a long drop: release into freefall (Space = chute)
           this.mantleDrop = false;
@@ -2273,6 +2303,19 @@ export class LocalPlayer {
       me.lean = leanRaw * clamp((hit - 0.12) / 0.45, 0, 1);
     } else me.lean = 0;
 
+    // redeploy: off a roof or ledge, SPACE opens the chute again
+    if (jump && this.canRedeploy) {
+      me.air = CHUTE;
+      this.airVel.x = this.velX;
+      this.airVel.z = this.velZ;
+      this.velX = this.velZ = this.vy = 0;
+      this.slideT = 0;
+      this.fallY = Number.NaN;
+      this.chuteLock = 0;
+      this.chuteJoltT = 0.3;
+      this.d.audio.chuteOpen();
+      return;
+    }
     if (jump && this.grounded && this.stagger < 0.3) {
       if (!this.tryMantle()) {
         this.vy = MOVE.jumpVel;
@@ -2391,6 +2434,28 @@ export class LocalPlayer {
               const cp = this.v1.set(door.x, me.pos.y + 1.2, door.z);
               this.d.effects.burst(cp, door.steel ? 0x8a959e : 0x8a6a48, 8, 2.2, 0.06);
               this.d.effects.splinters(cp, this.v2.set(Math.sin(this.yaw), 0.25, Math.cos(this.yaw)).normalize(), door.steel);
+            }
+          }
+        }
+      }
+    }
+    // walking into a shut door pushes it open (quietly); sprinting bursts it
+    // (above). Prone players keep manual [F] control so a crawl stays silent.
+    if (me.veh < 0 && me.alive && me.air === GROUND && !me.downed && this.grounded && me.stance !== 2) {
+      const spd = Math.hypot(this.velX, this.velZ);
+      if (spd > 1.2) {
+        const di = world.nearDoor(me.pos.x, me.pos.z, 1.15);
+        if (di >= 0 && (di !== this.walkDoorIdx || this.t - this.walkDoorAt > 1.2)) {
+          const door = world.doors[di];
+          if (door.state === "closed") {
+            const dx = door.x - me.pos.x;
+            const dz = door.z - me.pos.z;
+            const len = Math.hypot(dx, dz) || 1;
+            if ((this.velX * dx + this.velZ * dz) / (len * spd) > 0.45) {
+              this.walkDoorIdx = di;
+              this.walkDoorAt = this.t;
+              this.d.door(di);
+              audio.doorCreak(0.85, 0, door.steel);
             }
           }
         }

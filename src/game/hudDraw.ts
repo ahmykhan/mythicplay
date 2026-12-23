@@ -130,7 +130,7 @@ export interface MapData {
 export function drawMinimap(canvas: HTMLCanvasElement, d: MapData, full: boolean) {
   const { g, w, h } = prepare(canvas);
   if (!w) return;
-  const range = full ? HALF * 2 + 30 : 48;
+  const range = full ? HALF + 12 : 48;
   const cx = full ? 0 : d.x;
   const cz = full ? 0 : d.z;
   const s = w / (range * 2);
@@ -139,6 +139,15 @@ export function drawMinimap(canvas: HTMLCanvasElement, d: MapData, full: boolean
 
   g.fillStyle = "#2b5f7a";
   g.fillRect(0, 0, w, h);
+  // the minimap turns with you (your facing is always up); the big map stays north-up
+  const spin = () => {
+    g.save();
+    if (full) return;
+    g.translate(w / 2, h / 2);
+    g.rotate(d.yaw);
+    g.translate(-w / 2, -h / 2);
+  };
+  spin();
   g.drawImage(d.map, sx(HALF), sy(HALF), d.map.width * s, d.map.height * s);
 
   g.beginPath();
@@ -564,6 +573,8 @@ export function drawMinimap(canvas: HTMLCanvasElement, d: MapData, full: boolean
     }
   }
 
+  g.restore();
+
   if (d.scrambled) {
     // Counter-UAV static: enemy returns smear into noise, friendlies stay put
     const t = d.time ?? 0;
@@ -583,6 +594,7 @@ export function drawMinimap(canvas: HTMLCanvasElement, d: MapData, full: boolean
     g.fillText(d.jammed ? "RADAR JAMMED" : "COUNTER-UAV", w / 2, 14);
   }
 
+  spin();
   g.strokeStyle = "#fff";
   g.fillStyle = "#2ee6ff"; // friendly badge cyan — distinct from red hostiles
   for (const m of d.mates) {
@@ -593,6 +605,24 @@ export function drawMinimap(canvas: HTMLCanvasElement, d: MapData, full: boolean
   }
 
   if (full) {
+    // grid squares A-H / 1-8 for call-outs
+    g.strokeStyle = "rgba(255,255,255,0.22)";
+    g.lineWidth = 1;
+    g.fillStyle = "rgba(255,255,255,0.8)";
+    g.font = "700 12px Rajdhani, sans-serif";
+    for (let i = 0; i < 8; i++) {
+      const u = (i / 8) * w;
+      g.beginPath();
+      g.moveTo(u, 0);
+      g.lineTo(u, h);
+      g.moveTo(0, (i / 8) * h);
+      g.lineTo(w, (i / 8) * h);
+      g.stroke();
+      g.textAlign = "center";
+      g.fillText("ABCDEFGH"[i], u + w / 16, h - 6);
+      g.textAlign = "left";
+      g.fillText(String(i + 1), 5, (i / 8) * h + h / 16);
+    }
     g.font = `700 ${Math.max(9, w / 42)}px Rajdhani, sans-serif`;
     g.textAlign = "center";
     g.fillStyle = "#fff";
@@ -629,9 +659,11 @@ export function drawMinimap(canvas: HTMLCanvasElement, d: MapData, full: boolean
     g.shadowBlur = 0;
   }
 
+  g.restore();
+
   g.save();
   g.translate(Math.max(8, Math.min(w - 8, sx(d.x))), Math.max(8, Math.min(h - 8, sy(d.z))));
-  g.rotate(-d.yaw);
+  g.rotate(full ? -d.yaw : 0);
   g.fillStyle = "#ffd21f";
   g.strokeStyle = "#111";
   g.lineWidth = 1.5;

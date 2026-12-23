@@ -476,6 +476,22 @@ export class AudioEngine {
   }
 
   /** Noise burst through a filter — synth fallback/UI texture only. */
+  private warT = 4;
+
+  /** Distant battle ambience: far-off gunfire bursts and artillery, all match. */
+  warAmbience(dt: number) {
+    if (!this.ctx || !this.enabled || this.ctx.state !== "running") return;
+    this.warT -= dt;
+    if (this.warT <= 0) {
+      this.warT = 3.5 + Math.random() * 6;
+      const pan = Math.random() * 1.6 - 0.8;
+      if (Math.random() < 0.65) {
+        const shots = 4 + Math.floor(Math.random() * 7);
+        for (let i = 0; i < shots; i++) this.play("gun_ar", 0.11, pan, { dist: 100, delay: i * 0.095, rate: 0.9, combat: false });
+      } else this.play("explosion_far", 0.22, pan, { dist: 80, combat: false });
+    }
+  }
+
   private burst(o: Burst) {
     if (!this.ctx || !this.noise || !this.enabled || !this.sfxBus) return;
     const t = this.ctx.currentTime + (o.delay ?? 0);

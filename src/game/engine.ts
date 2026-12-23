@@ -265,7 +265,7 @@ export class Game {
       friends: [], friendsBusy: false, friendInvite: null, joinCode: roomCodeFromUrl(),
       mode: "campaign", level: 1, themeName: "", score: 0, kills: 0, alive: 0, teamsAlive: 0, health: 100, armor: 0, armorAbs: 0, plateFlash: 0, uavActive: false, stimActive: false, stims: 0, uavCharges: 0, cash: 0, gasMask: 0, hasSelfRevive: false, counterActive: false, strikeHeld: 0, streak: null, binocState: "none", banner: null, radarJammed: false, droneActive: false, loadoutPicker: false, nearLoadoutCrate: false, strikeCd: 0, binoc: false, binocDist: 0, contractKind: "", contractT: 0, contractBars: 0, contractProg: -1, buyNear: -1, advancedUav: false, uavStack: 0, trophies: 1, perk1: "", perk2: "", perk3: "", fieldKind: "silent", fieldFrac: 1, silentT: 0, scannerBat: 1, nearCrate: false, scannerUp: false, buyOpen: false, buyStation: "", duos: false, redeployReady: false, respawnIn: -1, stamina: 1, armorBreakAt: 0, inGas: false, helmet: false,
       medkits: 0, frags: 0, smokes: 0, molotovs: 0, flashes: 0, knives: 0, knifeInv: 0, flash: 0, infilStage: 0, inPlane: 0, fallSpeed: 0, airDive: 0, lethal: "frag", tactical: "smoke", weapon: "rifle", arsenal: [], reload: -1, heal: -1, scoped: false, optic: "reddot", scopeK: 0, scopeSwayX: 0, scopeSwayY: 0, aimK: 0,
-      aiming: false, stance: 0, lean: 0, air: GROUND, altitude: 0, canJump: false, vehicle: null, speed: 0,
+      aiming: false, stance: 0, lean: 0, air: GROUND, altitude: 0, canJump: false, chuteReady: false, vehicle: null, speed: 0,
       sliding: false, sprintLock: false, buyPrompt: false,
       doorPrompt: null, cratePrompt: null, zipPrompt: null, groundWep: null, loadout: this.loadout, stateName: "idle",
       plates: 0, plating: -1, downed: -1, bleedFrac: 0, lowHp: 0, chutePrompt: false, arenaText: "", fadeK: 0, selfRevive: -1, reviving: false, invOpen: false, team: [],
@@ -2607,12 +2607,13 @@ export class Game {
       ? "saturate(0.32) contrast(1.08)"
       : this.store.get().settings.visual === "bright"
         ? "saturate(1.08) brightness(1.04)"
-        : "saturate(0.84) contrast(1.06) brightness(0.99)";
+        : "saturate(0.66) contrast(1.04) brightness(1.02) sepia(0.1)";
     if (flt !== this.lastCanvasFilter) {
       this.renderer.domElement.style.filter = flt;
       this.lastCanvasFilter = flt;
     }
     this.senseScan(dt);
+    if (local && local.me.air !== PLANE) this.audio.warAmbience(dt);
     if (this.myDuel && local) {
       const started = this.mt >= this.myDuel.startAtWall;
       if (started && !this.duelBuzzed) {
@@ -3360,6 +3361,7 @@ export class Game {
       airDive: local.airDive,
       altitude: me.air === FALL || me.air === CHUTE ? Math.round(local.airAlt) : Math.max(0, Math.round(me.pos.y - this.world.getHeight(me.pos.x, me.pos.z))),
       canJump: local.canJump && me.air === PLANE,
+      chuteReady: local.canRedeploy,
       vehicle: me.veh >= 0 ? "driving" : local.nearVehicle >= 0 ? "enter" : null,
       speed: Math.round(me.speed * 3.6),
       sprintLock: this.input.sprintLocked,

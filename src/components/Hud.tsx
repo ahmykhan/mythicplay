@@ -116,7 +116,6 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
         ref={minimapRef}
         className={cn("block", touch ? "h-28 w-28 sm:h-36 sm:w-36 short:h-[104px] short:w-[104px]" : "h-48 w-48 short:h-36 short:w-36")}
       />
-      <span className="absolute left-1 top-0.5 text-[10px] font-bold text-white/80">N ↑</span>
     </button>
   );
 
@@ -486,7 +485,8 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
       </div>
 
       {/* score, level, zone */}
-      <div className="absolute left-2 top-2 flex items-start gap-2 sm:left-4 sm:top-3 portrait:top-16">
+      <div className={cn("absolute left-2 top-2 flex items-start gap-2 sm:left-4 sm:top-3 portrait:top-16", !touch && "flex-col")}>
+        {!touch && minimap}
         {touch && (
           <>
             <button
@@ -574,13 +574,17 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
       </div>
 
       {!touch && (
-        <div className="absolute bottom-4 right-4 flex flex-col items-end gap-2">
-          <div className="flex max-h-[54vh] w-28 flex-col gap-1 overflow-y-auto pr-0.5 short:hidden">
-            {weaponCards}
-            {nadeCard}
-            {fieldCard}
+        <div className="absolute bottom-4 right-4 flex w-60 flex-col items-end gap-2">
+          <div className="flex w-full gap-2">
+            <div className="min-w-0 flex-1">{nadeCard}</div>
+            <div className="w-20 self-end">{fieldCard}</div>
           </div>
-          {minimap}
+          <div className="text-shadow flex items-baseline gap-2 leading-none">
+            <span className="text-sm font-bold tracking-[0.2em] text-white/70">{def.name} · {def.mode}</span>
+            <span className={cn("ammo-num text-6xl short:text-4xl", ammo.mag <= def.mag * 0.25 && "text-[#ff6a55]")}>{ammo.mag}</span>
+            <span className="ammo-num text-2xl text-white/65">{ammo.reserve}</span>
+          </div>
+          <div className="flex w-full gap-1">{weaponCards}</div>
         </div>
       )}
 
@@ -599,16 +603,16 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
       {hud.plating >= 0 && playing && <ProgressRing value={hud.plating} label="ARMOR PLATE" />}
 
       {/* vitals + weapons */}
-      <div className={cn("absolute bottom-2 left-1/2 flex -translate-x-1/2 flex-col items-center gap-1.5 sm:bottom-4", touch ? "w-[min(270px,36vw)] portrait:w-[70vw]" : "w-[min(420px,44vw)]")}>
+      <div className={cn("absolute bottom-2 flex flex-col gap-1.5 sm:bottom-4", touch ? "left-1/2 w-[min(270px,36vw)] -translate-x-1/2 items-center portrait:w-[70vw]" : "left-4 w-[min(400px,36vw)] items-start")}>
         {touch && <div className="flex w-full justify-start gap-1 overflow-x-auto pb-1">{weaponCards}</div>}
 
-        <div className="text-shadow flex items-baseline gap-2 leading-none">
+        {touch && <div className="text-shadow flex items-baseline gap-2 leading-none">
           <span className={cn("ammo-num text-4xl sm:text-5xl short:text-3xl", ammo.mag <= def.mag * 0.25 && "text-[#ff6a55]")}>{ammo.mag}</span>
           <span className="ammo-num text-xl text-white/65">/ {ammo.reserve}</span>
           <span className="text-[11px] font-bold tracking-[0.2em] text-white/60">{def.mode}</span>
           {touch && <span className="ml-1 min-w-0 self-center [width:92px]">{nadeCard}</span>}
           {touch && <span className="ml-1 min-w-0 self-center [width:92px]">{fieldCard}</span>}
-        </div>
+        </div>}
 
         {/* kill feed: bottom-left, just above the armor panel */}
         {hud.feed.length > 0 && (
@@ -624,7 +628,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
             ))}
           </ul>
         )}
-        <div className="flex w-full items-end gap-2">
+        <div className={cn("flex w-full items-end gap-2", !touch && "flex-wrap")}>
           <div className="flex items-center gap-1 rounded-sm bg-black/55 px-1.5 py-1 text-sm font-bold">
             <Icon name="medkit" className="h-4 w-4 text-[#ff6a6a]" />
             {hud.medkits}
@@ -684,7 +688,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
                 <Icon name="mic" className="h-4 w-4 text-white/50" /> MIC OFF
               </button>
             ))}
-          <div className="flex-1">
+          <div className={cn("flex-1", !touch && "order-last basis-full")}>
             <div className="mb-0.5 flex h-1.5 items-center gap-1" title="Armor plates">
               {(hud.perk2 === "tempered" ? [0, 1] : [0, 1, 2]).map((i) => {
                 const segMax = hud.perk2 === "tempered" ? 75 : 50;
@@ -716,7 +720,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
               ))}
               {hud.scannerUp && <span className="rounded-sm border border-emerald-300/50 bg-emerald-950/60 px-1 py-px text-[8px] font-bold leading-tight tracking-wider text-emerald-200">SCANNING</span>}
             </div>
-            <div className="relative h-4 border border-white/40 bg-black/55">
+            <div className={cn("relative border border-white/40 bg-black/55", touch ? "h-4" : "h-5")}>
               <div
                 className={cn("h-full transition-[width] duration-150", hud.health > 50 ? "bg-white/90" : hud.health > 25 ? "bg-[#f2b33d]" : "bg-[#e8402f]")}
                 style={{ width: `${Math.max(0, hud.health)}%` }}
@@ -735,21 +739,13 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
             </div>
           </div>
           <div className="w-16 text-right text-[10px] font-bold leading-tight tracking-wider text-white/70">
-            <div className="text-pubg">{hud.stateName}</div>
+            {touch && <div className="text-pubg">{hud.stateName}</div>}
             {hud.sprintLock && <div className="text-pubg">SPRINT LOCK</div>}
             {hud.lean !== 0 && <div>PEEK {hud.lean < 0 ? "‹" : "›"}</div>}
             {hud.helmet && <div className="text-[#8fe06a]">HELMET</div>}
           </div>
         </div>
       </div>
-
-      {!touch && (
-        <div className="text-shadow absolute bottom-4 left-4 hidden text-xs font-semibold leading-5 text-white/65 lg:block">
-          <div><kbd className="key">WASD</kbd> move <kbd className="key">Shift</kbd> sprint (tap lock, double-tap tac-sprint) <kbd className="key">C</kbd> crouch · slide at speed <kbd className="key">Z</kbd> prone</div>
-          <div><kbd className="key">LMB</kbd> fire <kbd className="key">RMB</kbd> scope <kbd className="key">L</kbd> stim <kbd className="key">X</kbd> field upgrade <kbd className="key">G</kbd> grenade <kbd className="key">Q</kbd><kbd className="key">E</kbd> peek <kbd className="key">R</kbd> reload <kbd className="key">4</kbd> armor plate</div>
-          <div><kbd className="key">G</kbd> throw <kbd className="key">F</kbd> drive / buy <kbd className="key">N</kbd> trophy <kbd className="key">M</kbd> map <kbd className="key">P</kbd> pause</div>
-        </div>
-      )}
 
       {(hud.infilStage === 1 || hud.infilStage === 2) && (
         <div
@@ -819,6 +815,14 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
               [C] CUT PARACHUTE
             </div>
           )}
+        </div>
+      )}
+
+      {playing && hud.chuteReady && (
+        <div className="absolute bottom-[30%] left-1/2 -translate-x-1/2">
+          <button type="button" onClick={() => game.input.press("jump")} className="pointer-events-auto whitespace-nowrap rounded-sm bg-pubg px-5 py-1.5 font-display text-2xl text-black">
+            {touch ? "OPEN CHUTE" : "[SPACE] OPEN PARACHUTE"}
+          </button>
         </div>
       )}
 

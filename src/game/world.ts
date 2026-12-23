@@ -352,6 +352,7 @@ export class World {
   private sky!: THREE.Mesh;
   private water!: THREE.Mesh;
   private readonly clouds: THREE.Sprite[] = [];
+  private readonly smoke: { s: THREE.Sprite; x: number; y: number; z: number; p: number }[] = [];
   private readonly sun = new THREE.DirectionalLight(0xffffff, 2.5);
   private readonly hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 1);
   private readonly sunDir = new THREE.Vector3(0.4, 0.8, 0.3).normalize();
@@ -383,6 +384,7 @@ export class World {
     this.buildGrass();
     this.buildBackdrop();
     this.buildLights();
+    this.buildSmoke();
     this.finalizeColliders();
     this.mapCanvas = this.buildMap();
     scene.add(this.group);
@@ -1649,6 +1651,12 @@ export class World {
       const laneZ = cz - D / 2 + (i % 2 === 0 ? 1.05 : 3.15);
       const yTop = i + 1 < floors ? fy(i + 1) : fy(floors) + 0.25;
       this.buildStairs(bx, laneZ, 1.9, "x", sgn, fy(i), yTop, "concrete", 0x9a958a);
+      // landing platform at the flight top: closes the gap between the last
+      // tread and the slab edge so the dog-leg turn has floor to stand on
+      const runI = (yTop - fy(i)) * 1.45;
+      const topX = bx + sgn * runI;
+      const landCx = clamp(topX + sgn * 0.47, cx - W / 2 + 0.55, cx + partX - 0.55);
+      this.block("concrete", landCx, yTop - 0.11, cz - D / 2 + 2.2, 0.95, 0.26, 4.3, 0x9a958a);
     }
     const roofY = fy(floors) + 0.25;
     this.parapet(cx, cz, roofY, W, D, 1.1, mat, tint);
@@ -1685,7 +1693,7 @@ export class World {
     const T = 0.28;
     const faceSign = facade === "N" ? 1 : -1;
     const holeW = 2.3;
-    const holeD = Math.min(d - 0.8, 6.0);
+    const holeD = Math.min(d - 0.8, 5.5); // slab edge meets the top tread (run 4.71 from z=-d/2+1.0)
     this.slab(cx, cz, fy(0), w + 0.5, d + 0.5, "concrete", 0x9a958a);
     // foundation plinth, cornice ledge, facade drainpipes (merged trim)
     this.block("concrete", cx, base + 0.02, cz, w + 0.56, 0.55, d + 0.56, 0x7d7668, false);
@@ -1847,9 +1855,9 @@ export class World {
     this.slab(p.x + 1, p.z + 2, base + 0.08, 72, 7, "asphalt", 0x6b6b6d);
     this.slab(p.x + 1, p.z - 3.4, base + 0.1, 72, 3.4, "concrete", 0xa39c8e);
     this.slab(p.x + 1, p.z + 7.4, base + 0.1, 72, 3.4, "concrete", 0xa39c8e);
-    this.apartBlock(p.x - 16, p.z - 11, 20, 12, 4, "brick", 0xc08a68, "N", { side: "E", floor: 2 });
+    this.apartBlock(p.x - 16, p.z - 11, 20, 12, 4, "brick", 0xb59c84, "N", { side: "E", floor: 2 });
     this.apartBlock(p.x + 9.5, p.z - 11, 19, 12, 4, "plaster", 0xd8cdb4, "N", { side: "W", floor: 2 });
-    this.apartBlock(p.x + 2, p.z + 13, 22, 12, 3, "brick", 0xa87a5c, "S");
+    this.apartBlock(p.x + 2, p.z + 13, 22, 12, 3, "brick", 0x9c8874, "S");
     // skybridge between A and B at floor 2 (both buildings door onto it)
     const bridgeY = base + 0.15 + 2 * 3.4;
     const bx0 = p.x - 6;
@@ -1889,9 +1897,9 @@ export class World {
       this.block("metal", p.x + dx, base + 1.45, p.z + dz, 2.3, 0.1, 1.3, 0x33493a, false);
     }
     // infill: three compact two-storey houses + alley cover so the street fights at room scale
-    this.twoStoryHouse(p.x - 34, p.z - 11, 14, 10, "N", "brick", 0xb58562);
+    this.twoStoryHouse(p.x - 34, p.z - 11, 14, 10, "N", "brick", 0xab9478);
     this.twoStoryHouse(p.x + 26.5, p.z - 11, 13, 10, "N", "plaster", 0xcfc3a8);
-    this.twoStoryHouse(p.x + 22, p.z + 14, 14, 10, "S", "brick", 0xa87a5c);
+    this.twoStoryHouse(p.x + 22, p.z + 14, 14, 10, "S", "brick", 0x9c8874);
     this.lootCrate(p.x - 29.5, p.z - 13, false, this.getHeight(p.x - 34, p.z - 11) + 0.15);
     this.lootCrate(p.x + 26, p.z - 13, true, this.getHeight(p.x + 26.5, p.z - 11) + 0.15);
     this.block("metal", p.x - 3, base + 0.7, p.z - 2.5, 2.2, 1.4, 1.2, 0x3e5a44);
@@ -2897,12 +2905,33 @@ export class World {
     }
   }
 
+  /** Black smoke columns on the skyline (scenery only, no colliders). */
+  private buildSmoke() {
+    const c = document.createElement("canvas");
+    c.width = c.height = 64;
+    const g = c.getContext("2d")!;
+    const grad = g.createRadialGradient(32, 32, 2, 32, 32, 32);
+    grad.addColorStop(0, "rgba(255,255,255,1)");
+    grad.addColorStop(1, "rgba(255,255,255,0)");
+    g.fillStyle = grad;
+    g.fillRect(0, 0, 64, 64);
+    const map = new THREE.CanvasTexture(c);
+    for (const [x, z] of [[-100, 190], [-215, 55], [190, 160], [60, -185], [-95, 95]]) {
+      const y = this.getHeight(x, z);
+      for (let i = 0; i < 18; i++) {
+        const s = new THREE.Sprite(new THREE.SpriteMaterial({ map, color: 0x26221f, transparent: true, depthWrite: false }));
+        this.group.add(s);
+        this.smoke.push({ s, x, y, z, p: i / 18 });
+      }
+    }
+  }
+
   private buildLights() {
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(2048, 2048);
     const cam = this.sun.shadow.camera;
-    cam.left = cam.bottom = -36;
-    cam.right = cam.top = 36;
+    cam.left = cam.bottom = -46;
+    cam.right = cam.top = 46;
     cam.near = 1;
     cam.far = 170;
     this.sun.shadow.bias = -0.0004;
@@ -2964,6 +2993,12 @@ export class World {
     for (const c of this.clouds) {
       c.position.x += dt * 1.1;
       if (c.position.x > 320) c.position.x = -320;
+    }
+    for (const m of this.smoke) {
+      const p = (m.p + this.time * 0.025) % 1;
+      m.s.position.set(m.x + p * p * 26, m.y + p * 85, m.z + p * p * 9);
+      m.s.scale.setScalar(7 + p * 26);
+      m.s.material.opacity = Math.min(1, p * 8) * (1 - p) * 0.85;
     }
     this.water.position.y = WATER_Y + Math.sin(this.time * 0.9) * 0.05;
     // door swing: damped ease normally, spring overshoot for ~0.55s after a bash

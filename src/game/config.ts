@@ -531,9 +531,9 @@ export interface Theme {
 
 export const THEMES: Theme[] = [
   {
-    name: "Clear Noon", skyTop: 0x3d7ccc, skyHorizon: 0xbdd6ea, fog: 0xb5cbdc, fogNear: 170, fogFar: 640,
-    sunColor: 0xfff0d2, sunIntensity: 2.7, sunDir: [0.45, 0.75, 0.35],
-    hemiSky: 0xcfe3ff, hemiGround: 0x8a9066, hemiIntensity: 1.7, exposure: 1.2,
+    name: "Clear Noon", skyTop: 0x4e5f70, skyHorizon: 0xc7bca8, fog: 0xa7a093, fogNear: 55, fogFar: 430,
+    sunColor: 0xffd7a3, sunIntensity: 3.0, sunDir: [0.62, 0.4, 0.34],
+    hemiSky: 0xb4bdc6, hemiGround: 0x5a5242, hemiIntensity: 2.0, exposure: 1.22,
   },
   {
     name: "Golden Hour", skyTop: 0x4a6cae, skyHorizon: 0xf4bd74, fog: 0xdcae80, fogNear: 130, fogFar: 560,
