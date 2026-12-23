@@ -56,7 +56,6 @@ export class Input {
   private mouseAim = false;
   private el: HTMLElement | null = null;
   private expectUnlock = false;
-  private everLocked = false;
   readonly touch = { mx: 0, my: 0, fire: false, sprint: false, lean: 0, ptt: false };
   aimToggle = false;
   /** Sprint latched on by tapping Shift (shift-lock sprint); tap Shift again to release. */
@@ -70,6 +69,8 @@ export class Input {
   autoTacEnabled = true;
   locked = false;
   lockBlocked = false;
+  /** earliest time a fresh lock attempt may be made again (browser cooldown after ESC/denial) */
+  private lockRetryAt = 0;
   lookSource: "mouse" | "touch" | "keys" = "mouse";
   /** True while the game is being played (not in a menu) */
   active = false;
@@ -105,9 +106,13 @@ export class Input {
   }
 
   requestLock() {
-    if (!this.el || this.lockBlocked || this.locked) return;
+    if (!this.el || this.locked) return;
+    // respect the browser's post-exit cooldown, then always allow a fresh attempt —
+    // a single denial (iframe policy, ESC spam) must never brick mouse look for the session
+    if (this.lockBlocked && performance.now() < this.lockRetryAt) return;
+    this.lockBlocked = false;
     if (!this.el.requestPointerLock) {
-      this.lockBlocked = true;
+      this.onLockError();
       return;
     }
     try {
@@ -130,7 +135,6 @@ export class Input {
     const was = this.locked;
     this.locked = locked;
     if (locked) {
-      this.everLocked = true;
       this.expectUnlock = false;
     } else if (was) {
       this.mouseFire = this.mouseAim = false;
@@ -140,8 +144,10 @@ export class Input {
   };
 
   private onLockError = () => {
-    // A failure after a successful lock is just the browser's cool-down, so keep trying.
-    if (!this.everLocked) this.lockBlocked = true;
+    // Denied (iframe without pointer-lock permission, or the ~1.3 s cooldown
+    // after ESC): block briefly, retry on the next click, and free-look meanwhile.
+    this.lockBlocked = true;
+    this.lockRetryAt = performance.now() + 1400;
   };
 
   setAutoTacEnabled(enabled: boolean) {
@@ -234,9 +240,10 @@ export class Input {
   private onMouseDown = (e: MouseEvent) => {
     if (!this.active) return;
     e.preventDefault();
-    if (!this.locked && !this.lockBlocked && e.button === 0) {
+    if (!this.locked && e.button === 0) {
       this.requestLock();
-      return;
+      if (!this.lockBlocked) return; // lock engaging — swallow this click so it doesn't fire
+      // lock denied/cooldown: fall through — the click fires and free-look takes over
     }
     this.lookSource = "mouse";
     if (e.button === 0) this.mouseFire = true;
@@ -252,8 +259,9 @@ export class Input {
 
   private onMouseMove = (e: MouseEvent) => {
     if (!this.active) return;
-    // without pointer lock, look by dragging with a button held
-    if (!this.locked && !(this.lockBlocked && e.buttons)) return;
+    // locked: capture look. Denied (lockBlocked): free-look from raw deltas so the
+    // game stays fully playable in iframes that refuse pointer lock. Engaging: wait.
+    if (!this.locked && !this.lockBlocked) return;
     // clamp the occasional huge delta some browsers report on lock
     this.lookX += Math.max(-250, Math.min(250, e.movementX));
     this.lookY += Math.max(-250, Math.min(250, e.movementY));

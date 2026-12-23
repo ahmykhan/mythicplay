@@ -282,6 +282,9 @@ export class LocalPlayer {
   private throwHold: { kind: Nade; action: Action; t: number } | null = null;
   private throwHoldK = 0;
   /* Bio-Scanner (tactical device): raised/lowered tablet, battery, pulse cycle */
+  /** last auto-opened door + time (approach trigger debounce) */
+  private autoDoorIdx = -1;
+  private autoDoorAt = -10;
   private scannerVm!: BioScanner;
   private scannerTap = false;
   private scannerK = 0;
@@ -1747,17 +1750,40 @@ export class LocalPlayer {
           // crouch-peek: ease the leaf ajar instead of swinging it wide
           this.d.door(di, false, true);
           audio.doorCreak(0.7, 0, door.steel);
-        } else if (door.state === "closed" && (this.sprinting || this.tacSprint)) {
-          // deliberate breach: F at a sprint bursts the shut door loud
-          this.d.door(di, true);
-          audio.doorBurst();
-          this.shake = Math.max(this.shake, 0.2); // breach punch
-          const cp = this.v1.set(door.x, me.pos.y + 1.2, door.z);
-          this.d.effects.burst(cp, door.steel ? 0x8a959e : 0x8a6a48, 8, 2.2, 0.06);
-          this.d.effects.splinters(cp, this.v2.set(Math.sin(this.yaw), 0.25, Math.cos(this.yaw)).normalize(), door.steel);
         } else {
           this.d.door(di);
           audio.doorCreak(door.open ? 0.5 : 0.85, 0, door.steel);
+        }
+      }
+    }
+    // Warzone-style doors: walking up to a shut door swings it open; sprinting
+    // into one shoulders it off its hinges (loud breach, bots investigate).
+    // Crouch/prone approaches stay manual so the F peek-ajar still works.
+    if (me.veh < 0 && me.stance === 0 && me.speed > 0.2) {
+      const di = world.nearDoor(me.pos.x, me.pos.z, 1.7);
+      if (di >= 0 && (di !== this.autoDoorIdx || this.t - this.autoDoorAt > 1.2)) {
+        const door = world.doors[di];
+        if (door.state === "closed") {
+          const dx = door.x - me.pos.x;
+          const dz = door.z - me.pos.z;
+          const len = Math.hypot(dx, dz) || 1;
+          const toward = (this.velX * dx + this.velZ * dz) / len;
+          const facing = (Math.sin(this.yaw) * dx + Math.cos(this.yaw) * dz) / len;
+          if (toward > 0.5 || facing > 0.72) {
+            this.autoDoorIdx = di;
+            this.autoDoorAt = this.t;
+            if (this.sprinting || this.tacSprint) {
+              this.d.door(di, true);
+              audio.doorBurst();
+              this.shake = Math.max(this.shake, 0.16); // shoulder punch
+              const cp = this.v1.set(door.x, me.pos.y + 1.2, door.z);
+              this.d.effects.burst(cp, door.steel ? 0x8a959e : 0x8a6a48, 8, 2.2, 0.06);
+              this.d.effects.splinters(cp, this.v2.set(Math.sin(this.yaw), 0.25, Math.cos(this.yaw)).normalize(), door.steel);
+            } else {
+              this.d.door(di);
+              audio.doorCreak(0.85, 0, door.steel);
+            }
+          }
         }
       }
     }
