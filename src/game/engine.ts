@@ -51,6 +51,7 @@ export interface Overlay {
   gasmask: HTMLCanvasElement | null;
   gasHaze: HTMLCanvasElement | null;
   veh: HTMLCanvasElement | null;
+  perf: HTMLDivElement | null;
 }
 
 interface Snap {
@@ -71,9 +72,27 @@ const NAMES = [
 function loadSettings(fallback: Settings): Settings {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
-    return raw ? { ...fallback, ...(JSON.parse(raw) as Partial<Settings>) } : fallback;
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<Settings> & { quality?: string };
+    // migrate the legacy binary quality switch onto the 3-tier graphicsQuality
+    if (!parsed.graphicsQuality && parsed.quality) {
+      parsed.graphicsQuality = parsed.quality === "high" ? "high" : parsed.quality === "medium" ? "medium" : "low";
+    }
+    delete parsed.quality;
+    return { ...fallback, ...parsed };
   } catch {
     return fallback;
+  }
+}
+
+/** Default tier: high on desktop-class hardware, medium on weak/mobile devices. */
+function defaultGraphicsQuality(): "high" | "medium" | "low" {
+  try {
+    const cores = navigator.hardwareConcurrency || 8;
+    const mobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+    return cores <= 4 || mobile ? "medium" : "high";
+  } catch {
+    return "high";
   }
 }
 
@@ -92,7 +111,7 @@ function roomCodeFromUrl() {
 export class Game {
   readonly store: Store<HudState>;
   readonly input = new Input();
-  readonly overlay: Overlay = { compass: null, minimap: null, bigmap: null, crosshair: null, damage: null, tags: null, dmgnums: null, pings: null, gasmask: null, gasHaze: null, veh: null };
+  readonly overlay: Overlay = { compass: null, minimap: null, bigmap: null, crosshair: null, damage: null, tags: null, dmgnums: null, pings: null, gasmask: null, gasHaze: null, veh: null, perf: null };
   readonly accounts = new Accounts();
 
   private readonly audio = new AudioEngine();
@@ -128,6 +147,10 @@ export class Game {
   private pixelRatio = 1;
   private frameTime = 0;
   private frameCount = 0;
+  /** F3 perf readout smoothing (zero-allocation; written to a DOM node 4x/s) */
+  private perfFps = 0;
+  private perfMs = 0;
+  private perfT = 0;
 
   /* current match */
   private setup: MatchSetup | null = null;
@@ -227,7 +250,7 @@ export class Game {
   constructor(container: HTMLElement) {
     this.container = container;
     const touch = window.matchMedia?.("(pointer: coarse)").matches ?? false;
-    const settings = loadSettings({ sensitivity: 1, sound: true, autoFire: false, sprintLock: true, autoTac: true, openMic: false, voiceChannel: "all", quality: touch ? "low" : "high", brMode: "solos", resurgence: false, variant: "br", sixthSense: true, visual: "gritty", volMaster: 1, volSfx: 1, volVeh: 1, audioPreset: "boost_high", muted: false, quickDrop: false });
+    const settings = loadSettings({ sensitivity: 1, sound: true, autoFire: false, sprintLock: true, autoTac: true, openMic: false, voiceChannel: "all", graphicsQuality: defaultGraphicsQuality(), perfHud: false, brMode: "solos", resurgence: false, variant: "br", sixthSense: true, visual: "gritty", volMaster: 1, volSfx: 1, volVeh: 1, audioPreset: "boost_high", muted: false, quickDrop: false });
     const profile = this.accounts.restore();
     this.store = createStore<HudState>({
       phase: profile ? "menu" : "auth", touch, settings, profile, persistent: this.accounts.persistent,
@@ -367,10 +390,12 @@ export class Game {
   }
 
   private applyQuality() {
-    const { quality } = this.store.get().settings;
-    this.pixelRatio = Math.min(window.devicePixelRatio || 1, quality === "high" ? 1.75 : 1.2);
+    const gq = this.store.get().settings.graphicsQuality;
+    const cap = gq === "high" ? 2 : gq === "medium" ? 1.5 : 1;
+    this.pixelRatio = Math.min(window.devicePixelRatio || 1, cap);
     this.renderer.setPixelRatio(this.pixelRatio);
-    this.world.setQuality(quality);
+    this.world.setQuality(gq);
+    this.effects.density = gq === "high" ? 1 : gq === "medium" ? 0.65 : 0.4;
     this.resize();
   }
 
@@ -386,7 +411,8 @@ export class Game {
     this.input.setAutoTacEnabled(settings.autoTac);
     this.voice?.setChannel(settings.voiceChannel);
     this.audio.applySettings(settings);
-    if (partial.quality) this.applyQuality();
+    if (partial.graphicsQuality) this.applyQuality();
+    if (partial.perfHud === false && this.overlay.perf) this.overlay.perf.textContent = "";
     if (partial.visual) this.applyVisualGrade();
   }
 
@@ -647,6 +673,21 @@ export class Game {
     this.renderer.toneMappingExposure = this.themeExposure * (gritty ? 0.96 : 1.06);
   }
 
+  /** Remove a device group and free its per-spawn GPU buffers (pod/crate geometries are not shared). */
+  private disposeGroup(g: THREE.Object3D) {
+    g.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      mesh.geometry.dispose();
+      const mat = mesh.material as THREE.Material | THREE.Material[];
+      for (const m of Array.isArray(mat) ? mat : [mat]) {
+        (m as THREE.MeshBasicMaterial).map?.dispose();
+        m.dispose();
+      }
+    });
+    this.scene.remove(g);
+  }
+
   private clearMatch() {
     this.actors.forEach((a) => this.scene.remove(a.soldier.root, a.chute));
     this.actors = [];
@@ -656,6 +697,11 @@ export class Game {
     this.local = null;
     this.setup = null;
     this.pickups.reset();
+    for (const p of this.pods.values()) this.disposeGroup(p.dev.group);
+    this.pods.clear();
+    for (const c of this.munCrates.values()) this.disposeGroup(c.dev.group);
+    this.munCrates.clear();
+    this.audio.resetBeds(); // no stuck gas/fire/crate/engine loops between matches
     this.world.resetDynamics(); // fresh glass + shut doors for the next match
     this.grenades.clear();
     this.knives.clear();
@@ -785,10 +831,6 @@ export class Game {
   }
 
   private launch(setup: MatchSetup) {
-    for (const p of this.pods.values()) this.scene.remove(p.dev.group);
-    this.pods.clear();
-    for (const c of this.munCrates.values()) this.scene.remove(c.dev.group);
-    this.munCrates.clear();
     this.audio.unlock();
     // voice teams come from the setup; sync again once this.setup is assigned below
     this.clearMatch();
@@ -1357,7 +1399,7 @@ export class Game {
         this.emit({ k: "podIntercept", id, x: pos.x, y: pos.y, z: pos.z, left: p.charges, kind, owner: p.owner });
       }
       if (p.charges <= 0) {
-        this.scene.remove(p.dev.group);
+        this.disposeGroup(p.dev.group);
         this.pods.delete(id);
         if (this.match && !this.client) this.emit({ k: "podEnd", id });
       }
@@ -1377,7 +1419,7 @@ export class Game {
         if (v && !v.exploded) p.dev.group.position.set(v.pos.x + p.dx, v.pos.y + 1.05, v.pos.z + p.dz);
       }
       if (this.mt - p.born > POD_LIFE) {
-        this.scene.remove(p.dev.group);
+        this.disposeGroup(p.dev.group);
         this.pods.delete(id);
         if (this.match && !this.client) this.emit({ k: "podEnd", id });
       }
@@ -1801,7 +1843,7 @@ export class Game {
         if (p) {
           p.charges = e.left;
           if (e.left <= 0) {
-            this.scene.remove(p.dev.group);
+            this.disposeGroup(p.dev.group);
             this.pods.delete(e.id);
           }
         }
@@ -1810,7 +1852,7 @@ export class Game {
       case "podEnd": {
         const p = this.pods.get(e.id);
         if (p) {
-          this.scene.remove(p.dev.group);
+          this.disposeGroup(p.dev.group);
           this.pods.delete(e.id);
         }
         break;
@@ -1836,7 +1878,7 @@ export class Game {
       case "crateBoom": {
         const c = this.munCrates.get(e.id);
         if (c) {
-          this.scene.remove(c.dev.group);
+          this.disposeGroup(c.dev.group);
           this.munCrates.delete(e.id);
         }
         const at = new THREE.Vector3(e.x, e.y, e.z);
@@ -1851,7 +1893,7 @@ export class Game {
       case "crateDel": {
         const c = this.munCrates.get(e.id);
         if (c) {
-          this.scene.remove(c.dev.group);
+          this.disposeGroup(c.dev.group);
           this.munCrates.delete(e.id);
         }
         break;
@@ -2183,8 +2225,25 @@ export class Game {
   private frame = (now: number) => {
     this.raf = requestAnimationFrame(this.frame);
     const dt = this.advance(now);
+    const t0 = performance.now();
     this.renderer.render(this.scene, this.camera);
+    const renderMs = performance.now() - t0;
     this.adaptResolution(dt);
+    // F3 perf readout: smoothed, written 4x/s straight to the DOM node
+    this.perfMs += (renderMs - this.perfMs) * 0.08;
+    if (dt > 0) this.perfFps += (1 / dt - this.perfFps) * 0.06;
+    this.perfT += dt;
+    if (this.perfT >= 0.25) {
+      this.perfT = 0;
+      const el = this.overlay.perf;
+      if (el && this.store.get().settings.perfHud) {
+        const info = this.renderer.info;
+        el.textContent =
+          `FPS ${Math.round(this.perfFps)} · ${this.perfMs.toFixed(1)} ms render\n` +
+          `DRAW ${info.render.calls} · TRI ${Math.round(info.render.triangles / 1000)}k\n` +
+          `GEO ${info.memory.geometries} · TEX ${info.memory.textures}`;
+      }
+    }
   };
 
   private advance(now: number) {
@@ -2215,6 +2274,10 @@ export class Game {
 
   private tick(dt: number) {
     this.wall += dt;
+    // F3: toggle the performance readout
+    if (this.input.consume("perf")) {
+      this.updateSettings({ perfHud: !this.store.get().settings.perfHud });
+    }
     // voice: Y flips ALL/TEAM channel; talking = open mic or held V (push-to-talk)
     if (this.voice) {
       if (this.input.consume("voiceChannel")) this.toggleVoiceChannel();

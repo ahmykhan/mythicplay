@@ -680,7 +680,10 @@ export class LocalPlayer {
         if (!mesh.isMesh) return;
         mesh.geometry.dispose();
         const mat = mesh.material as THREE.Material | THREE.Material[];
-        (Array.isArray(mat) ? mat : [mat]).forEach((m) => m.dispose());
+        (Array.isArray(mat) ? mat : [mat]).forEach((m) => {
+          (m as THREE.MeshBasicMaterial).map?.dispose(); // frees the scanner OLED CanvasTexture etc.
+          m.dispose();
+        });
       });
     }
     this.view.traverse((o) => {
@@ -689,7 +692,10 @@ export class LocalPlayer {
       // the view gun's geometry comes from the shared cache in models.ts — never dispose it
       if (mesh !== this.viewBody) mesh.geometry.dispose();
       const mat = mesh.material as THREE.Material | THREE.Material[];
-      (Array.isArray(mat) ? mat : [mat]).forEach((m) => m.dispose());
+      (Array.isArray(mat) ? mat : [mat]).forEach((m) => {
+        (m as THREE.MeshBasicMaterial).map?.dispose();
+        m.dispose();
+      });
     });
   }
 

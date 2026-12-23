@@ -79,7 +79,10 @@ export interface Settings {
   openMic: boolean;
   /** voice chat default channel */
   voiceChannel: "all" | "team";
-  quality: "high" | "low";
+  /** render quality tier: DPR cap, shadow size, particle density (default high, medium on weak devices) */
+  graphicsQuality: "high" | "medium" | "low";
+  /** F3 / Settings performance readout overlay */
+  perfHud: boolean;
   /** local BR format: every bot solo, or bot pairs/duos (+ friendly AI) */
   brMode: "solos" | "duos";
   /** Resurgence: eliminated fighters redeploy after 12s in the early circles */

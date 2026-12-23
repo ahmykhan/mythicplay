@@ -390,7 +390,8 @@ export class Pickups {
     }
   }
 
-  update(dt: number, mt = 0) {
+  update(rawDt: number, mt = 0) {
+    const dt = Math.min(rawDt, 0.05);
     this.time += dt;
     this.planeObj.spin(dt);
     this.stationScreenMat.opacity = 0.78 + Math.sin(this.time * 2.4) * 0.14;

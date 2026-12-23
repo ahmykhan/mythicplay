@@ -46,6 +46,10 @@ const GLITTER = 240;
 const TRACER_SPEED = 260;
 
 export class Effects {
+  /** particle density scale from the graphics quality tier (1 / 0.65 / 0.4) */
+  density = 1;
+  private readonly tmpColor = new THREE.Color();
+  private readonly tmpVel = new THREE.Vector3();
   private readonly light = new THREE.PointLight(0xffb45a, 0, 14, 2);
   private readonly tracers: Tracer[] = [];
   private readonly flashes: { sprite: THREE.Sprite; t: number }[] = [];
@@ -209,11 +213,12 @@ export class Effects {
    * damped on the terrain.
    */
   shardBurst(pos: THREE.Vector3, dir: THREE.Vector3, count = 24) {
-    const d = dir.clone();
+    const d = this.tmpVel.copy(dir);
     if (d.lengthSq() < 1e-6) d.set(0, 0, 1);
     d.normalize();
-    const c = new THREE.Color();
-    for (let i = 0; i < count; i++) {
+    const c = this.tmpColor;
+    const n = Math.max(4, Math.round(count * this.density));
+    for (let i = 0; i < n; i++) {
       const idx = this.nextShard++ % SHARDS;
       const sh = this.shards[idx];
       sh.p.set(pos.x + rand(-0.3, 0.3), pos.y + rand(-0.3, 0.3), pos.z + rand(-0.3, 0.3));
@@ -324,8 +329,9 @@ export class Effects {
   }
 
   burst(pos: THREE.Vector3, color: number, count: number, speed: number, size: number) {
-    const c = new THREE.Color(color);
-    for (let i = 0; i < count; i++) {
+    const c = this.tmpColor.setHex(color);
+    const n = Math.max(1, Math.round(count * this.density));
+    for (let i = 0; i < n; i++) {
       const idx = this.nextChunk++ % CHUNKS;
       const ch = this.chunks[idx];
       ch.p.copy(pos);
@@ -351,15 +357,15 @@ export class Effects {
     ch.bounce = true;
     ch.life = life;
     ch.size = size;
-    this.chunkMesh.setColorAt(idx, new THREE.Color(color));
+    this.chunkMesh.setColorAt(idx, this.tmpColor.setHex(color));
     if (this.chunkMesh.instanceColor) this.chunkMesh.instanceColor.needsUpdate = true;
   }
 
   /** Splinters kicked off a bullet-struck door (small, directional, short-lived). */
   splinters(pos: THREE.Vector3, dir: THREE.Vector3, steel: boolean) {
     const shades = steel ? [0x6e767e, 0x474e55, 0x8a959e] : [0x8a6844, 0xa3805c, 0x74563a, 0xb08a5a];
-    const vel = new THREE.Vector3();
-    const n = steel ? 5 : 8;
+    const vel = this.tmpVel;
+    const n = Math.max(2, Math.round((steel ? 5 : 8) * this.density));
     for (let i = 0; i < n; i++) {
       vel.copy(dir).multiplyScalar(rand(1.2, 3.2));
       vel.x += rand(-1.1, 1.1);
@@ -412,7 +418,8 @@ export class Effects {
     }
   }
 
-  update(dt: number, camPos?: THREE.Vector3) {
+  update(rawDt: number, camPos?: THREE.Vector3) {
+    const dt = Math.min(rawDt, 0.05);
     this.time += dt;
     for (const tr of this.tracers) {
       if (!tr.mesh.visible) continue;

@@ -2628,9 +2628,10 @@ export class World {
     this.clouds.forEach((c) => c.material.color.copy(cloudTint));
   }
 
-  setQuality(q: "high" | "low") {
-    this.grassRadius = q === "high" ? 29 : 17;
+  setQuality(q: "high" | "medium" | "low") {
+    this.grassRadius = q === "high" ? 29 : q === "medium" ? 22 : 17;
     this.grassKey = "";
+    this.sun.castShadow = q !== "low"; // low tier: shadows fully off
     const size = q === "high" ? 2048 : 1024;
     if (this.sun.shadow.mapSize.x !== size) {
       this.sun.shadow.mapSize.set(size, size);
@@ -2639,7 +2640,8 @@ export class World {
     }
   }
 
-  update(dt: number, focus: THREE.Vector3, camera: THREE.Vector3) {
+  update(rawDt: number, focus: THREE.Vector3, camera: THREE.Vector3) {
+    const dt = Math.min(rawDt, 0.05);
     this.time += dt;
     const sx = Math.round(focus.x);
     const sz = Math.round(focus.z);

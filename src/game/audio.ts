@@ -884,6 +884,26 @@ export class AudioEngine {
     bed.panVal = p;
   }
 
+  /** Match teardown: silence every persistent bed + vehicle loop (no stuck hiss/hum in menus). */
+  resetBeds() {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    for (const bed of this.beds.values()) {
+      bed.gain.gain.setTargetAtTime(0, t, 0.08);
+      bed.level = 0;
+    }
+    if (this.gasGain) {
+      this.gasGain.gain.setTargetAtTime(0, t, 0.08);
+      this.gasLevel = 0;
+    }
+    if (this.windGain) {
+      this.windGain.gain.setTargetAtTime(0, t, 0.08);
+      this.windLevel = 0;
+    }
+    if (this.engOwn) this.stopEngineLoops(this.engOwn);
+    if (this.engFar) this.stopEngineLoops(this.engFar);
+  }
+
   /** Crackling fire bed (nearest burning vehicle wreck), level 0..1. */
   fireLoop(level: number, pan = 0) {
     this.loopBed("fire_loop", level, pan, "fire", 0.5);
@@ -1258,7 +1278,7 @@ export class AudioEngine {
   }
 
   private stopEngineLoops(v: EngineVoice) {
-    for (const which of ["idle", "rev", "atv"] as const) {
+    for (const which of ["idle", "rev", "atv", "skid"] as const) {
       const sv = v[which];
       if (sv) {
         try {

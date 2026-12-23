@@ -335,6 +335,7 @@ export class Match {
     const by = this.d.actors[owner] ?? null;
     const zone = { x: pos.x, y: pos.y, hitY: pos.y, z: pos.z, until: this.time + 6.5, next: this.time + 0.25, owner };
     this.fireZones.push(zone);
+    while (this.fireZones.length > 8) this.fireZones.shift(); // cap active burn zones
     for (const a of this.d.actors) {
       if (!a.alive || !inFireCylinder(a.pos.x, a.pos.y, a.pos.z, zone.x, zone.hitY, zone.z)) continue;
       this.damage(a, 20, by, false, "Molotov");

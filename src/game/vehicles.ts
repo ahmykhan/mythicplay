@@ -276,7 +276,8 @@ export class Vehicle {
    * Called by the driver client with live input, and by the host with zeroed
    * input to coast a driverless hull to a stop.
    */
-  step(dt: number, throttle: number, steer: number, handbrake: boolean) {
+  step(rawDt: number, throttle: number, steer: number, handbrake: boolean) {
+    const dt = Math.min(rawDt, 0.05); // frame-spike guard
     if (dt <= 0) return;
     const spec = this.spec;
     const fx = Math.sin(this.yaw);

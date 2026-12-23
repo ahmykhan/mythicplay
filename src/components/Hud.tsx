@@ -86,6 +86,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
   const gasmaskRef = useCallback((el: HTMLCanvasElement | null) => { game.overlay.gasmask = el; }, [game]);
   const gasHazeRef = useCallback((el: HTMLCanvasElement | null) => { game.overlay.gasHaze = el; }, [game]);
   const vehRef = useCallback((el: HTMLCanvasElement | null) => { game.overlay.veh = el; }, [game]);
+  const perfRef = useCallback((el: HTMLDivElement | null) => { game.overlay.perf = el; }, [game]);
 
   const buyState = (id: BuyItemId): string | null => {
     if (hud.cash < BUY_PRICES[id]) return "INSUFFICIENT CASH";
@@ -809,6 +810,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
         <div className="pointer-events-none absolute inset-0 bg-black" style={{ opacity: hud.fadeK }} />
       )}
 
+      <div ref={perfRef} className="pointer-events-none absolute left-2 top-2 z-30 whitespace-pre-line rounded-sm bg-black/60 px-2 py-1 font-mono text-[10px] leading-tight text-emerald-200 empty:hidden" />
       {hud.silentT > 0 && <div className="silent-vignette" />}
       {hud.sense.left > 0.01 && <div className="sense-edge sense-l" style={{ opacity: hud.sense.left * 0.35 }} />}
       {hud.sense.right > 0.01 && <div className="sense-edge sense-r" style={{ opacity: hud.sense.right * 0.35 }} />}

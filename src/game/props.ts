@@ -6,6 +6,11 @@ import type { Nade, V3 } from "./types";
 import { rand } from "./utils";
 import type { World } from "./world";
 
+/** module scratch vectors (grenade sim is single-threaded; zero per-frame allocs) */
+const _gdir = new THREE.Vector3();
+const _spuff = new THREE.Vector3();
+const MAX_SMOKE_CLOUDS = 10;
+
 interface Grenade {
   kind: Nade;
   owner: number;
@@ -71,8 +76,9 @@ export class Grenades {
     this.world.smokes.length = 0;
   }
 
-  update(dt: number, time: number) {
-    const dir = new THREE.Vector3();
+  update(rawDt: number, time: number) {
+    const dt = Math.min(rawDt, 0.05); // frame-spike guard: never tunnel through walls
+    const dir = _gdir;
     for (let i = this.list.length - 1; i >= 0; i--) {
       const g = this.list[i];
       // an Interceptor Pod sphere zaps enemy projectiles mid-flight first
@@ -115,7 +121,7 @@ export class Grenades {
           const free = (dx: number, dy: number, dz: number) => {
             const len = Math.hypot(dx, dy, dz);
             if (len < 1e-6) return true;
-            const d = new THREE.Vector3(dx / len, dy / len, dz / len);
+            const d = _gdir.set(dx / len, dy / len, dz / len);
             return this.world.raycast(g.pos, d, len) >= len - 0.001;
           };
           if (free(mx, 0, 0)) g.pos.x += mx;
@@ -147,7 +153,7 @@ export class Grenades {
         this.effects.burst(g.pos, 0xffa53a, 22, 7, 0.12);
         this.effects.muzzle(g.pos, 5, true);
         for (let k = 0; k < 8; k++) {
-          const at = g.pos.clone().add(new THREE.Vector3(rand(-1.5, 1.5), rand(0, 1.5), rand(-1.5, 1.5)));
+          const at = _spuff.copy(g.pos).add(_gdir.set(rand(-1.5, 1.5), rand(0, 1.5), rand(-1.5, 1.5)));
           this.effects.puff(at, 0x5a5248, 1.6, rand(0.8, 1.6), 1.2, 0.7, 2);
         }
       } else if (g.kind === "molotov") {
@@ -166,6 +172,11 @@ export class Grenades {
         };
         this.clouds.push(cloud);
         this.world.smokes.push(cloud);
+        while (this.clouds.length > MAX_SMOKE_CLOUDS) {
+          const old = this.clouds.shift()!;
+          const k = this.world.smokes.indexOf(old);
+          if (k >= 0) this.world.smokes.splice(k, 1);
+        }
       }
       this.onBoom(g.kind, g.pos, g.owner);
     }
@@ -189,7 +200,7 @@ export class Grenades {
         // darken with age as the cloud thickens; sunlit puffs sit up high and
         // lighter, the core stays dark enough to genuinely occlude
         const sunlit = Math.random() < 0.4;
-        const at = new THREE.Vector3(
+        const at = _spuff.set(
           cxp + rand(-2.4, 2.4) * (0.35 + 0.65 * expand),
           c.y + (sunlit ? rand(0.4, 1.5) : rand(-0.9, 0.8)),
           czp + rand(-2.4, 2.4) * (0.35 + 0.65 * expand),
@@ -438,7 +449,8 @@ export class Knives {
     k.ring.visible = true;
   }
 
-  update(dt: number, time: number) {
+  update(rawDt: number, time: number) {
+    const dt = Math.min(rawDt, 0.05);
     const viewer = this.viewer;
     for (let i = this.list.length - 1; i >= 0; i--) {
       const k = this.list[i];
