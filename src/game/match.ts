@@ -61,6 +61,10 @@ const DOWN_DIR = new THREE.Vector3(0, -1, 0);
  * The authoritative simulation: bots, damage, kills, loot, zone and the winner.
  * It runs on the host (and therefore in every offline game).
  */
+/** Gas DPS multiplier per zone phase (0 = first circle … 4 = final r6 circle):
+ *  early gas nicks, final circles kill in seconds — camping the edge stops working. */
+const ZONE_DPS_MULT = [1, 2, 4, 8, 16];
+
 export class Match {
   over = false;
   private readonly d: Deps;
@@ -1430,7 +1434,7 @@ export class Match {
       }
       if (landing && (a.air === GROUND || a.air === CHUTE) && !zone.contains(a.pos.x, a.pos.z) && !this.inArena(a)) {
         if (a.gasMask > 0) a.gasMask = Math.max(0, a.gasMask - dt); // filter burns down instead of health
-        else this.damage(a, cfg.zoneDps * dt, null, false, "Blue Zone", true);
+        else this.damage(a, cfg.zoneDps * ZONE_DPS_MULT[Math.min(4, Math.max(0, zone.phaseIndex))] * dt, null, false, "Blue Zone", true);
       }
       a.fieldCdT = Math.max(0, a.fieldCdT - dt);
       a.silentT = Math.max(0, a.silentT - dt);
