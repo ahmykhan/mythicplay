@@ -1605,7 +1605,7 @@ export class LocalPlayer {
       // Tab is queued as "inventory"; the engine leaves it alone while riding
       for (let k = 1; k <= v.spec.seats.length; k++) {
         const idx = (me.seat + k) % v.spec.seats.length;
-        if (this.seatIsOpen(vi, idx)) {
+        if (idx !== me.seat && this.seatIsOpen(vi, idx)) {
           this.switchSeat(v, idx);
           return;
         }
@@ -1621,6 +1621,7 @@ export class LocalPlayer {
 
   private switchSeat(v: Vehicle, idx: number) {
     const me = this.me;
+    if (v.seats[me.seat] === me.id) v.seats[me.seat] = -1; // release the old claim
     me.seat = idx;
     v.seats[idx] = me.id;
     this.leanToggle = false;
@@ -1805,6 +1806,7 @@ export class LocalPlayer {
     }
     if (!placed) me.pos.set(v.pos.x, v.pos.y + v.spec.hitH + 0.02, v.pos.z); // roof: gravity settles us
     const wasDriver = me.seat === 0;
+    if (v.seats[me.seat] === me.id) v.seats[me.seat] = -1; // release the claim
     me.veh = -1;
     me.seat = -1;
     me.speed = 0;
