@@ -111,6 +111,9 @@ export class Actor {
   kills = 0;
   /** ground-cash wallet (host-owned; mirrored to guests in the snapshot) */
   cash = 0;
+  /** Precision Jet Strike equipped (bought, not yet called) + airspace cooldown stamp */
+  strikeHeld = false;
+  strikeReadyAt = 0;
   /** Counter-UAV seconds remaining (mirror field — the owner decrements it) */
   counterT = 0;
   lastShot = -99;

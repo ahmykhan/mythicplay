@@ -67,6 +67,9 @@ export function drawCompass(canvas: HTMLCanvasElement, heading: number, mates: n
   g.fill();
 }
 
+const CART_PATH =
+  "M3 2h2.2l2.3 11.2A2 2 0 0 0 9.5 15h8.9a2 2 0 0 0 2-1.6L22 6H6.2L5.4 2.6A1 1 0 0 0 4.4 2H3v2zm2 16a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm14 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4z";
+
 export interface MapData {
   map: HTMLCanvasElement;
   x: number;
@@ -90,7 +93,14 @@ export interface MapData {
   uavPhase: number;
   /** hostile positions revealed by the UAV (yaw set only for Advanced UAV) */
   foes: { x: number; z: number; dy: number; yaw?: number }[];
-  /** Buy Station kiosks, drawn as green $ markers */
+  /** Buy Station kiosks, drawn as green supply-cart markers */
+  radios?: { x: number; z: number }[];
+  /** bounty search circle centre (32 m radius, pulsing) */
+  contractTarget?: { x: number; z: number } | null;
+  /** intel uplink terminal marker */
+  contractTerminal?: { x: number; z: number } | null;
+  /** next circle revealed by INTEL RECON: gold dashed instead of white */
+  nextReveal?: boolean;
   stations?: { x: number; z: number }[];
   /** an enemy Counter-UAV is scrambling this minimap (compass stays readable) */
   scrambled?: boolean;
@@ -133,11 +143,82 @@ export function drawMinimap(canvas: HTMLCanvasElement, d: MapData, full: boolean
   g.stroke();
 
   if (d.next) {
-    g.strokeStyle = "#fff";
-    g.lineWidth = 1.5;
+    if (d.nextReveal) {
+      // intel-revealed future circle: glowing gold dashed ring
+      g.strokeStyle = "#ffd76a";
+      g.lineWidth = full ? 3 : 2;
+      g.setLineDash([10, 6]);
+      g.beginPath();
+      g.arc(sx(d.next.x), sy(d.next.z), d.next.r * s, 0, Math.PI * 2);
+      g.stroke();
+      g.setLineDash([]);
+    } else {
+      g.strokeStyle = "#fff";
+      g.lineWidth = 1.5;
+      g.beginPath();
+      g.arc(sx(d.next.x), sy(d.next.z), d.next.r * s, 0, Math.PI * 2);
+      g.stroke();
+    }
+  }
+
+  // contract radios: amber diamond markers
+  if (d.radios) {
+    for (const r of d.radios) {
+      const x = sx(r.x);
+      const y = sy(r.z);
+      if (x < -8 || y < -8 || x > w + 8 || y > h + 8) continue;
+      g.save();
+      g.translate(x, y);
+      g.rotate(Math.PI / 4);
+      g.fillStyle = "#ffb020";
+      g.fillRect(-4, -4, 8, 8);
+      g.strokeStyle = "#3a2a05";
+      g.lineWidth = 1;
+      g.strokeRect(-4, -4, 8, 8);
+      g.restore();
+      g.fillStyle = "#fff3d6";
+      g.fillRect(x - 1, y - 1, 2, 2);
+    }
+  }
+
+  // bounty: pulsing yellow 32 m search circle on the marked rival
+  if (d.contractTarget) {
+    const cxp = sx(d.contractTarget.x);
+    const cyp = sy(d.contractTarget.z);
+    const t = d.time ?? 0;
+    g.globalAlpha = 0.65 + 0.3 * Math.sin(t * 4);
+    g.strokeStyle = "#ffd23a";
+    g.lineWidth = 2;
+    g.setLineDash([7, 5]);
     g.beginPath();
-    g.arc(sx(d.next.x), sy(d.next.z), d.next.r * s, 0, Math.PI * 2);
+    g.arc(cxp, cyp, Math.max(6, 32 * s), 0, Math.PI * 2);
     g.stroke();
+    g.setLineDash([]);
+    g.globalAlpha = 1;
+    g.fillStyle = "#ffd23a";
+    g.fillRect(cxp - 1.5, cyp - 1.5, 3, 3);
+  }
+
+  // intel uplink terminal: blinking yellow flag
+  if (d.contractTerminal) {
+    const x = sx(d.contractTerminal.x);
+    const y = sy(d.contractTerminal.z);
+    const blink = Math.sin((d.time ?? 0) * 5) > -0.2;
+    g.strokeStyle = "#ffd23a";
+    g.lineWidth = 2;
+    g.beginPath();
+    g.moveTo(x, y + 7);
+    g.lineTo(x, y - 8);
+    g.stroke();
+    if (blink) {
+      g.fillStyle = "#ffd23a";
+      g.beginPath();
+      g.moveTo(x, y - 8);
+      g.lineTo(x + 9, y - 4.5);
+      g.lineTo(x, y - 1);
+      g.closePath();
+      g.fill();
+    }
   }
 
   if (d.footprints) {
@@ -176,19 +257,23 @@ export function drawMinimap(canvas: HTMLCanvasElement, d: MapData, full: boolean
   }
 
   if (d.stations) {
-    g.font = "800 9px sans-serif";
-    g.textAlign = "center";
-    g.textBaseline = "middle";
+    // supply-cart glyph on a dark green chip (both maps share this pass)
+    const cart = new Path2D(CART_PATH);
     for (const st of d.stations) {
       const x = sx(st.x);
       const y = sy(st.z);
       if (x < -8 || y < -8 || x > w + 8 || y > h + 8) continue;
-      g.fillStyle = "#1d9e57";
-      g.fillRect(x - 5, y - 5, 10, 10);
-      g.strokeStyle = "#0b2e1a";
-      g.strokeRect(x - 5, y - 5, 10, 10);
-      g.fillStyle = "#eafff3";
-      g.fillText("$", x, y + 0.5);
+      g.fillStyle = "#0b2e1a";
+      g.fillRect(x - 6, y - 6, 12, 12);
+      g.strokeStyle = "#1d9e57";
+      g.lineWidth = 1.2;
+      g.strokeRect(x - 6, y - 6, 12, 12);
+      g.save();
+      g.translate(x - 5, y - 5);
+      g.scale(10 / 24, 10 / 24);
+      g.fillStyle = "#7dff6a";
+      g.fill(cart);
+      g.restore();
     }
   }
 

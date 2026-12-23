@@ -6,7 +6,7 @@ import type { AudioEngine } from "./audio";
 import { MAX_ARMOR, MOVE, OPTICS, PLATE_ARMOR, WEAPONS, ATTACHMENT_OPTIC, OPTIC_ATTACHMENT, damageAt, effectiveDef, opticLegal, WEAPON_ORDER, type BuyItemId, type LevelConfig, type OpticId, type OpticSlot, type WeaponDef, type WeaponId } from "./config";
 import type { Effects } from "./effects";
 import { gunSkinGeometry, type OutfitDef } from "./cosmetics";
-import { box, buildOptic, createKnifeHandViewmodel, createStimViewmodel, gunParts, merge, MUZZLE_Z, type GunPart } from "./models";
+import { box, buildOptic, createBinoculars, createKnifeHandViewmodel, createStimViewmodel, gunParts, merge, MUZZLE_Z, type GunPart } from "./models";
 import type { Action, Input } from "./input";
 import type { LootType } from "./models";
 import { loadoutSlots, type Loadout } from "./loadout";
@@ -286,6 +286,13 @@ export class LocalPlayer {
   private meleeT = 0;
   /** carried throwing knives (lethal slot, max 2) */
   knives = 0;
+  /** Precision Jet Strike: equipped charges, airspace cooldown, binocular mode */
+  strikeHeld = 0;
+  strikeCdT = 0;
+  binoc = false;
+  binocDist = 0;
+  private binocVm: THREE.Mesh | null = null;
+  private prevFire = false;
   private handKnife: THREE.Mesh | null = null;
   private meleeDur = 0.44;
   private meleeKind = "";
@@ -460,6 +467,9 @@ export class LocalPlayer {
     this.handKnife = createKnifeHandViewmodel();
     this.handKnife.visible = false;
     this.view.add(this.handKnife);
+    this.binocVm = createBinoculars();
+    this.binocVm.visible = false;
+    this.view.add(this.binocVm);
     this.handNade.visible = false;
     this.handL.add(this.handNade);
     this.view.visible = false;
@@ -650,7 +660,8 @@ export class LocalPlayer {
   /* -------------------------------------------------------------- loot */
 
   grant(loot: LootType, amt = 500) {
-    this.d.audio.pickup();
+    if (loot === "cash") this.d.audio.cashPickup();
+    else this.d.audio.pickup();
     if (loot === "medkit") {
       this.medkits = Math.min(6, this.medkits + 1);
       return "+1 MEDKIT";
@@ -717,12 +728,19 @@ export class LocalPlayer {
     this.d.audio.heal();
   }
 
+  /** Credit a host-paid tactical contract reward (cash + bonus plates). */
+  contractPaid(amt: number, plates: number): string {
+    this.me.cash += Math.max(0, amt);
+    if (plates > 0) this.plates = Math.min(8, this.plates + plates);
+    return amt >= 3000 ? "+$3,000 BOUNTY" : amt > 0 ? `+$${amt.toLocaleString()}` : "";
+  }
+
   /** Apply a Buy Station purchase the host has approved. */
   grantBuy(item: BuyItemId): string {
     switch (item) {
       case "plate":
-        this.plates = Math.min(8, this.plates + 1);
-        return "+1 ARMOR PLATE";
+        this.plates = Math.min(8, this.plates + 3);
+        return "+3 ARMOR PLATES";
       case "gasmask":
         this.me.gasMask = 12;
         return "GAS MASK EQUIPPED";
@@ -735,8 +753,21 @@ export class LocalPlayer {
       case "counter":
         this.counterT = 20;
         return "COUNTER-UAV ONLINE";
+      case "refill": {
+        for (const id of this.slots) {
+          this.reserve[id] = this.effDef(id).maxReserve;
+          this.mag[id] = this.effDef(id).mag;
+        }
+        this.frags = 5;
+        this.smokes = 3;
+        this.molotovs = 3;
+        this.flashes = 3;
+        this.knives = 2;
+        return "MUNITIONS REFILLED";
+      }
       case "airstrike":
-        return "AIRSTRIKE INBOUND";
+        this.strikeHeld = 1;
+        return "JET STRIKE EQUIPPED — PRESS 5";
       case "redeploy":
         return "SQUADMATE REDEPLOYING";
     }
@@ -751,6 +782,7 @@ export class LocalPlayer {
   }
 
   hurt() {
+    this.binoc = false;
     this.shake = Math.max(this.shake, 0.24);
     this.d.audio.hurt();
     this.d.effects.burst(this.v1.copy(this.me.pos).setY(this.me.pos.y + 1), 0x9c1717, 4, 2, 0.045);
@@ -1694,6 +1726,32 @@ export class LocalPlayer {
     this.inspectT = Math.max(0, this.inspectT - dt);
     this.meleeT = Math.max(0, this.meleeT - dt);
     this.meleeRoll = damp(this.meleeRoll, 0, 9, dt);
+    this.strikeCdT = Math.max(0, this.strikeCdT - dt);
+    if (this.binoc) {
+      this.aimT = 0;
+      if (this.switchT > 0 || this.throwT > 0 || f.blocked || me.veh >= 0 || this.strikeHeld <= 0) {
+        this.binoc = false;
+      } else {
+        this.aimBasis();
+        const eye = this.v1.set(me.pos.x, me.pos.y + eyeHeight(me.stanceT), me.pos.z);
+        const hit = this.d.world.raycastHit(eye, this.forward, 220);
+        this.binocDist = hit ? hit.t : 220;
+        const firingNow = input.firing();
+        if (firingNow && !this.prevFire) {
+          // LMB designator lock: furthest point = 220 m down the ray
+          const t = this.binocDist;
+          const px = eye.x + this.forward.x * t;
+          const pz = eye.z + this.forward.z * t;
+          this.d.req({ k: "strikeCall", x: px, z: pz, yaw: this.yaw });
+          this.strikeHeld = 0;
+          this.strikeCdT = 12;
+          this.binoc = false;
+          this.d.audio.swap();
+          this.d.say("STRIKE DESIGNATED", "Twin jets inbound — 2.4s", "warn");
+        }
+        this.prevFire = firingNow;
+      }
+    }
     if (this.knives < 2 && this.d.knives && !f.blocked && me.veh < 0 && this.grounded) {
       if (this.d.knives.tryRecover(me.pos.x, me.pos.y + 0.5, me.pos.z)) {
         this.knives++;
@@ -1751,7 +1809,11 @@ export class LocalPlayer {
     if (input.consume("reload")) this.startReload();
     if (input.consume("inspect") && !f.blocked) this.startInspect();
     if (input.consume("ping") && !f.blocked) this.placePing();
-    if (input.consume("optic") && !f.blocked) {
+    const opticTap = input.consume("optic") && !f.blocked;
+    if (opticTap && this.strikeHeld > 0 && this.aimT < 0.3) {
+      this.binoc = !this.binoc;
+      this.d.audio.swap();
+    } else if (opticTap) {
       // cycle this weapon's fitting through the Gunsmith optics legal for its class
       const legal: OpticSlot[] = (["iron", "reflex", "optic2x", "scope4x", "sniper8x"] as OpticSlot[]).filter((o) => opticLegal(WEAPONS[me.weapon], o));
       const cur = this.attachments[me.weapon].optic;
@@ -1778,7 +1840,7 @@ export class LocalPlayer {
       input.sprintLocked = false;
     }
     if (def.fireMode === "burst3" && !input.firing()) this.burstLeft = 3;
-    this.firing = !f.blocked && wantsFire && this.sprintOut <= 0 && this.raiseT > 0.7 && this.mantleT <= 0;
+    this.firing = !f.blocked && !this.binoc && wantsFire && this.sprintOut <= 0 && this.raiseT > 0.7 && this.mantleT <= 0;
     if (this.firing) {
       this.heal = -1;
       this.stopPlating();
@@ -2884,7 +2946,7 @@ export class LocalPlayer {
     this.landDip = damp(this.landDip, 0, 7, dt);
     this.landDip2 = damp(this.landDip2, this.landDip, 16, dt); // wrist settle lags the gun dip
     if (!this.view.visible) { this.armR.visible = this.armL.visible = false; return; }
-    this.armR.visible = this.armL.visible = true;
+    this.armR.visible = this.armL.visible = !this.binoc;
     this.wallK = damp(this.wallK, this.gunBlocked() ? 1 : 0, 10, dt);
 
     const rStyle = WEAPONS[me.weapon].reloadStyle;
@@ -3061,6 +3123,14 @@ export class LocalPlayer {
       hz = lerp(hz, -0.38 - throwWhip * 0.3, rk);
     }
     if (this.handNade) this.handNade.visible = this.throwHold !== null || this.throwT > 0.25;
+    if (this.binocVm) {
+      this.binocVm.visible = this.binoc;
+      this.viewGun.visible = !this.binoc;
+      if (this.binoc) {
+        this.binocVm.position.set(this.swayX * 0.02, -0.045 + this.swayY * 0.012, -0.4);
+        this.binocVm.rotation.set(this.swayY * 0.05, this.swayX * 0.06, 0);
+      }
+    }
     if (this.handKnife) {
       const throwing = this.throwDur < 0.3 && this.throwT > 0;
       const slashing = this.meleeT > 0 && this.meleeKind.startsWith("slash");

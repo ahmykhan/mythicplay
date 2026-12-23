@@ -3,7 +3,7 @@ import { Accounts, type Profile } from "./accounts";
 import { Actor, CHUTE, FALL, GROUND, PLANE } from "./actor";
 import { AudioEngine } from "./audio";
 import { pickBotWeapon } from "./bot";
-import { BUY_PRICES, BUY_STATIONS, MAX_ARMOR, TROPHY_RADIUS, WEAPONS, getLevel, getOnlineConfig, WEAPON_ORDER, type BuyItemId, type EnemyKind, type LevelConfig, type WeaponId } from "./config";
+import { BUY_MENU, BUY_PRICES, BUY_STATIONS, MAX_ARMOR, TROPHY_RADIUS, WEAPONS, getLevel, getOnlineConfig, WEAPON_ORDER, type BuyItemId, type EnemyKind, type LevelConfig, type WeaponId } from "./config";
 import { gunSkinById, isGunSkinOwned, isOutfitOwned, outfitById } from "./cosmetics";
 import { Effects } from "./effects";
 import { flightYaw, jumpWindow, makeFlight, planeAt } from "./flight";
@@ -14,7 +14,12 @@ import { Input, type Action } from "./input";
 import { loadLoadout, saveLoadout, type Loadout } from "./loadout";
 import { LocalPlayer, type LocalFrame } from "./local";
 import { Match, flashDuration } from "./match";
-import { createPlane, LOOT_COLORS } from "./models";
+import { createContractRadio, createPlane, createUplinkTerminal, LOOT_COLORS } from "./models";
+import {
+  BOUNTY_POACH, BOUNTY_REWARD, BOUNTY_TIME, INTEL_REWARD, INTEL_TIME, INTEL_UPLOAD_TIME,
+  contractRadioSpots, pickBountyTarget, pickUplinkPos, threatBars,
+  type ContractState,
+} from "./contracts";
 import { ClientSession, HostSession } from "./net";
 import { VoiceChat, type VoiceRosterPeer, type VoiceSnap } from "./voice";
 import type { Peer } from "peerjs";
@@ -147,6 +152,13 @@ export class Game {
   private mapOpen = false;
   private buyOpen = false;
   private buyStationIdx = -1;
+  private buyNearIdx = -1;
+  private readonly radios: { x: number; z: number; beacon: THREE.Mesh; phase: number }[] = [];
+  private uplink!: ReturnType<typeof createUplinkTerminal>;
+  private contract: ContractState | null = null;
+  private contractCount = 0;
+  /** next safe circle revealed by a completed INTEL RECON (gold dashed) */
+  private nextReveal = false;
   /** predicted Resurgence redeploy time (match time) for the local player */
   private respawnDeadline = -1;
   private outside = false;
@@ -195,7 +207,7 @@ export class Game {
       online: "off", busy: false, roomCode: "", lobby: [], myId: 0, lobbyMode: "ffa", botCount: 10, ping: 0,
       voiceOn: false, voiceError: null, voiceChannel: "all", voiceTalking: false, voicePeers: [],
       friends: [], friendsBusy: false, friendInvite: null, joinCode: roomCodeFromUrl(),
-      mode: "campaign", level: 1, themeName: "", score: 0, kills: 0, alive: 0, teamsAlive: 0, health: 100, armor: 0, armorAbs: 0, plateFlash: 0, uavActive: false, stimActive: false, stims: 0, uavCharges: 0, cash: 0, gasMask: 0, hasSelfRevive: false, counterActive: false, advancedUav: false, uavStack: 0, trophies: 1, buyOpen: false, buyStation: "", duos: false, redeployReady: false, respawnIn: -1, stamina: 1, armorBreakAt: 0, inGas: false, helmet: false,
+      mode: "campaign", level: 1, themeName: "", score: 0, kills: 0, alive: 0, teamsAlive: 0, health: 100, armor: 0, armorAbs: 0, plateFlash: 0, uavActive: false, stimActive: false, stims: 0, uavCharges: 0, cash: 0, gasMask: 0, hasSelfRevive: false, counterActive: false, strikeHeld: 0, strikeCd: 0, binoc: false, binocDist: 0, contractKind: "", contractT: 0, contractBars: 0, contractProg: -1, buyNear: -1, advancedUav: false, uavStack: 0, trophies: 1, buyOpen: false, buyStation: "", duos: false, redeployReady: false, respawnIn: -1, stamina: 1, armorBreakAt: 0, inGas: false, helmet: false,
       medkits: 0, frags: 0, smokes: 0, molotovs: 0, flashes: 0, knives: 0, knifeInv: 0, flash: 0, infilStage: 0, inPlane: 0, fallSpeed: 0, airDive: 0, lethal: "frag", tactical: "smoke", weapon: "rifle", arsenal: [], reload: -1, heal: -1, scoped: false, optic: "reddot", scopeK: 0, scopeSwayX: 0, scopeSwayY: 0, aimK: 0,
       aiming: false, stance: 0, lean: 0, air: GROUND, altitude: 0, canJump: false, vehicle: null, speed: 0,
       sliding: false, sprintLock: false, buyPrompt: false,
@@ -240,6 +252,23 @@ export class Game {
       },
       sendHit: (victim, part, x, y, z) => this.request({ k: "knifeHit", victim, part, x, y, z }),
     });
+    this.pickups.onStrikeBoom = (x, z) => {
+      const d = Math.hypot(x - this.camera.position.x, z - this.camera.position.z);
+      const vol = clamp(1 - d / 160, 0.05, 1);
+      this.audio.airstrikeBrrrt(vol, this.panTo(x, z), d);
+      if (this.local) this.local.shake = Math.max(this.local.shake, clamp(1 - d / 32, 0, 0.9));
+    };
+    // Tactical Contracts: 8 amber radios across the POIs + the intel uplink terminal
+    for (const spot of contractRadioSpots(this.world.pois)) {
+      const radio = createContractRadio();
+      radio.group.position.set(spot.x, this.world.getHeight(spot.x, spot.z), spot.z);
+      radio.group.rotation.y = Math.random() * Math.PI * 2;
+      this.scene.add(radio.group);
+      this.radios.push({ x: spot.x, z: spot.z, beacon: radio.beacon, phase: Math.random() * Math.PI * 2 });
+    }
+    this.uplink = createUplinkTerminal();
+    this.uplink.group.visible = false;
+    this.scene.add(this.uplink.group);
     this.vehicles = VEHICLE_SPOTS.map((sp) => spawnVehicle(this.scene, this.world, sp.kind, sp.x, sp.z, sp.yaw));
     this.planeMesh.visible = false;
     this.scene.add(this.hero.root, this.planeMesh, this.camera);
@@ -593,6 +622,9 @@ export class Game {
     this.world.resetDynamics(); // fresh glass + shut doors for the next match
     this.grenades.clear();
     this.knives.clear();
+    this.contract = null;
+    this.nextReveal = false;
+    this.uplink.group.visible = false;
     this.effects.clear();
     this.zone.hide();
     this.vehicles.forEach((v, i) => v.reset(VEHICLE_SPOTS[i].x, VEHICLE_SPOTS[i].z, VEHICLE_SPOTS[i].yaw));
@@ -1065,12 +1097,109 @@ export class Game {
 
   /* ------------------------------------------------------- Buy Stations */
 
-  private nearBuyStation(): number {
+  /* -------------------------------------------------------- Tactical Contracts */
+
+  /** Accept a contract at an amber radio (max one active at a time). */
+  private acceptContract(radioIdx: number) {
+    const local = this.local;
+    const me = local?.me;
+    if (!local || !me || this.contract) return;
+    this.contractCount++;
+    const kind = this.contractCount % 2 === 1 ? "bounty" : "intel";
+    if (kind === "bounty") {
+      const target = pickBountyTarget(this.actors, me);
+      if (!target) {
+        this.announce("NO VALID BOUNTY TARGET", "No rival fighters in range", "warn");
+        this.audio.warning();
+        return;
+      }
+      this.contract = { kind, endsAt: this.mt + BOUNTY_TIME, targetId: target.id, tx: 0, tz: 0, progress: 0, flared: false };
+      const d = Math.round(Math.hypot(target.pos.x - me.pos.x, target.pos.z - me.pos.z));
+      this.announce("BOUNTY ACCEPTED", `${target.name} — ${d}m · $${BOUNTY_REWARD.toLocaleString()}`, "gold");
+    } else {
+      const pos = pickUplinkPos(this.world.pois, me);
+      this.contract = { kind, endsAt: this.mt + INTEL_TIME, targetId: -1, tx: pos.x, tz: pos.z, progress: 0, flared: false };
+      this.uplink.group.position.set(pos.x, this.world.getHeight(pos.x, pos.z), pos.z);
+      this.uplink.group.visible = true;
+      const d = Math.round(Math.hypot(pos.x - me.pos.x, pos.z - me.pos.z));
+      this.announce("INTEL RECON", `Uplink terminal ${d}m out — hold position to upload`, "gold");
+    }
+    this.audio.contractAccept();
+    void radioIdx;
+  }
+
+  /** Host-validated payout via contractPay; the contractPaid event credits the wallet. */
+  private completeContract(amt: number, plates: number, title: string, sub: string) {
+    this.request({ k: "contractPay", amt, plates });
+    this.audio.contractComplete();
+    this.announce(title, sub, "gold");
+    this.contract = null;
+    this.uplink.group.visible = false;
+  }
+
+  private updateContracts(dt: number) {
+    for (const r of this.radios) {
+      (r.beacon.material as THREE.MeshBasicMaterial).opacity = 0.55 + 0.4 * Math.sin(this.mt * 3 + r.phase);
+    }
+    if (this.uplink) {
+      (this.uplink.lamp.material as THREE.MeshBasicMaterial).opacity = 0.6 + 0.4 * Math.sin(this.mt * 5);
+    }
+    const local = this.local;
+    const me = local?.me;
+    if (!local || !me) return;
+    const c = this.contract;
+    if (c) {
+      if (!me.alive || me.downed) {
+        this.contract = null;
+        this.uplink.group.visible = false;
+        return;
+      }
+      if (this.mt >= c.endsAt) {
+        this.announce("CONTRACT FAILED", c.kind === "bounty" ? "The bounty slipped away" : "The uplink window closed", "warn");
+        this.audio.warning();
+        this.contract = null;
+        this.uplink.group.visible = false;
+        return;
+      }
+      if (c.kind === "intel") {
+        const near = Math.hypot(me.pos.x - c.tx, me.pos.z - c.tz) < 5.5 && Math.abs(me.pos.y - this.world.getHeight(c.tx, c.tz)) < 3;
+        if (near && me.air === GROUND) {
+          if (!c.flared) {
+            c.flared = true;
+            this.request({ k: "contractFlare", x: c.tx, y: this.world.getHeight(c.tx, c.tz) + 2, z: c.tz });
+            this.announce("UPLINKING INTEL", "Signal flare sent — hold position!", "gold");
+          }
+          c.progress += dt / INTEL_UPLOAD_TIME;
+          if (c.progress >= 1) {
+            this.nextReveal = true;
+            this.completeContract(INTEL_REWARD, 0, "INTEL COMPLETE", "Next zone revealed — check your map");
+          }
+        }
+      }
+      return;
+    }
+    // accept: stand at a radio and press F (a targeted door still wins F)
+    if (!me.alive || me.downed || me.air !== GROUND || me.veh >= 0) return;
+    for (let i = 0; i < this.radios.length; i++) {
+      const r = this.radios[i];
+      if (r.x - me.pos.x > 2.6 || me.pos.x - r.x > 2.6 || r.z - me.pos.z > 2.6 || me.pos.z - r.z > 2.6) continue;
+      if (Math.hypot(r.x - me.pos.x, r.z - me.pos.z) > 2.6) continue;
+      if (Math.abs(me.pos.y - this.world.getHeight(r.x, r.z)) > 2.5) continue;
+      if (local.doorTarget() < 0 && this.input.consume("use")) {
+        this.acceptContract(i);
+        break;
+      }
+    }
+  }
+
+  private nearBuyStation(maxR = 2.6, only = -1): number {
     const me = this.local?.me;
     if (!me || !me.alive || me.downed || me.air !== GROUND || me.veh >= 0) return -1;
-    for (let i = 0; i < BUY_STATIONS.length; i++) {
+    const from = only >= 0 ? only : 0;
+    const to = only >= 0 ? only + 1 : BUY_STATIONS.length;
+    for (let i = from; i < to; i++) {
       const s = BUY_STATIONS[i];
-      if (Math.hypot(s.x - me.pos.x, s.z - me.pos.z) < 3.4 && Math.abs(me.pos.y - this.world.getHeight(s.x, s.z)) < 3) return i;
+      if (Math.hypot(s.x - me.pos.x, s.z - me.pos.z) < maxR && Math.abs(me.pos.y - this.world.getHeight(s.x, s.z)) < 3) return i;
     }
     return -1;
   }
@@ -1101,18 +1230,6 @@ export class Game {
         return;
       }
       me.cash -= price;
-    }
-    if (item === "airstrike") {
-      const dir = new THREE.Vector3();
-      this.camera.getWorldDirection(dir);
-      const origin = this.camera.position.clone();
-      const hit = this.world.raycastHit(origin, dir, 140);
-      const p = hit
-        ? origin.addScaledVector(dir, hit.t)
-        : new THREE.Vector3(me.pos.x + Math.sin(local.yaw) * 70, me.pos.y, me.pos.z + Math.cos(local.yaw) * 70);
-      this.request({ k: "buy", item, x: p.x, z: p.z, yaw: local.yaw });
-      this.setBuyOpen(false);
-      return;
     }
     this.request({ k: "buy", item });
     if (item === "redeploy") this.setBuyOpen(false);
@@ -1279,6 +1396,7 @@ export class Game {
       }
       case "hurt":
         if (!me || e.id !== me.id) return;
+        if (this.buyOpen) this.setBuyOpen(false);
         this.damageFrom = [...this.damageFrom, { x: e.x, z: e.z, t: this.mt }].slice(-6);
         this.local!.hurt();
         this.hudTimer = 0;
@@ -1327,7 +1445,7 @@ export class Game {
         break;
       case "grant":
         if (me && e.id === me.id) {
-          this.pushPop(this.local!.grant(e.loot, e.amt), "info");
+          this.pushPop(this.local!.grant(e.loot, e.amt), e.loot === "cash" ? "cash" : "info");
           this.hudTimer = 0;
         }
         break;
@@ -1396,21 +1514,39 @@ export class Game {
       case "buyGrant":
         if (me && e.id === me.id) {
           this.pushPop(this.local!.grantBuy(e.item), "info");
+          this.audio.buyConfirm();
+          this.hudTimer = 0;
+        }
+        break;
+      case "contractPaid":
+        if (me && e.id === me.id) {
+          const txt = this.local!.contractPaid(e.amt, e.plates);
+          if (txt) this.pushPop(txt, "cash");
           this.hudTimer = 0;
         }
         break;
       case "airstrike": {
         this.pickups.callAirstrike(e.id, e.x, e.z, e.yaw, e.at);
         if (me) {
-          const d = Math.hypot(e.x - me.pos.x, e.z - me.pos.z);
-          if (e.id === me.id) this.announce("AIRSTRIKE INBOUND", "Twin jets on your mark", "warn");
-          else if (d < 60) this.announce("AIRSTRIKE WARNING", "Get out of the red corridor", "warn");
-          this.audio.plane();
+          const fx = Math.sin(e.yaw);
+          const fz = Math.cos(e.yaw);
+          const rx = Math.cos(e.yaw);
+          const rz = -Math.sin(e.yaw);
+          const dx = me.pos.x - e.x;
+          const dz = me.pos.z - e.z;
+          const along = dx * fx + dz * fz;
+          const across = dx * rx + dz * rz;
+          if (e.id === me.id) this.announce("JET STRIKE INBOUND", "Twin jets on your mark — 2.4s", "warn");
+          else if (Math.abs(along) <= 30 && Math.abs(across) <= 28) {
+            this.announce("AIRSPACE ALERT", "INCOMING JET STRIKE — take cover!", "warn");
+          }
+          const d = Math.hypot(dx, dz);
+          this.audio.jetFlyby(clamp(1 - d / 220, 0.06, 1), this.panTo(e.x, e.z), d);
         }
         break;
       }
       case "flare": {
-        this.pickups.fireFlare(e.x, e.y, e.z);
+        this.pickups.fireFlare(e.x, e.y, e.z, e.yel);
         this.effects.burst(new THREE.Vector3(e.x, e.y, e.z), 0xff3b30, 14, 4, 0.12);
         break;
       }
@@ -1475,6 +1611,10 @@ export class Game {
     const victim = this.actors[e.victim];
     const killer = this.actors[e.killer];
     if (!victim) return;
+    if (me && this.contract?.kind === "bounty" && e.victim === this.contract.targetId) {
+      if (e.killer === me.id) this.completeContract(BOUNTY_REWARD, 2, "CONTRACT COMPLETE", "BOUNTY ELIMINATED — +$3,000");
+      else this.completeContract(BOUNTY_POACH, 0, "BOUNTY POACHED", "+$1,000 partial payout");
+    }
     victim.alive = false;
     victim.lifeState = "eliminated";
     victim.deathDirX = e.dx;
@@ -1809,11 +1949,24 @@ export class Game {
       this.invOpen = !this.invOpen;
       this.store.set({ invOpen: this.invOpen });
     }
-    // 6 toggles the Buy Station menu at a kiosk (its own button — never
-    // steals F from the door next to the kiosk)
-    const buyIdx = this.nearBuyStation();
-    if (buyIdx >= 0 && this.input.consume("buy")) this.setBuyOpen(!this.buyOpen || this.buyStationIdx !== buyIdx, buyIdx);
-    else if (this.buyOpen && (buyIdx < 0 || buyIdx !== this.buyStationIdx)) this.setBuyOpen(false);
+    this.updateContracts(dt);
+    // Buy Station: F (or 6) opens within 2.6 m when no door has claim on F;
+    // number keys 1-6 quick-buy from the menu; Esc/F/damage/>3.2 m closes
+    const buyIdx = this.nearBuyStation(2.6);
+    this.buyNearIdx = buyIdx;
+    if (this.buyOpen) {
+      const quick: Action[] = ["slot1", "slot2", "slot3", "slot4"];
+      for (let qi = 0; qi < 4; qi++) if (this.input.consume(quick[qi])) this.buyItem(BUY_MENU[qi].id);
+      if (this.input.consume("optic")) this.buyItem(BUY_MENU[4].id);
+      if (this.input.consume("buy")) this.buyItem(BUY_MENU[5].id);
+    }
+    const doorWins = this.local !== null && this.local.doorTarget() >= 0;
+    if (!this.buyOpen && buyIdx >= 0 && (this.input.consume("buy") || (!doorWins && this.input.consume("use")))) {
+      this.setBuyOpen(true, buyIdx);
+    } else if (this.buyOpen) {
+      const wide = this.nearBuyStation(3.2, this.buyStationIdx);
+      if (wide !== this.buyStationIdx || (!doorWins && this.input.consume("use"))) this.setBuyOpen(false);
+    }
     // F opens the airdrop when standing next to it (but a targeted door wins F)
     if (this.local && this.pickups.airdrop?.state === "landed") {
       const d = this.pickups.airdrop;
@@ -2104,6 +2257,13 @@ export class Game {
       uavPhase: local.uavActive ? (this.mt % 2.5) / 2.5 : -1,
       foes: uavFoes,
       stations: BUY_STATIONS,
+      radios: this.radios,
+      contractTarget:
+        this.contract?.kind === "bounty" && this.actors[this.contract.targetId]
+          ? { x: this.actors[this.contract.targetId].pos.x, z: this.actors[this.contract.targetId].pos.z }
+          : null,
+      contractTerminal: this.contract?.kind === "intel" ? { x: this.contract.tx, z: this.contract.tz } : null,
+      nextReveal: this.nextReveal,
       scrambled,
       time: this.mt,
     };
@@ -2293,6 +2453,18 @@ export class Game {
       stims: local.stims,
       uavCharges: local.uavCharges,
       cash: Math.max(0, Math.floor(me.cash)),
+      strikeHeld: local.strikeHeld,
+      strikeCd: Math.ceil(local.strikeCdT),
+      binoc: local.binoc,
+      binocDist: Math.round(local.binocDist),
+      contractKind: this.contract?.kind ?? "",
+      contractT: this.contract ? Math.max(0, this.contract.endsAt - this.mt) : 0,
+      contractBars:
+        this.contract?.kind === "bounty" && this.actors[this.contract.targetId]
+          ? threatBars(Math.hypot(this.actors[this.contract.targetId].pos.x - me.pos.x, this.actors[this.contract.targetId].pos.z - me.pos.z))
+          : 0,
+      contractProg: this.contract?.kind === "intel" ? Math.min(1, this.contract.progress) : -1,
+      buyNear: this.buyNearIdx,
       gasMask: Math.round(me.gasMask),
       hasSelfRevive: me.hasSelfRevive,
       counterActive: local.counterActive,

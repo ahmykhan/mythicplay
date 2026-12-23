@@ -116,6 +116,7 @@ export class Match {
       } else {
         a.hp = 100;
         a.armor = setup.mode === "campaign" ? Math.min(MAX_ARMOR, 50 + cfg.bonus.armor) : 0;
+        a.cash = 500; // every fighter drops with $500
       }
     }
     zone.reset(cfg.zonePace);
@@ -128,7 +129,7 @@ export class Match {
       const p = spots[i] ?? world.randomOpenPoint(0, 0, 6, 74, rng);
       if (p) {
         const t = kinds[i % kinds.length];
-        this.dropLoot(t, p.x, p.z, false, t === "cash" ? 250 : 0);
+        this.dropLoot(t, p.x, p.z, false, t === "cash" ? 500 : 0);
       }
     }
   }
@@ -238,7 +239,7 @@ export class Match {
     this.dropLoot("ammo", px + rand(-0.9, 0.9), pz + rand(-0.9, 0.9), true);
     this.dropLoot(Math.random() < 0.5 ? "stim" : "medkit", px + rand(-1.3, 1.3), pz + rand(-1.3, 1.3), true);
     // the victim's wallet spills onto the ground in bundles
-    const cash = target.bot ? Math.max(target.cash, 250) : target.cash;
+    const cash = Math.max(800, Math.floor(target.cash * 0.5));
     target.cash = 0;
     if (cash > 0) this.dropCash(cash, px, pz);
     // Resurgence: the killer's dead team-mates redeploy sooner; the victim
@@ -337,6 +338,52 @@ export class Match {
       for (const b of this.bots.values()) if (b.actor.pos.distanceTo(a.pos) < range) b.hear(a.pos, 6);
     } else if (r.k === "nade") {
       this.d.emit({ k: "nade", id: from, kind: r.kind, p: r.p, v: r.v });
+    } else if (r.k === "strikeCall") {
+      // binocular-locked Precision Jet Strike: equipped slot + 12 s airspace
+      // cooldown + 220 m designator range, then a 2.4 s warning before the pass
+      if (!a.strikeHeld || !Number.isFinite(r.x) || !Number.isFinite(r.z) || !Number.isFinite(r.yaw)) return;
+      if (this.time < a.strikeReadyAt) {
+        this.d.emit({ k: "buyFail", id: a.id, item: "airstrike", reason: "Airspace cooldown" });
+        return;
+      }
+      if (Math.hypot(r.x - a.pos.x, r.z - a.pos.z) > 230) return;
+      a.strikeHeld = false;
+      a.strikeReadyAt = this.time + 12;
+      const at = this.time;
+      this.strikes.push({ owner: a.id, x: r.x, z: r.z, yaw: r.yaw, hitAt: at + 2.4 });
+      this.d.emit({ k: "airstrike", id: a.id, x: r.x, z: r.z, yaw: r.yaw, at });
+      // smart bots inside the warning corridor sprint out of the strip
+      const fx = Math.sin(r.yaw), fz = Math.cos(r.yaw);
+      const rx = Math.cos(r.yaw), rz = -Math.sin(r.yaw);
+      for (const b of this.bots.values()) {
+        const ba = b.actor;
+        if (!ba.alive || ba.air !== GROUND) continue;
+        const dx = ba.pos.x - r.x, dz = ba.pos.z - r.z;
+        const along = dx * fx + dz * fz;
+        const across = dx * rx + dz * rz;
+        if (Math.abs(along) > 30 || Math.abs(across) > 28) continue;
+        const away = Math.max(0, across) === across && across !== 0 ? 1 : -1;
+        this.tmpV.set(ba.pos.x + rx * away * 34, ba.pos.y, ba.pos.z + rz * away * 34);
+        b.hear(this.tmpV, 1.5);
+      }
+    } else if (r.k === "contractPay") {
+      // tactical contract payout (host-validated wallet credit, cash rides the snapshot)
+      const amt = Math.max(0, Math.min(3000, Math.round(r.amt)));
+      const plates = Math.max(0, Math.min(2, Math.round(r.plates)));
+      if (amt + plates * 100 > 3200) return;
+      a.cash += amt;
+      this.d.emit({ k: "contractPaid", id: a.id, amt, plates });
+    } else if (r.k === "contractFlare") {
+      // intel uplink flare: bots within 65 m investigate the signal position
+      if (!Number.isFinite(r.x) || !Number.isFinite(r.z)) return;
+      this.d.emit({ k: "flare", x: r.x, y: r.y, z: r.z, yel: true });
+      this.tmpV.set(r.x, r.y, r.z);
+      for (const b of this.bots.values()) {
+        const ba = b.actor;
+        if (!ba.alive || ba.air !== GROUND) continue;
+        if (Math.hypot(ba.pos.x - r.x, ba.pos.z - r.z) > 65) continue;
+        b.hear(this.tmpV, 5);
+      }
     } else if (r.k === "land") {
       // client-reported touchdown (its own simulation owns the fall); the
       // host validates it is applying to a live actor and broadcasts infilLand
@@ -394,7 +441,7 @@ export class Match {
   }
 
   /** Buy Station purchase: host validates station range, wallet and conditions. */
-  private buyItem(a: Actor, item: BuyItemId, x?: number, z?: number, yaw?: number) {
+  private buyItem(a: Actor, item: BuyItemId, _x?: number, _z?: number, _yaw?: number) {
     const fail = (reason: string) => this.d.emit({ k: "buyFail", id: a.id, item, reason });
     const nearStation = BUY_STATIONS.some(
       (s) => Math.hypot(s.x - a.pos.x, s.z - a.pos.z) < 4.5 && Math.abs(a.pos.y - this.d.world.getHeight(s.x, s.z)) < 4,
@@ -414,9 +461,7 @@ export class Match {
         if (a.counterT > 1) return fail("Counter-UAV already online");
         break;
       case "airstrike":
-        if (x === undefined || z === undefined || yaw === undefined || !Number.isFinite(x) || !Number.isFinite(z) || !Number.isFinite(yaw) || Math.hypot(x - a.pos.x, z - a.pos.z) > 150) {
-          return fail("Invalid strike target");
-        }
+        if (a.strikeHeld) return fail("Jet strike already equipped");
         break;
       case "redeploy":
         if (!this.d.setup.duos) return fail("Duos only");
@@ -430,11 +475,7 @@ export class Match {
     if (item === "gasmask") a.gasMask = 12;
     if (item === "selfrevive") a.hasSelfRevive = true;
     this.d.emit({ k: "buyGrant", id: a.id, item });
-    if (item === "airstrike" && x !== undefined && z !== undefined && yaw !== undefined) {
-      const at = this.time;
-      this.strikes.push({ owner: a.id, x, z, yaw, hitAt: at + 2.6 });
-      this.d.emit({ k: "airstrike", id: a.id, x, z, yaw, at });
-    }
+    if (item === "airstrike") a.strikeHeld = true;
     if (item === "redeploy" && redeployTarget) {
       this.d.emit({ k: "flare", x: a.pos.x, y: a.pos.y + 2, z: a.pos.z });
       this.respawnActor(redeployTarget);
@@ -502,11 +543,22 @@ export class Match {
         if (!a.alive || a.air === PLANE) continue;
         const dx = a.pos.x - s.x;
         const dz = a.pos.z - s.z;
-        if (Math.abs(dx * fx + dz * fz) > 44 || Math.abs(dx * rx + dz * rz) > 4) continue;
+        if (Math.abs(dx * fx + dz * fz) > 21 || Math.abs(dx * rx + dz * rz) > 4.5) continue;
         const chest = a.point(1, this.tmpV);
         const above = this.tmpV2.set(a.pos.x, a.pos.y + 45, a.pos.z);
-        if (!this.d.world.lineOfSight(above, chest)) continue;
-        this.damage(a, 320, owner, false, "Precision Airstrike", true);
+        if (!this.d.world.lineOfSight(above, chest)) continue; // indoors under a roof is safe
+        this.damage(a, 160, owner, false, "Precision Jet Strike", true);
+      }
+      for (let vi = 0; vi < this.d.vehicles.length; vi++) {
+        const v = this.d.vehicles[vi];
+        if (v.exploded) continue;
+        const dx = v.pos.x - s.x;
+        const dz = v.pos.z - s.z;
+        if (Math.abs(dx * fx + dz * fz) > 21 || Math.abs(dx * rx + dz * rz) > 4.5) continue;
+        this.tmpV.set(v.pos.x, v.pos.y + 2.2, v.pos.z);
+        this.tmpV2.set(v.pos.x, v.pos.y + 45, v.pos.z);
+        if (!this.d.world.lineOfSight(this.tmpV2, this.tmpV)) continue;
+        if (v.applyDamage(350)) this.explodeVehicle(vi, owner);
       }
     }
   }
@@ -735,7 +787,7 @@ export class Match {
           const ang = crate.id * 1.7 + i * 1.9;
           this.dropLoot(type, crate.x + Math.cos(ang) * 1.8, crate.z + Math.sin(ang) * 1.8, true);
         });
-        this.dropLoot("cash", crate.x + rand(-2, 2), crate.z + rand(-2, 2), true, crate.gold ? 800 : 300);
+        this.dropLoot("cash", crate.x + rand(-2, 2), crate.z + rand(-2, 2), true, crate.gold ? 1200 : 500);
         this.reduceRespawn(a.teamId, RESURGENCE_CRATE_BONUS, a.id);
         crateOpened = true;
         break;

@@ -76,6 +76,7 @@ const ALL_SLOTS = [
   "plane_interior_loop", "plane_exterior_loop", "skydive_wind_loop", "chute_flutter_loop",
   "ramp_hydraulic", "jump_horn", "chute_open", "chute_cut", "land_heavy",
   "knife_throw", "knife_impact_flesh", "knife_impact_hard", "knife_pickup", "melee_swing", "melee_hit",
+  "cash_pickup", "buy_confirm", "contract_accept", "contract_complete", "jet_flyby", "airstrike_brrrt",
 ];
 /** Loaded first so combat audio is ready immediately after unlock. */
 const PRIORITY_SLOTS = [
@@ -967,6 +968,48 @@ export class AudioEngine {
   chuteCut() {
     if (!this.play("chute_cut", 0.9, 0, {})) {
       this.burst({ dur: 0.05, gain: 0.3, freq: 2600, type: "highpass" });
+    }
+  }
+
+  /** Crisp cash-bundle rustle + chime (own pickup). */
+  cashPickup() {
+    if (!this.play("cash_pickup", 0.9, 0, {})) {
+      this.burst({ dur: 0.14, gain: 0.3, freq: 3200, type: "highpass" });
+    }
+  }
+
+  /** Buy Station terminal confirm (double-beep + latch). */
+  buyConfirm() {
+    if (!this.play("buy_confirm", 0.9, 0, {})) {
+      this.burst({ dur: 0.12, gain: 0.25, freq: 1900, type: "bandpass", q: 6 });
+    }
+  }
+
+  /** Contract radio accept (static burst + tactical tone). */
+  contractAccept() {
+    if (!this.play("contract_accept", 0.95, 0, {})) {
+      this.burst({ dur: 0.2, gain: 0.3, freq: 1500, type: "bandpass", q: 1.2 });
+    }
+  }
+
+  /** Contract payout confirmation chord. */
+  contractComplete() {
+    if (!this.play("contract_complete", 0.95, 0, {})) {
+      this.burst({ dur: 0.4, gain: 0.25, freq: 500, type: "bandpass", q: 1.5 });
+    }
+  }
+
+  /** Twin-jet doppler flyby roar (vol/pan from the strike corridor). */
+  jetFlyby(vol = 1, pan = 0, dist = 0) {
+    if (!this.play("jet_flyby", vol, pan, { dist })) {
+      this.burst({ dur: 1.6, gain: 0.4 * vol, freq: 700, type: "bandpass", q: 0.8, pan });
+    }
+  }
+
+  /** Rotary cannon BRRRT + valley thunder (vol/pan from the impacts). */
+  airstrikeBrrrt(vol = 1, pan = 0, dist = 0) {
+    if (!this.play("airstrike_brrrt", vol, pan, { dist })) {
+      this.burst({ dur: 0.9, gain: 0.5 * vol, freq: 240, type: "lowpass", pan });
     }
   }
 

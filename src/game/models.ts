@@ -1196,6 +1196,82 @@ export function createKnifeHandViewmodel() {
   return m;
 }
 
+/**
+ * Precision-strike designator binoculars (first-person viewmodel, camera
+ * space: barrels toward -Z). Twin milled tubes with green objective lenses.
+ */
+export function createBinoculars() {
+  const body = 0x22262b, ring = 0x3940489;
+  void ring;
+  const dark = 0x17191c, lens = 0x2fae5e;
+  const parts: Geo[] = [];
+  for (const sx of [-1, 1]) {
+    parts.push(cyl(0.031, 0.035, 0.21, body, [sx * 0.052, 0, -0.06], [Math.PI / 2, 0, 0], 14)); // barrel
+    parts.push(cyl(0.037, 0.037, 0.022, dark, [sx * 0.052, 0, -0.165], [Math.PI / 2, 0, 0], 14)); // objective ring
+    parts.push(cyl(0.029, 0.029, 0.004, lens, [sx * 0.052, 0, -0.176], [Math.PI / 2, 0, 0], 14)); // green lens
+    parts.push(cyl(0.024, 0.024, 0.03, dark, [sx * 0.052, 0, 0.05], [Math.PI / 2, 0, 0], 12));    // eyecup
+    parts.push(box(0.05, 0.045, 0.09, dark, [sx * 0.082, -0.045, -0.03]));                          // grip cheek
+  }
+  parts.push(box(0.07, 0.028, 0.06, body, [0, 0.012, -0.05]));            // bridge
+  parts.push(cyl(0.013, 0.013, 0.03, 0x8a929a, [0, 0.032, -0.05], [0, 0, Math.PI / 2], 10)); // focus wheel
+  parts.push(box(0.018, 0.012, 0.05, 0xff5533, [0, 0.028, -0.135]));       // laser emitter nub
+  const m = new THREE.Mesh(merge(parts), gunMaterial);
+  return m;
+}
+
+/**
+ * Amber Contract Radio kiosk prop: rugged case, glowing amber status
+ * screen, whip antenna and a pulsing beacon lamp (returned separately so
+ * the caller can pulse it).
+ */
+export function createContractRadio() {
+  const g = new THREE.Group();
+  const bodyGeo = merge([
+    box(0.62, 0.85, 0.42, 0x2b2f2b, [0, 0.48, 0]),
+    box(0.66, 0.07, 0.46, 0x1d201d, [0, 0.93, 0]),
+    box(0.66, 0.09, 0.46, 0x1d201d, [0, 0.05, 0]),
+    box(0.44, 0.26, 0.03, 0xffb020, [0, 0.62, 0.215]),   // amber status screen
+    box(0.34, 0.05, 0.03, 0x3a2c08, [0, 0.62, 0.22]),
+    cyl(0.008, 0.012, 1.15, 0x9aa0a4, [0.24, 1.5, -0.1], [0, 0, -0.1], 6), // whip antenna
+    box(0.05, 0.05, 0.05, 0xffb020, [0.24, 2.08, -0.16]),
+  ]);
+  const body = new THREE.Mesh(bodyGeo, characterMaterial);
+  body.castShadow = true;
+  const beacon = new THREE.Mesh(
+    new THREE.SphereGeometry(0.055, 10, 8),
+    new THREE.MeshBasicMaterial({ color: 0xffc23d, transparent: true, opacity: 0.9 }),
+  );
+  beacon.position.set(-0.22, 1.02, 0.12);
+  g.add(body, beacon);
+  return { group: g, beacon };
+}
+
+/** Glowing yellow Recon Uplink Terminal spawned per INTEL RECON contract. */
+export function createUplinkTerminal() {
+  const g = new THREE.Group();
+  const bodyGeo = merge([
+    box(1.15, 0.95, 0.7, 0x33302a, [0, 0.55, 0]),
+    box(1.22, 0.07, 0.77, 0x1d1c18, [0, 1.05, 0]),
+    box(0.7, 0.42, 0.03, 0xffd23a, [0, 0.68, 0.36]),     // yellow uplink screen
+    box(0.5, 0.06, 0.03, 0x4a3a08, [0, 0.68, 0.37]),
+    cyl(0.03, 0.045, 1.5, 0x6b7075, [-0.42, 1.8, -0.15], [0, 0, 0.16], 8), // mast
+    cyl(0.008, 0.012, 0.9, 0x9aa0a4, [-0.55, 2.9, -0.15], [0, 0, 0.22], 6),
+  ]);
+  const body = new THREE.Mesh(bodyGeo, characterMaterial);
+  body.castShadow = true;
+  // dish: flattened cone aimed upward
+  const dish = new THREE.Mesh(paint(new THREE.CylinderGeometry(0.02, 0.42, 0.16, 14, 1, true), 0x8d949c), characterMaterial);
+  dish.position.set(0.38, 1.38, -0.1);
+  dish.rotation.x = -0.7;
+  const lamp = new THREE.Mesh(
+    new THREE.SphereGeometry(0.06, 10, 8),
+    new THREE.MeshBasicMaterial({ color: 0xffd23a, transparent: true, opacity: 0.95 }),
+  );
+  lamp.position.set(-0.55, 2.55, -0.15);
+  g.add(body, dish, lamp);
+  return { group: g, lamp };
+}
+
 export function createLoot(type: LootType) {
   let geo = lootCache.get(type);
   if (!geo) {

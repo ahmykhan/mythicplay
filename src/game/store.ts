@@ -98,7 +98,7 @@ export interface Settings {
   quickDrop: boolean;
 }
 
-export type PopKind = "armor" | "elim" | "head" | "long" | "multi" | "info" | "silent" | "melee";
+export type PopKind = "armor" | "elim" | "head" | "long" | "multi" | "info" | "silent" | "melee" | "cash";
 
 export interface VoicePeerView {
   slot: number;
@@ -238,6 +238,19 @@ export interface HudState {
   pop: PopItem[];
   stims: number;
   uavCharges: number;
+  /** Precision Jet Strike: equipped charges held + airspace cooldown seconds */
+  strikeHeld: number;
+  strikeCd: number;
+  /** designator binoculars raised + rangefinder distance (m) */
+  binoc: boolean;
+  binocDist: number;
+  /** active tactical contract presentation state ("" = none) */
+  contractKind: string;
+  contractT: number;
+  contractBars: number;
+  contractProg: number;
+  /** Buy Station index in interact range (-1 = none) */
+  buyNear: number;
   /** ground-cash wallet */
   cash: number;
   /** gas-mask filter seconds remaining (0 = none) */

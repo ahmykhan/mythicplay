@@ -62,7 +62,8 @@ export type Ev =
   | { k: "buyGrant"; id: number; item: BuyItemId }
   | { k: "buyFail"; id: number; item: BuyItemId; reason: string }
   | { k: "airstrike"; id: number; x: number; z: number; yaw: number; at: number }
-  | { k: "flare"; x: number; y: number; z: number }
+  | { k: "flare"; x: number; y: number; z: number; yel?: boolean }
+  | { k: "contractPaid"; id: number; amt: number; plates: number }
   | { k: "trophy"; id: number; owner: number; x: number; y: number; z: number; veh: number }
   | { k: "trophyHit"; id: number; left: number }
   | { k: "respawn"; id: number; x: number; y: number; z: number }
@@ -82,6 +83,9 @@ export type Req =
   | { k: "airdrop" }
   | { k: "vehHit"; v: number; dmg: number; x: number; y: number; z: number }
   | { k: "buy"; item: BuyItemId; x?: number; z?: number; yaw?: number }
+  | { k: "strikeCall"; x: number; z: number; yaw: number }
+  | { k: "contractPay"; amt: number; plates: number }
+  | { k: "contractFlare"; x: number; y: number; z: number }
   | { k: "trophy"; x: number; y: number; z: number; veh: number };
 
 export interface Snapshot {

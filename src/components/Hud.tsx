@@ -43,6 +43,7 @@ const POP_COLORS: Record<string, string> = {
   info: "#9be7ff",
   silent: "#ffb020",
   melee: "#ff8a3d",
+  cash: "#7dff6a",
 };
 
 export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
@@ -92,6 +93,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
       case "gasmask": return hud.gasMask >= 11 ? "FITTED" : null;
       case "selfrevive": return hud.hasSelfRevive ? "CARRIED" : null;
       case "uav": return hud.uavCharges >= 3 ? "MAX STACK" : null;
+      case "airstrike": return hud.strikeHeld > 0 ? "EQUIPPED — PRESS 5" : null;
       case "counter": return hud.counterActive ? "ONLINE" : null;
       case "redeploy": return !hud.duos ? "DUOS ONLY" : !hud.redeployReady ? "NO DEAD SQUADMATE" : null;
       default: return null;
@@ -287,6 +289,69 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
         </div>
       )}
       {hud.inGas && <div className="gas-vignette" />}
+      {/* designator binoculars: green rangefinder reticle */}
+      {hud.binoc && hud.phase === "playing" && (
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+          <div className="relative h-44 w-44 rounded-full border-2 border-emerald-300/80 shadow-[inset_0_0_36px_rgba(52,255,140,0.22)]">
+            <div className="absolute left-1/2 top-1 h-3 w-0.5 -translate-x-1/2 bg-emerald-300/90" />
+            <div className="absolute bottom-1 left-1/2 h-3 w-0.5 -translate-x-1/2 bg-emerald-300/90" />
+            <div className="absolute left-1 top-1/2 h-0.5 w-3 -translate-y-1/2 bg-emerald-300/90" />
+            <div className="absolute right-1 top-1/2 h-0.5 w-3 -translate-y-1/2 bg-emerald-300/90" />
+            <div className="absolute left-1/2 top-1/2 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-emerald-300" />
+          </div>
+          <div className="text-shadow absolute left-1/2 top-[calc(50%+104px)] -translate-x-1/2 whitespace-nowrap font-display text-lg tracking-widest text-emerald-300">
+            {hud.strikeCd > 0 ? `AIRSPACE COOLDOWN ${hud.strikeCd}S` : `PRECISION JET STRIKE — CLICK TO LOCK · ${hud.binocDist}M`}
+          </div>
+        </div>
+      )}
+
+      {/* jet-strike equipment chip + Buy Station prompt */}
+      {hud.phase === "playing" && !hud.binoc && hud.strikeHeld > 0 && (
+        <div className="text-shadow absolute bottom-[21%] left-1/2 -translate-x-1/2 whitespace-nowrap rounded-sm border border-emerald-300/50 bg-black/55 px-2 py-0.5 text-xs font-bold tracking-widest text-emerald-200">
+          [5] JET STRIKE READY
+        </div>
+      )}
+      {hud.phase === "playing" && hud.buyNear >= 0 && !hud.buyOpen && (
+        <div className="text-shadow absolute bottom-[25%] left-1/2 -translate-x-1/2 whitespace-nowrap rounded-sm border border-emerald-300/50 bg-black/55 px-2 py-0.5 text-xs font-bold tracking-widest text-emerald-200">
+          [F] OPEN BUY STATION
+        </div>
+      )}
+
+      {/* tactical contract status (left HUD) */}
+      {hud.contractKind && hud.phase === "playing" && (
+        <div className="absolute left-3 top-[30%] w-44 rounded-sm border border-amber-300/40 bg-black/60 px-2.5 py-2 text-amber-100">
+          <div className="flex items-baseline justify-between">
+            <span className="font-display text-sm tracking-wider text-[#ffd23a]">
+              {hud.contractKind === "bounty" ? "BOUNTY" : "INTEL RECON"}
+            </span>
+            <span className="text-xs font-bold tabular-nums text-amber-200/90">
+              {Math.floor(hud.contractT / 60)}:{String(Math.floor(hud.contractT % 60)).padStart(2, "0")}
+            </span>
+          </div>
+          {hud.contractKind === "bounty" ? (
+            <div className="mt-1.5">
+              <div className="text-[10px] font-bold tracking-widest text-amber-200/70">THREAT PROXIMITY</div>
+              <div className="mt-1 flex gap-1">
+                {[1, 2, 3].map((i) => (
+                  <div key={i} className={`h-2.5 flex-1 ${i <= hud.contractBars ? "bg-[#ffd23a]" : "bg-white/15"}`} />
+                ))}
+              </div>
+              <div className="mt-1 text-[11px] font-semibold text-amber-100/80">Reward $3,000 + 2 plates</div>
+            </div>
+          ) : (
+            <div className="mt-1.5">
+              <div className="text-[10px] font-bold tracking-widest text-amber-200/70">
+                UPLINK {hud.contractProg >= 0 ? `${Math.round(hud.contractProg * 100)}%` : ""}
+              </div>
+              <div className="mt-1 h-2 w-full bg-white/15">
+                <div className="h-full bg-[#ffd23a] transition-[width] duration-150" style={{ width: `${Math.round(hud.contractProg * 100)}%` }} />
+              </div>
+              <div className="mt-1 text-[11px] font-semibold text-amber-100/80">Reward $2,000 + next zone intel</div>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* stacked score popups, center-right */}
       <div className="absolute right-[16%] top-[38%] flex flex-col items-end gap-1 portrait:right-[6%] portrait:top-[30%]">
         {hud.pop.map((pp) => (
@@ -460,7 +525,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
             {hud.plates}
             {!touch && <kbd className="ml-0.5 rounded bg-white/15 px-1 text-[10px]">4</kbd>}
           </div>
-          <div className="flex items-center gap-1 rounded-sm bg-black/55 px-1.5 py-1 text-sm font-bold text-[#7dff6a]">
+          <div className="flex items-center gap-1 rounded-sm bg-black/55 px-1.5 py-1 text-sm font-bold tabular-nums text-[#7dff6a]">
             ${hud.cash.toLocaleString()}
           </div>
           {hud.trophies > 0 && (
@@ -712,7 +777,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
           </div>
           <div className="mt-0.5 text-sm font-bold text-[#7dff6a]">${hud.cash.toLocaleString()}</div>
           <div className="mt-2 space-y-1">
-            {BUY_MENU.map((item) => {
+            {BUY_MENU.map((item, i) => {
               const why = buyState(item.id);
               return (
                 <button
@@ -723,7 +788,10 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
                   className="flex w-full items-center justify-between gap-2 border border-white/15 bg-white/5 px-2 py-1.5 text-left transition-colors hover:border-emerald-300/60 disabled:opacity-40"
                 >
                   <span>
-                    <span className="block text-sm font-bold text-white">{item.label}</span>
+                    <span className="block text-sm font-bold text-white">
+                      {i < 6 && <span className="mr-1.5 inline-block rounded bg-emerald-300/20 px-1 text-[10px] font-bold text-emerald-200">[{i + 1}]</span>}
+                      {item.label}
+                    </span>
                     <span className="block text-[11px] font-semibold text-white/55">{item.desc}{why ? ` · ${why}` : ""}</span>
                   </span>
                   <span className="font-bold text-emerald-300">${BUY_PRICES[item.id].toLocaleString()}</span>
@@ -731,7 +799,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
               );
             })}
           </div>
-          <div className="mt-2 text-[11px] font-bold tracking-widest text-white/45">F TO CLOSE</div>
+          <div className="mt-2 text-[11px] font-bold tracking-widest text-white/45">1–6 QUICK BUY · F / ESC TO CLOSE</div>
         </div>
       )}
 

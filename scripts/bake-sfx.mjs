@@ -574,6 +574,95 @@ function meleeHit(name) {
   });
 }
 
+/* --------------------------------------------------------- economy/contracts
+ * Cash, buy-terminal, contract-radio and twin-jet strike sounds: paper
+ * snaps, resonant terminal pings, radio static squelch, stacked formant
+ * brass and a doppler-stepped turbine sweep — filtered-noise models only. */
+function cashPickup(name) {
+  return oneShot(name, 0.22, (o, r) => {
+    const w = white(r, secs(0.22));
+    seg(o, env(hp(w, 3200), { attack: 0.001, tau: 0.028 }), 0, 0.85);      // dry paper snap
+    seg(o, env(hp(w, 2600), { attack: 0.001, tau: 0.024 }), 0.05, 0.6);     // bundle flick
+    seg(o, env(bp(w, 5200, 9), { attack: 0.001, tau: 0.07 }), 0.02, 0.45);  // light tactical chime
+    seg(o, env(bp(w, 3400, 6), { attack: 0.001, tau: 0.05 }), 0.09, 0.32);
+    tick(o, r, { at: 0.12, f: 2100, q: 2, dur: 0.02, g: 0.3 });             // strap settle
+  });
+}
+
+function buyConfirm(name) {
+  return oneShot(name, 0.28, (o, r) => {
+    const w = white(r, secs(0.28));
+    seg(o, env(bp(w, 1950, 7), { attack: 0.001, tau: 0.045 }), 0, 0.7);     // terminal double-beep (resonant pings)
+    seg(o, env(bp(w, 1950, 7), { attack: 0.001, tau: 0.045 }), 0.09, 0.7);
+    seg(o, env(bp(w, 2900, 6), { attack: 0.001, tau: 0.08 }), 0.1, 0.4);    // confirm overtone bloom
+    tick(o, r, { at: 0.17, f: 900, q: 1.4, dur: 0.025, g: 0.55 });          // latch clack
+    thud(o, r, { at: 0.17, f: 240, dur: 0.07, g: 0.3 });
+  });
+}
+
+function contractAccept(name) {
+  return oneShot(name, 0.38, (o, r) => {
+    const w = white(r, secs(0.38));
+    seg(o, env(hp(w, 1800), { attack: 0.004, tau: 0.05 }), 0, 0.55);        // radio static burst
+    seg(o, env(bp(w, 1500, 1.2), { attack: 0.004, tau: 0.06 }), 0.01, 0.5); // squelch body
+    seg(o, env(bp(w, 920, 5), { attack: 0.001, tau: 0.11 }), 0.13, 0.65);   // decisive tactical tone
+    seg(o, env(bp(w, 1840, 6), { attack: 0.001, tau: 0.07 }), 0.14, 0.35);
+    tick(o, r, { at: 0.24, f: 1200, q: 2, dur: 0.02, g: 0.4 });             // key click
+  });
+}
+
+function contractComplete(name) {
+  return oneShot(name, 0.65, (o, r) => {
+    const w = white(r, secs(0.65));
+    const br = brown(r, secs(0.65));
+    // triumphant low-brass/radio confirmation: stacked formant bands swell
+    seg(o, env(lp(br, 340), { attack: 0.03, tau: 0.22 }), 0, 0.8);
+    seg(o, env(bp(w, 392, 2.2), { attack: 0.02, tau: 0.2 }), 0.0, 0.5);
+    seg(o, env(bp(w, 494, 2.2), { attack: 0.02, tau: 0.2 }), 0.03, 0.45);
+    seg(o, env(bp(w, 587, 2.4), { attack: 0.02, tau: 0.18 }), 0.05, 0.5);
+    seg(o, env(bp(w, 784, 3), { attack: 0.015, tau: 0.14 }), 0.07, 0.38);
+    seg(o, env(bp(w, 2350, 5), { attack: 0.002, tau: 0.1 }), 0.1, 0.3);     // radio sheen
+    tick(o, r, { at: 0.02, f: 700, q: 1.6, dur: 0.03, g: 0.4 });            // confirmation click
+  });
+}
+
+function jetFlyby(name) {
+  return oneShot(name, 2.6, (o, r) => {
+    const w = white(r, secs(2.6));
+    const br = brown(r, secs(2.6));
+    // doppler-stepped turbine sweep: bandpass formant falls 1250 -> 420 Hz
+    // across the pass while the low body swells then recedes
+    const steps = 7;
+    for (let i = 0; i < steps; i++) {
+      const t0 = (i / steps) * 2.2;
+      const f = 1250 * Math.pow(420 / 1250, i / (steps - 1));
+      const g = 0.32 + 0.5 * Math.exp(-Math.pow((i - 3.4) / 1.7, 2));
+      seg(o, env(bp(w, f, 1.1), { attack: 0.12, tau: 0.34 }), t0, g);
+    }
+    seg(o, env(lp(br, 500), { attack: 0.3, tau: 0.8 }), 0.2, 0.75);         // engine body
+    seg(o, env(lp(br, 240), { attack: 0.4, tau: 0.9 }), 0.5, 0.6);          // chest thump of the pass
+    seg(o, env(hp(w, 5000), { attack: 0.2, tau: 0.4 }), 0.4, 0.32);         // intake hiss peak
+  });
+}
+
+function airstrikeBrrrt(name) {
+  return oneShot(name, 1.4, (o, r) => {
+    const w = white(r, secs(1.4));
+    const br = brown(r, secs(1.4));
+    // rotary-cannon rip: dense 45 ms thud train (~22 Hz shell cycle feel
+    // under a 65 Hz body) over a tearing noise bed
+    for (let i = 0; i < 20; i++) {
+      thud(o, r, { at: i * 0.045, f: 150 - (i % 3) * 18, dur: 0.055, g: 0.75 });
+      tick(o, r, { at: i * 0.045 + 0.004, f: 1600, q: 1.1, dur: 0.02, g: 0.35 });
+    }
+    seg(o, env(lp(br, 300), { attack: 0.005, tau: 0.35 }), 0, 0.85);        // 65 Hz-class body
+    seg(o, env(bp(w, 700, 0.9), { attack: 0.004, tau: 0.22 }), 0, 0.6);     // tearing bed
+    seg(o, env(hp(w, 2800), { attack: 0.003, tau: 0.16 }), 0.01, 0.4);
+    thud(o, r, { at: 0.95, f: 58, dur: 0.42, g: 0.9 });                     // valley thunder tail
+    seg(o, env(lp(br, 140), { attack: 0.03, tau: 0.3 }), 0.95, 0.55);
+  });
+}
+
 /* --------------------------------------------------------------- one-shots */
 
 function oneShot(name, dur, render) {
@@ -724,6 +813,12 @@ const RENDERERS = {
   plane_exterior_loop: () => planeExteriorLoop("plane_exterior_loop"),
   skydive_wind_loop: () => skydiveWindLoop("skydive_wind_loop"),
   chute_flutter_loop: () => chuteFlutterLoop("chute_flutter_loop"),
+  cash_pickup: () => cashPickup("cash_pickup"),
+  buy_confirm: () => buyConfirm("buy_confirm"),
+  contract_accept: () => contractAccept("contract_accept"),
+  contract_complete: () => contractComplete("contract_complete"),
+  jet_flyby: () => jetFlyby("jet_flyby"),
+  airstrike_brrrt: () => airstrikeBrrrt("airstrike_brrrt"),
   knife_throw: () => knifeThrow("knife_throw"),
   knife_impact_flesh: () => knifeImpactFlesh("knife_impact_flesh"),
   knife_impact_hard: () => knifeImpactHard("knife_impact_hard"),

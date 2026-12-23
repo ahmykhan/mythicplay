@@ -456,25 +456,27 @@ export const MOVE = {
 
 /* ------------------------------------------------------------ Buy Stations */
 
-export type BuyItemId = "plate" | "gasmask" | "selfrevive" | "uav" | "counter" | "airstrike" | "redeploy";
+export type BuyItemId = "plate" | "refill" | "gasmask" | "airstrike" | "uav" | "selfrevive" | "counter" | "redeploy";
 
 export const BUY_PRICES: Record<BuyItemId, number> = {
-  plate: 300,
-  gasmask: 2500,
+  plate: 1500,
+  refill: 2000,
+  gasmask: 3000,
   selfrevive: 4000,
   uav: 4000,
   counter: 3500,
-  airstrike: 4500,
+  airstrike: 3500,
   redeploy: 4000,
 };
 
 export const BUY_MENU: { id: BuyItemId; label: string; desc: string }[] = [
-  { id: "plate", label: "Armor Plate", desc: "+1 plate (press 4)" },
-  { id: "gasmask", label: "Gas Mask", desc: "fresh 12s filter" },
-  { id: "selfrevive", label: "Self-Revive", desc: "hold F while downed" },
-  { id: "uav", label: "UAV", desc: "charge — U to launch (3 stacked = Advanced)" },
+  { id: "plate", label: "Armor Plate Bundle (×3)", desc: "refills plates to max (press 4)" },
+  { id: "refill", label: "Munitions Refill", desc: "max ammo + lethals/tacticals restocked" },
+  { id: "gasmask", label: "Gas Mask", desc: "fresh 12s filter, auto-equips in gas" },
+  { id: "airstrike", label: "Precision Jet Strike", desc: "equip twin-jet strike — press 5 + LMB to lock" },
+  { id: "uav", label: "Recon UAV", desc: "charge — U to launch (3 stacked = Advanced)" },
+  { id: "selfrevive", label: "Self-Revive Kit", desc: "hold F while downed" },
   { id: "counter", label: "Counter-UAV", desc: "scrambles enemy minimaps nearby" },
-  { id: "airstrike", label: "Precision Airstrike", desc: "twin-jet strike on your aim point" },
   { id: "redeploy", label: "Squadmate Redeploy", desc: "Duos — send a dead mate back in" },
 ];
 
@@ -485,6 +487,9 @@ export const BUY_STATIONS: BuyStationDef[] = [
   { name: "CROSSROADS", x: 6, z: 8 },
   { name: "DOWNTOWN", x: -42, z: 140 },
   { name: "IRONWORKS", x: -189, z: 75 },
+  { name: "THE ACADEMY", x: 150, z: -52 },
+  { name: "OLD FARM", x: -166, z: 152 },
+  { name: "EAST VILLAS", x: 210, z: 20 },
 ];
 
 /** Trophy System: protection sphere radius and intercept charges per device. */
