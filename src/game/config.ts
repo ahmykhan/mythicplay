@@ -456,7 +456,7 @@ export const MOVE = {
 
 /* ------------------------------------------------------------ Buy Stations */
 
-export type BuyItemId = "plate" | "refill" | "gasmask" | "airstrike" | "uav" | "selfrevive" | "counter" | "redeploy";
+export type BuyItemId = "plate" | "refill" | "gasmask" | "airstrike" | "uav" | "selfrevive" | "counter" | "redeploy" | "fieldup";
 
 export const BUY_PRICES: Record<BuyItemId, number> = {
   plate: 1500,
@@ -467,6 +467,7 @@ export const BUY_PRICES: Record<BuyItemId, number> = {
   counter: 3500,
   airstrike: 3500,
   redeploy: 4000,
+  fieldup: 2000,
 };
 
 export const BUY_MENU: { id: BuyItemId; label: string; desc: string }[] = [
@@ -478,6 +479,7 @@ export const BUY_MENU: { id: BuyItemId; label: string; desc: string }[] = [
   { id: "selfrevive", label: "Self-Revive Kit", desc: "hold F while downed" },
   { id: "counter", label: "Counter-UAV", desc: "scrambles enemy minimaps nearby" },
   { id: "redeploy", label: "Squadmate Redeploy", desc: "Duos — send a dead mate back in" },
+  { id: "fieldup", label: "Field Upgrade", desc: "random upgrade, fully charged (X)" },
 ];
 
 /** Fixed Buy Station kiosks (roadside offsets from their POI centres). */

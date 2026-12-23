@@ -6,7 +6,8 @@ import type { AudioEngine } from "./audio";
 import { MAX_ARMOR, MOVE, OPTICS, PLATE_ARMOR, WEAPONS, ATTACHMENT_OPTIC, OPTIC_ATTACHMENT, damageAt, effectiveDef, opticLegal, WEAPON_ORDER, type BuyItemId, type LevelConfig, type OpticId, type OpticSlot, type WeaponDef, type WeaponId } from "./config";
 import type { Effects } from "./effects";
 import { gunSkinGeometry, type OutfitDef } from "./cosmetics";
-import { box, buildOptic, createBinoculars, createKnifeHandViewmodel, createStimViewmodel, gunParts, merge, MUZZLE_Z, type GunPart } from "./models";
+import { box, buildOptic, createBinoculars, createBioScanner, createKnifeHandViewmodel, createStimViewmodel, gunParts, merge, MUZZLE_Z, type BioScanner, type GunPart } from "./models";
+import { FIELD_KILL_CREDIT, FIELD_RECHARGE, SILENT_STEP_DUR, type FieldKind } from "./fieldUpgrades";
 import type { Action, Input } from "./input";
 import type { LootType } from "./models";
 import { loadoutSlots, type Loadout } from "./loadout";
@@ -44,6 +45,8 @@ export interface LocalDeps {
   pickups?: Pickups;
   /** world throwing-knife simulation (silent walk-over recovery) */
   knives?: Knives;
+  /** Munitions Crate id at a bullet endpoint (-1 = none; host owns crate HP) */
+  crateAt?: (x: number, y: number, z: number) => number;
   /** SURGE REDEPLOY: aerial spectate centre while the countdown runs */
   aerialSpectate?: () => { x: number; z: number } | null;
   say: (title: string, sub: string, tone: "info" | "warn") => void;
@@ -278,6 +281,25 @@ export class LocalPlayer {
   /** throwable hold-to-aim state (null when not holding the throw key) */
   private throwHold: { kind: Nade; action: Action; t: number } | null = null;
   private throwHoldK = 0;
+  /* Bio-Scanner (tactical device): raised/lowered tablet, battery, pulse cycle */
+  private scannerVm!: BioScanner;
+  private scannerTap = false;
+  private scannerK = 0;
+  scannerRaised = false;
+  scannerBattery = 1;
+  /** engine-set Munitions Crate in F range (-1 = none) */
+  nearCrateId = -1;
+  private scannerDrawT = 0;
+  private scannerPulseT = 0;
+  private scannerNearest = Infinity;
+  private readonly scannerCache: { rx: number; fwd: number; hd: number; dist: number; up: boolean; down: boolean }[] = [];
+  /* Field Upgrade (X): held kind + recharge + Silent Step + Restock cadence */
+  field: FieldKind = "silent";
+  fieldCd = 0;
+  silentT = 0;
+  private restockT = 32;
+  scannerLoot = false;
+  readonly crateUsedIds = new Set<number>();
   private throwArc: THREE.Line | null = null;
   private readonly throwArcPoints: THREE.Vector3[] = [];
   private handNade: THREE.Group | null = null;
@@ -420,6 +442,7 @@ export class LocalPlayer {
     this.me = me;
     this.d = deps;
     this.loadout = loadout;
+    this.field = loadout.field;
     this.perk = loadout.perk;
     this.slots = loadoutSlots(loadout, sandboxGuns);
     this.attachments = {} as Record<WeaponId, { optic: OpticSlot; muzzle: "standard" | "suppressor" | "compensator"; mag: "standard" | "extended_mag" | "fast_hands" }>;
@@ -448,7 +471,7 @@ export class LocalPlayer {
       else this.flashes += base;
     };
     grantNade(loadout.lethal, 2);
-    grantNade(loadout.tactical, 1);
+    if (loadout.tactical !== "scanner") grantNade(loadout.tactical, 1);
 
     // cosmetics: outfit on the third-person soldier, gun skin on both gun models
     if (cosmetics) {
@@ -480,6 +503,9 @@ export class LocalPlayer {
     this.binocVm = createBinoculars();
     this.binocVm.visible = false;
     this.view.add(this.binocVm);
+    this.scannerVm = createBioScanner(this.sleeveColor);
+    this.scannerVm.view.visible = false;
+    this.view.add(this.scannerVm.view);
     this.handNade.visible = false;
     this.handL.add(this.handNade);
     this.view.visible = false;
@@ -712,6 +738,12 @@ export class LocalPlayer {
       this.trophies = Math.min(3, this.trophies + 1);
       return "+1 TROPHY SYSTEM";
     }
+    if (loot === "fieldup") return "FIELD UPGRADE ACQUIRED [X]";
+    if (loot === "scanner") {
+      this.scannerLoot = true;
+      this.scannerBattery = 1;
+      return "BIO-SCANNER ACQUIRED [T]";
+    }
     if (loot === "gasmask") {
       this.me.gasMask = 12; // auto-equip with a fresh 12s filter
       return "GAS MASK EQUIPPED";
@@ -836,6 +868,8 @@ export class LocalPlayer {
         return "JET STRIKE EQUIPPED — PRESS 5";
       case "redeploy":
         return "SQUADMATE REDEPLOYING";
+      case "fieldup":
+        return "FIELD UPGRADE ACQUIRED";
     }
   }
 
@@ -910,6 +944,8 @@ export class LocalPlayer {
       this.updateWeapons(dt, f);
     }
     this.updateHealing(dt);
+    this.updateScanner(dt, f);
+    this.updateFieldTimers(dt, f);
     this.computeState();
   }
 
@@ -1475,7 +1511,7 @@ export class LocalPlayer {
     // must recover to tacResumeAt before tac-sprint works again
     this.stamDelay = Math.max(0, this.stamDelay - dt);
     if (this.tacSprint) {
-      this.stamina = Math.max(0, this.stamina - dt / MOVE.tacDuration);
+      this.stamina = Math.max(0, this.stamina - dt / MOVE.tacDuration * (this.loadout.perks[0] === "marathon" ? 1 / 1.8 : 1));
       this.stamDelay = MOVE.staminaRegenDelay;
       // latch exhaustion at the cutoff (not exactly 0) so the bar can't flicker around empty
       if (this.stamina <= 0.01) {
@@ -1535,7 +1571,7 @@ export class LocalPlayer {
       this.slideT -= dt;
       this.slideElapsed += dt;
       // exponential friction decay: fast burst that bleeds off smoothly
-      const slideSpeed = Math.max(MOVE.slideEndSpeed, MOVE.slideStartSpeed * Math.exp(-MOVE.slideFriction * this.slideElapsed));
+      const slideSpeed = Math.max(MOVE.slideEndSpeed, MOVE.slideStartSpeed * Math.exp(-MOVE.slideFriction * (this.loadout.perks[0] === "marathon" ? 0.62 : 1) * this.slideElapsed));
       world.moveCircle(me.pos, Math.sin(this.slideYaw) * slideSpeed * dt, Math.cos(this.slideYaw) * slideSpeed * dt, 0.45, 1.3);
       me.speed = slideSpeed;
       this.velX = Math.sin(this.slideYaw) * slideSpeed;
@@ -1572,7 +1608,8 @@ export class LocalPlayer {
 
     this.stagger = Math.max(0, this.stagger - dt * 1.5);
     let speed = me.stance === 2 ? MOVE.proneSpeed : me.stance === 1 ? MOVE.crouchSpeed : this.aimT > 0.5 ? MOVE.adsSpeed : this.tacSprint ? MOVE.tacSprint : this.sprinting ? MOVE.sprint : MOVE.walk;
-    if (this.perk === "lightweight") speed *= 1.08;
+    if (this.loadout.perks[0] === "marathon" && me.stance === 1) speed *= 1.25; // MARATHON crouch pace
+    if (this.silentT > 0 && (this.sprinting || this.tacSprint)) speed *= 1.12; // SILENT STEP ghost pace
     speed *= this.aimT > 0.5 ? WEAPONS[me.weapon].adsStrafeMult : WEAPONS[me.weapon].moveSpeedMult;
     if (this.stimT > 0) speed *= 1.12; // stim surge
     if (this.heal >= 0) speed = Math.min(speed, 2);
@@ -1678,8 +1715,10 @@ export class LocalPlayer {
       this.step += me.speed * dt;
       if (this.step > (this.tacSprint ? 2.7 : this.sprinting ? 2.4 : 1.9)) {
         this.step = 0;
-        audio.step(me.stance === 1 ? 0.4 : 1, 0, this.tacSprint ? 1.25 : this.sprinting ? 1.08 : 0.92, !world.isInside(me.pos.x, me.pos.z));
-        if (world.nearestShatteredGlass(me.pos.x, me.pos.z) < 1.4) audio.glassTick(0.8, 0);
+        if (this.silentT <= 0) {
+          audio.step(me.stance === 1 ? 0.4 : 1, 0, this.tacSprint ? 1.25 : this.sprinting ? 1.08 : 0.92, !world.isInside(me.pos.x, me.pos.z));
+          if (world.nearestShatteredGlass(me.pos.x, me.pos.z) < 1.4) audio.glassTick(0.8, 0);
+        }
       }
     }
 
@@ -1690,6 +1729,9 @@ export class LocalPlayer {
       // E is the vehicle button now (F is doors): climb in. The aim gate keeps
       // a lean-peek (held E while ADS) from climbing in by accident.
       this.tryEnterVehicle();
+    }
+    if (input.consume("use") && !f.blocked && this.nearCrateId >= 0) {
+      this.d.req({ k: "crateUse", id: this.nearCrateId }); // Munitions Crate refill (host grants once)
     }
     if (input.consume("use") && !f.blocked) {
       const di = this.doorTarget();
@@ -1722,7 +1764,7 @@ export class LocalPlayer {
     const id = this.me.weapon;
     const rdef = this.effDef(id);
     if (this.reloadT > 0 || this.mag[id] >= rdef.mag || this.reserve[id] <= 0) return;
-    const fastK = this.perk === "fastHands" ? 0.75 : 1;
+    const fastK = 1; // legacy perk retired by the 3-slot package
     if (rdef.reloadStyle === "shell_tube") {
       // progressive shell-by-shell load: each shell lands (and counts) at its own beat
       this.reloadDur = Math.min(rdef.mag - this.mag[id], this.reserve[id]) * shellInterval(rdef) * fastK;
@@ -1777,6 +1819,7 @@ export class LocalPlayer {
       const quick = !this.sandboxGuns && this.slots.includes(chosen);
       this.switchT = quick ? 0.24 : def.swapSec;
       if (chosen === "p9x") this.switchT = 0.14;
+      if (this.loadout.perks[2] === "amped") this.switchT *= 0.65; // FAST HANDS swap
       this.switchDur = this.switchT;
       this.reloadT = 0;
       this.heal = -1;
@@ -2181,8 +2224,8 @@ export class LocalPlayer {
     const me = this.me;
     if (this.knives <= 0 || (me.veh >= 0 && me.seat === 0)) return;
     this.knives--;
-    this.throwDur = 0.13;
-    this.throwT = 0.13;
+    this.throwDur = this.loadout.perks[2] === "amped" ? 0.105 : 0.13;
+    this.throwT = this.throwDur;
     this.reloadT = 0;
     this.reloadP = 0;
     this.heal = -1;
@@ -2201,6 +2244,235 @@ export class LocalPlayer {
     this.d.req({ k: "nade", kind: "knife", p: from, v });
   }
 
+  /* ------------------------------------------------- Bio-Scanner + Field */
+
+  /** Scanner is usable when equipped in the loadout or looted from a crate. */
+  scannerEquipped() {
+    return this.loadout.tactical === "scanner" || this.scannerLoot;
+  }
+
+  /** Grant nades by kind (RESTOCK cadence, crate refill). */
+  addNade(kind: Nade, base: number) {
+    if (kind === "frag") this.frags += base;
+    else if (kind === "smoke") this.smokes += base;
+    else if (kind === "molotov") this.molotovs += base;
+    else if (kind === "knife") this.knives = Math.min(2, this.knives + base);
+    else this.flashes += base;
+  }
+
+  /** TEMPERED plates are worth 75 (2 x 75 = 150 max); everyone else 50. */
+  private plateValue() {
+    return this.loadout.perks[1] === "tempered" ? 75 : PLATE_ARMOR;
+  }
+
+  /** TEMPERED re-plates a third faster; FAST HANDS inserts 18% quicker. */
+  private plateSpeedK() {
+    return (this.loadout.perks[1] === "tempered" ? 1.33 : 1) * (this.loadout.perks[2] === "amped" ? 1.18 : 1);
+  }
+
+  /** Host event: field activation / kill credit landed on us. */
+  applyFieldUp(kind: string, refresh: boolean) {
+    if (refresh) {
+      this.fieldCd = Math.max(0, this.fieldCd - FIELD_KILL_CREDIT);
+      if (this.silentT > 0) this.silentT = SILENT_STEP_DUR;
+      return;
+    }
+    this.fieldCd = FIELD_RECHARGE;
+    if (kind === "silent") {
+      this.silentT = SILENT_STEP_DUR;
+      this.d.audio.silentStepOn();
+    }
+  }
+
+  /** Host event: a new charged Field Upgrade was granted (buy/loot). */
+  setField(kind: string) {
+    this.field = kind === "pod" || kind === "crate" ? kind : "silent";
+    this.fieldCd = 0;
+  }
+
+  /** Host event: our Munitions Crate refill (once per player per crate). */
+  crateRefillSelf() {
+    for (const id of this.slots) {
+      this.reserve[id] = this.effDef(id).maxReserve;
+      this.mag[id] = this.effDef(id).mag;
+    }
+    this.addNade(this.loadout.lethal, 1);
+    if (this.scannerEquipped()) this.scannerBattery = 1;
+    else if (this.loadout.tactical !== "scanner") this.addNade(this.loadout.tactical, 1);
+    this.d.audio.pickup();
+  }
+
+  /**
+   * Handheld Bio-Scanner: tap/hold T raises the tablet in the off hand in
+   * ~0.12 s; firing or ADS stows it just as fast. 18 s battery drains while
+   * up and recharges while stowed. Radar detects living non-stealthed
+   * enemies within 36 m in the forward 180 degrees, through walls/floors.
+   */
+  private updateScanner(dt: number, f: LocalFrame) {
+    const me = this.me;
+    const input = this.d.input;
+    const tap = this.scannerTap;
+    this.scannerTap = false;
+    if (!this.scannerEquipped() || !me.alive || me.downed || me.air !== GROUND || me.veh >= 0 || f.blocked) {
+      this.scannerRaised = false;
+    } else if (tap) {
+      this.scannerRaised = !this.scannerRaised && this.scannerBattery > 0.02;
+    }
+    if (this.scannerRaised && (input.firing() || input.aiming() || this.aimT > 0.35 || this.plateT >= 0 || this.throwHold !== null)) {
+      this.scannerRaised = false;
+    }
+    if (this.scannerBattery <= 0) this.scannerRaised = false;
+    this.scannerK = damp(this.scannerK, this.scannerRaised ? 1 : 0, 16, dt);
+    if (this.scannerRaised) this.scannerBattery = Math.max(0, this.scannerBattery - dt / 18);
+    else this.scannerBattery = Math.min(1, this.scannerBattery + dt / 18);
+    const view = this.scannerVm.view;
+    view.visible = this.scannerK > 0.02 && me.air === GROUND && me.veh < 0;
+    if (view.visible) {
+      const k = this.scannerK;
+      view.position.set(-0.34, -0.74 + 0.44 * k + Math.sin(this.t * 1.7) * 0.003 * k, -0.44 - 0.13 * k);
+      view.rotation.set(0.38 - 0.3 * k, 0.12 - 0.12 * k, 0.04);
+    }
+    if (!this.scannerRaised || this.scannerK < 0.3) return;
+    // 20 Hz canvas refresh; sweep pulse every 2.4 s with contact chirp
+    this.scannerPulseT += dt;
+    if (this.scannerPulseT >= 2.4) {
+      this.scannerPulseT = 0;
+      this.scanContacts();
+      this.d.audio.scannerSweep();
+      if (this.scannerCache.length > 0) this.d.audio.scannerPing();
+    }
+    this.scannerDrawT += dt;
+    if (this.scannerDrawT >= 0.05) {
+      this.scannerDrawT = 0;
+      this.scanContacts();
+      this.drawScannerScreen();
+    }
+  }
+
+  /** Living enemies in the 180 degree forward cone within 36 m (walls ignored). */
+  private scanContacts() {
+    const me = this.me;
+    const list = this.scannerCache;
+    list.length = 0;
+    const fx = Math.sin(this.yaw), fz = Math.cos(this.yaw);
+    const rx = -Math.cos(this.yaw), rz = Math.sin(this.yaw);
+    let nearest = Infinity;
+    for (const a of this.d.actors) {
+      if (a === me || !a.alive || a.air === PLANE || a.teamId === me.teamId) continue;
+      if (a.phantom && a.speed > 0.6) continue; // PHANTOM ghosts the sweep while moving
+      const dx = a.pos.x - me.pos.x, dz = a.pos.z - me.pos.z, dy = a.pos.y - me.pos.y;
+      const hd = Math.hypot(dx, dz);
+      const dist = Math.hypot(dx, dy, dz);
+      if (dist > 36 || hd < 0.001) continue;
+      const fwd = (dx * fx + dz * fz) / hd;
+      if (fwd <= 0) continue;
+      list.push({ rx: (dx * rx + dz * rz) / hd, fwd, hd, dist, up: dy > 2.5, down: dy < -2.5 });
+      if (dist < nearest) nearest = dist;
+    }
+    this.scannerNearest = nearest;
+  }
+
+  /** Radar OLED: emerald grid, 12/24/36 m rings, 2.4 s radial sweep, exact nearest range, battery. */
+  private drawScannerScreen() {
+    const canvas = this.scannerVm.canvas;
+    const g = canvas.getContext("2d");
+    if (!g) return;
+    const W = canvas.width, H = canvas.height;
+    const cx = W / 2, cy = 94, maxR = 78;
+    g.fillStyle = "#03130b";
+    g.fillRect(0, 0, W, H);
+    // forward cone (upper semicircle) + range rings
+    g.fillStyle = "rgba(53,242,160,0.08)";
+    g.beginPath();
+    g.moveTo(cx, cy);
+    g.arc(cx, cy, maxR, Math.PI, 0);
+    g.closePath();
+    g.fill();
+    g.strokeStyle = "rgba(53,242,160,0.4)";
+    g.lineWidth = 1;
+    for (const d of [12, 24, 36]) {
+      g.beginPath();
+      g.arc(cx, cy, (d / 36) * maxR, Math.PI, 0);
+      g.stroke();
+    }
+    g.strokeStyle = "rgba(53,242,160,0.18)";
+    for (const a of [Math.PI * 1.25, Math.PI * 1.5, Math.PI * 1.75]) {
+      g.beginPath();
+      g.moveTo(cx, cy);
+      g.lineTo(cx + Math.cos(a) * maxR, cy + Math.sin(a) * maxR);
+      g.stroke();
+    }
+    // radial sweep, trailing ghosts (one full pass per 2.4 s pulse)
+    const phase = (this.t % 2.4) / 2.4;
+    g.lineWidth = 1.5;
+    for (let k = 0; k < 8; k++) {
+      const a = Math.PI * (1 - phase) - k * 0.045;
+      g.strokeStyle = `rgba(120,255,190,${0.75 - k * 0.09})`;
+      g.beginPath();
+      g.moveTo(cx, cy);
+      g.lineTo(cx + Math.cos(a) * maxR, cy + Math.sin(a) * maxR);
+      g.stroke();
+    }
+    // blips: pulsing heat dots + floor chevrons
+    const pulse = 0.6 + 0.4 * Math.sin(this.t * 6);
+    g.font = "bold 11px monospace";
+    g.textAlign = "center";
+    for (const c of this.scannerCache) {
+      const bx = cx + c.rx * (c.hd / 36) * maxR;
+      const by = cy - c.fwd * (c.hd / 36) * maxR;
+      g.fillStyle = `rgba(255,106,85,${0.55 + 0.45 * pulse})`;
+      g.beginPath();
+      g.arc(bx, by, 2.2 + 1.6 * pulse, 0, Math.PI * 2);
+      g.fill();
+      if (c.up || c.down) {
+        g.fillStyle = "#ffd23a";
+        g.fillText(c.up ? "\u25B2" : "\u25BC", bx, by + (c.up ? -6 : 14));
+      }
+    }
+    // exact nearest range + device label
+    g.textAlign = "left";
+    g.font = "bold 15px monospace";
+    g.fillStyle = "#9dffd0";
+    g.fillText(Number.isFinite(this.scannerNearest) ? `${this.scannerNearest.toFixed(1)}m` : "NO CONTACT", 10, H - 22);
+    g.font = "bold 10px monospace";
+    g.fillStyle = "rgba(157,255,208,0.6)";
+    g.fillText("BIO-SCAN 36M", 10, 16);
+    // battery bar
+    const bw = 92, bx0 = W - bw - 10, by0 = H - 30;
+    g.strokeStyle = "rgba(157,255,208,0.5)";
+    g.strokeRect(bx0, by0, bw, 8);
+    g.fillStyle = this.scannerBattery > 0.25 ? "#35f2a0" : "#ff5544";
+    g.fillRect(bx0 + 1, by0 + 1, Math.max(0, (bw - 2) * this.scannerBattery), 6);
+    this.scannerVm.texture.needsUpdate = true;
+  }
+
+  /** Field Upgrade charge/Silent Step timers, RESTOCK cadence and the X key. */
+  private updateFieldTimers(dt: number, f: LocalFrame) {
+    const me = this.me;
+    this.fieldCd = Math.max(0, this.fieldCd - dt);
+    this.silentT = Math.max(0, this.silentT - dt);
+    if (this.loadout.perks[1] === "restock") {
+      this.restockT -= dt;
+      if (this.restockT <= 0) {
+        this.restockT = 32;
+        this.addNade(this.loadout.lethal, 1);
+        if (this.scannerEquipped()) this.scannerBattery = 1;
+        else if (this.loadout.tactical !== "scanner") this.addNade(this.loadout.tactical, 1);
+        this.d.audio.pickup();
+        this.d.say("RESTOCK", "+1 LETHAL / +1 TACTICAL", "info");
+      }
+    }
+    if (this.d.input.consume("field") && !f.blocked && me.alive && !me.downed) {
+      this.scannerRaised = false;
+      if (this.fieldCd <= 0) {
+        this.fieldCd = FIELD_RECHARGE; // optimistic; the host event confirms
+        this.d.req({ k: "fieldUse" });
+      } else {
+        this.d.say("FIELD UPGRADE", `${Math.ceil(this.fieldCd)}s TO RECHARGE`, "warn");
+      }
+    }
+  }
+
   /**
    * Hold-to-aim throwables: holding G/T raises the grenade and previews the
    * 28-segment ballistic arc (glass passes at 85% velocity, exactly like the
@@ -2210,8 +2482,16 @@ export class LocalPlayer {
    */
   private updateThrowInput(dt: number, f: LocalFrame) {
     const input = this.d.input;
-    const pairs: [Action, Nade][] = [["lethal", this.loadout.lethal], ["tactical", this.loadout.tactical]];
-    for (const [action, kind] of pairs) {
+    const pairs: [Action, Nade, boolean][] = [["lethal", this.loadout.lethal, false], ["tactical", this.scannerEquipped() ? "smoke" : (this.loadout.tactical as Nade), this.scannerEquipped()]];
+    for (const [action, kind, isScanner] of pairs) {
+      if (isScanner) {
+        // Bio-Scanner is a held device, not a throw: tap/hold T raises it,
+        // firing or ADS stows it (handled in updateScanner).
+        const queued = input.consume(action);
+        const held = input.actionDown(action);
+        if (queued || held) this.scannerTap = true;
+        continue;
+      }
       const queued = input.consume(action);
       const held = input.actionDown(action);
       if (f.blocked || this.throwHold || this.throwT > 0) continue;
@@ -2273,8 +2553,8 @@ export class LocalPlayer {
   private releaseThrow(kind: Nade, charge: number) {
     if (this.nadeCount(kind) <= 0) return;
     this.spendNade(kind);
-    this.throwT = 0.55;
-    this.throwDur = 0.55;
+    this.throwDur = this.loadout.perks[2] === "amped" ? 0.44 : 0.55;
+    this.throwT = this.throwDur;
     this.reloadT = 0;
     this.reloadP = 0;
     this.heal = -1;
@@ -2517,6 +2797,16 @@ export class LocalPlayer {
 
     const w = WEAPON_ORDER.indexOf(me.weapon);
     this.d.req({ k: "shot", w, m: [muzzle.x, muzzle.y, muzzle.z], ends });
+    if (this.d.crateAt) {
+      for (const e of ends) {
+        const cid = this.d.crateAt(e[0], e[1], e[2]);
+        if (cid >= 0) {
+          const cd = Math.hypot(e[0] - me.pos.x, e[1] - me.pos.y, e[2] - me.pos.z);
+          this.d.req({ k: "crateHit", id: cid, dmg: damageAt(def, cd) });
+          effects.burst(this.v1.set(e[0], e[1], e[2]), 0xffc46b, 5, 2.8, 0.05);
+        }
+      }
+    }
     if (struck.size) this.d.stats.hits++;
     for (const [vi, hit] of vehDmg) {
       if (hit.dmg > 0) this.d.marker("veh");
@@ -2661,29 +2951,31 @@ export class LocalPlayer {
         // silent in-vehicle plating: same cadence, no FPP shield in the TPP view
         this.plateAnim.group.visible = false;
         this.plateDriveT += dt;
-        if (this.plateDriveT >= 0.9) {
+        if (this.plateDriveT >= 0.9 / this.plateSpeedK()) {
           this.plateDriveT = 0;
           if (this.plates > 0 && me.armor < MAX_ARMOR) {
             this.plates--;
-            me.armor = Math.min(MAX_ARMOR, me.armor + PLATE_ARMOR);
+            me.armor = Math.min(MAX_ARMOR, me.armor + this.plateValue());
             this.plateFlashT = 1;
             this.d.stats.platesUsed++;
             this.d.audio.plateSfx("plateInserted");
+            if (this.loadout.perks[1] === "rapidmend") this.d.req({ k: "mend" });
           }
           if (this.plates <= 0 || me.armor >= MAX_ARMOR) this.stopPlating();
         }
       } else if (this.d.input.aiming()) this.stopPlating(); // ADS cancels instantly, like Battle-royale
       else {
         // plates chain seamlessly (weapon stays dropped) until armor is full or plates run out
-        const ev = this.plateAnim.update(dt, this.plates > 0 && me.armor < MAX_ARMOR, clamp(me.speed / 8, 0, 1), this.t);
+        const ev = this.plateAnim.update(dt * this.plateSpeedK(), this.plates > 0 && me.armor < MAX_ARMOR, clamp(me.speed / 8, 0, 1), this.t);
         if (ev === "pull") this.d.audio.plateSfx("pull");
         else if (ev === "shove") this.d.audio.plateSfx("shove");
         else if (ev === "plateInserted") {
           this.plates--;
-          me.armor = Math.min(MAX_ARMOR, me.armor + PLATE_ARMOR);
+          me.armor = Math.min(MAX_ARMOR, me.armor + this.plateValue());
           this.plateFlashT = 1;
           this.d.stats.platesUsed++;
           this.d.audio.plateSfx("plateInserted");
+          if (this.loadout.perks[1] === "rapidmend") this.d.req({ k: "mend" });
         } else if (ev === "finished") this.stopPlating();
       }
     } else if (me.veh < 0 && !this.plateAnim.active) {
@@ -3002,6 +3294,7 @@ export class LocalPlayer {
     if (me.alive && me.air === GROUND) {
       const kick = this.slideT > 0 ? 15 : this.tacSprint ? 11 : this.sprinting ? 5 : 0;
       fov += (kick + (this.stimT > 0 ? 6 : 0)) * (1 - this.aimT); // stim cyan FOV surge
+      if (this.silentT > 0) fov += 5 * (1 - this.aimT); // SILENT STEP speed-FOV kick
     }
     if (me.alive && me.air === FALL) fov += this.airDive * 17; // dive-speed FOV kick
     const next = damp(camera.fov, fov, 16, dt);
@@ -3046,7 +3339,8 @@ export class LocalPlayer {
     this.landDip = damp(this.landDip, 0, 7, dt);
     this.landDip2 = damp(this.landDip2, this.landDip, 16, dt); // wrist settle lags the gun dip
     if (!this.view.visible) { this.armR.visible = this.armL.visible = false; return; }
-    this.armR.visible = this.armL.visible = !this.binoc;
+    this.armR.visible = !this.binoc;
+    this.armL.visible = !this.binoc && this.scannerK < 0.4; // the tablet's own glove replaces the left arm
     this.wallK = damp(this.wallK, this.gunBlocked() ? 1 : 0, 10, dt);
 
     const rStyle = WEAPONS[me.weapon].reloadStyle;

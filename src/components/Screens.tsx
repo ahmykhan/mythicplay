@@ -3,12 +3,13 @@ import { rankOf, type Profile } from "../game/accounts";
 import { GUN_SKINS, OUTFITS, isGunSkinOwned, isOutfitOwned, unlockLabel } from "../game/cosmetics";
 import { friendTag, roomInviteLink } from "../game/friends";
 import { damageAt, effectiveDef, getLevel, opticLegal, WEAPONS, WEAPON_ORDER, type WeaponDef, type WeaponId } from "../game/config";
-import { META_PRESETS, PERKS, applyCustomSlot, applyPreset, saveCustomSlot, syncLoadout, type WeaponAttachments } from "../game/loadout";
+import { META_PRESETS, PERK_SLOT1, PERK_SLOT2, PERK_SLOT3, applyCustomSlot, applyPreset, saveCustomSlot, syncLoadout, type WeaponAttachments } from "../game/loadout";
+import { FIELD_INFO, FIELD_KINDS } from "../game/fieldUpgrades";
 import type { Game } from "../game/engine";
 import { MAX_PLAYERS } from "../game/net";
 import type { FriendView, HudState, Results, Toast as ToastData } from "../game/store";
 import type { Loadout } from "../game/loadout";
-import type { Nade, Perk } from "../game/types";
+import type { Perk1, Perk2, Perk3, TacticalId } from "../game/types";
 import { cn } from "../utils/cn";
 import { Icon, WeaponIcon } from "./Icons";
 
@@ -803,7 +804,7 @@ function LoadoutPanel({ game, hud }: { game: Game; hud: HudState }) {
     );
   };
 
-  const nadeRow = (slot: "lethal" | "tactical", options: { kind: Nade; label: string }[]) => (
+  const nadeRow = (slot: "lethal" | "tactical", options: { kind: TacticalId; label: string }[]) => (
     <div className="flex gap-1">
       {options.map(({ kind: n, label }) => (
         <button
@@ -878,18 +879,66 @@ function LoadoutPanel({ game, hud }: { game: Game; hud: HudState }) {
         </div>
         <div>
           <div className="mb-1 font-cond text-[13px] font-semibold tracking-widest text-white/60">TACTICAL (T)</div>
-          {nadeRow("tactical", [{ kind: "smoke", label: "SMOKE" }, { kind: "flash", label: "FLASH" }])}
+          {nadeRow("tactical", [{ kind: "smoke", label: "SMOKE" }, { kind: "flash", label: "FLASH" }, { kind: "scanner", label: "BIO-SCANNER" }])}
         </div>
       </div>
       <div>
-        <div className="mb-1 font-cond text-[13px] font-semibold tracking-widest text-white/60">PERK</div>
+        <div className="mb-1 font-cond text-[13px] font-semibold tracking-widest text-white/60">FIELD UPGRADE (X)</div>
         <div className="grid grid-cols-3 gap-1">
-          {PERKS.map((p) => (
+          {FIELD_KINDS.map((k) => (
+            <button
+              key={k}
+              type="button"
+              onClick={() => set({ field: k })}
+              className={cn("rounded-sm border px-1 py-1.5 text-left", l.field === k ? "border-pubg bg-pubg text-neutral-900" : "border-white/25 bg-black/45 text-white/75")}
+            >
+              <div className="font-cond text-[13px] font-semibold leading-tight">{FIELD_INFO[k].name}</div>
+              <div className="text-[10px] leading-tight opacity-75">{FIELD_INFO[k].desc}</div>
+            </button>
+          ))}
+        </div>
+      </div>
+      <div>
+        <div className="mb-1 font-cond text-[13px] font-semibold tracking-widest text-white/60">PERKS · SLOT 1 — MOBILITY</div>
+        <div className="grid grid-cols-3 gap-1">
+          {PERK_SLOT1.map((p) => (
             <button
               key={p.id}
               type="button"
-              onClick={() => set({ perk: p.id as Perk })}
-              className={cn("rounded-sm border px-1 py-1.5 text-left", l.perk === p.id ? "border-pubg bg-pubg text-neutral-900" : "border-white/25 bg-black/45 text-white/75")}
+              onClick={() => set({ perks: [p.id as Perk1, l.perks[1], l.perks[2]] })}
+              className={cn("rounded-sm border px-1 py-1.5 text-left", l.perks[0] === p.id ? "border-pubg bg-pubg text-neutral-900" : "border-white/25 bg-black/45 text-white/75")}
+            >
+              <div className="font-cond text-[13px] font-semibold leading-tight">{p.name}</div>
+              <div className="text-[10px] leading-tight opacity-75">{p.desc}</div>
+            </button>
+          ))}
+        </div>
+      </div>
+      <div>
+        <div className="mb-1 font-cond text-[13px] font-semibold tracking-widest text-white/60">PERKS · SLOT 2 — ARMOR &amp; SUSTAIN</div>
+        <div className="grid grid-cols-3 gap-1">
+          {PERK_SLOT2.map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              onClick={() => set({ perks: [l.perks[0], p.id as Perk2, l.perks[2]] })}
+              className={cn("rounded-sm border px-1 py-1.5 text-left", l.perks[1] === p.id ? "border-pubg bg-pubg text-neutral-900" : "border-white/25 bg-black/45 text-white/75")}
+            >
+              <div className="font-cond text-[13px] font-semibold leading-tight">{p.name}</div>
+              <div className="text-[10px] leading-tight opacity-75">{p.desc}</div>
+            </button>
+          ))}
+        </div>
+      </div>
+      <div>
+        <div className="mb-1 font-cond text-[13px] font-semibold tracking-widest text-white/60">PERKS · SLOT 3 — INTEL &amp; HANDLING</div>
+        <div className="grid grid-cols-3 gap-1">
+          {PERK_SLOT3.map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              onClick={() => set({ perks: [l.perks[0], l.perks[1], p.id as Perk3] })}
+              className={cn("rounded-sm border px-1 py-1.5 text-left", l.perks[2] === p.id ? "border-pubg bg-pubg text-neutral-900" : "border-white/25 bg-black/45 text-white/75")}
             >
               <div className="font-cond text-[13px] font-semibold leading-tight">{p.name}</div>
               <div className="text-[10px] leading-tight opacity-75">{p.desc}</div>

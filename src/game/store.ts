@@ -2,7 +2,7 @@ import type { Profile } from "./accounts";
 import type { OpticId, WeaponId } from "./config";
 import type { FriendEntry } from "./friends";
 import type { Loadout } from "./loadout";
-import type { FriendPresenceState, LobbyPlayer, MatchMode, Nade } from "./types";
+import type { FriendPresenceState, LobbyPlayer, MatchMode, Nade, TacticalId } from "./types";
 
 export type Phase = "auth" | "menu" | "lobby" | "playing" | "paused" | "results";
 
@@ -190,7 +190,23 @@ export interface HudState {
   /** dive intensity 0..1 (wind streaks overlay) */
   airDive: number;
   lethal: Nade;
-  tactical: Nade;
+  tactical: TacticalId;
+  /** 3-slot perk package ids ("marathon" | "scavenger" | "flak" | "" etc) */
+  perk1: string;
+  perk2: string;
+  perk3: string;
+  /** held Field Upgrade: "silent" | "pod" | "crate" | "" */
+  fieldKind: string;
+  /** Field Upgrade charge 0..1 (1 = ready to spend) */
+  fieldFrac: number;
+  /** Silent Step seconds remaining (0 = inactive) */
+  silentT: number;
+  /** Bio-Scanner battery 0..1 */
+  scannerBat: number;
+  /** Munitions Crate in F-use range (prompt only) */
+  nearCrate: boolean;
+  /** Bio-Scanner raised right now (HUD frame accent) */
+  scannerUp: boolean;
   weapon: WeaponId;
   arsenal: { id: WeaponId; mag: number; reserve: number; optic: OpticId }[];
   /** 0..1 progress, or -1 when idle */

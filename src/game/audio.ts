@@ -78,6 +78,7 @@ const ALL_SLOTS = [
   "knife_throw", "knife_impact_flesh", "knife_impact_hard", "knife_pickup", "melee_swing", "melee_hit",
   "cash_pickup", "buy_confirm", "contract_accept", "contract_complete", "jet_flyby", "airstrike_brrrt",
   "arena_buzzer", "arena_win", "redeploy_alert", "self_revive_loop", "alert_sense",
+  "scanner_sweep", "scanner_ping", "silent_step_on", "pod_deploy", "pod_intercept", "crate_deploy",
 ];
 /** Loaded first so combat audio is ready immediately after unlock. */
 const PRIORITY_SLOTS = [
@@ -990,6 +991,48 @@ export class AudioEngine {
   alertSense(pan = 0) {
     if (!this.play("alert_sense", 0.5, pan, {})) {
       this.burst({ dur: 0.18, gain: 0.12, freq: 210, type: "bandpass", q: 1.2 });
+    }
+  }
+
+  /** Bio-Scanner sweep pulse (every 2.4 s cycle while raised). */
+  scannerSweep() {
+    if (!this.play("scanner_sweep", 0.55, 0, {})) {
+      this.burst({ dur: 0.12, gain: 0.1, freq: 720, type: "bandpass", q: 2.5 });
+    }
+  }
+
+  /** Bio-Scanner contact chirp (twin rising blip). */
+  scannerPing() {
+    if (!this.play("scanner_ping", 0.7, 0, {})) {
+      this.burst({ dur: 0.1, gain: 0.16, freq: 1560, type: "bandpass", q: 4 });
+    }
+  }
+
+  /** Silent Step activation inhale/whoosh. */
+  silentStepOn() {
+    if (!this.play("silent_step_on", 0.8, 0, {})) {
+      this.burst({ dur: 0.35, gain: 0.18, freq: 320, type: "bandpass", q: 0.8 });
+    }
+  }
+
+  /** Interceptor Pod tripod click-lock. */
+  podDeploy() {
+    if (!this.play("pod_deploy", 0.85, 0, {})) {
+      this.burst({ dur: 0.08, gain: 0.25, freq: 1500, type: "bandpass", q: 2 });
+    }
+  }
+
+  /** Interceptor Pod mid-air zap (positional). */
+  podIntercept(vol = 0.8, pan = 0) {
+    if (!this.play("pod_intercept", vol, pan, {})) {
+      this.burst({ dur: 0.1, gain: 0.3 * vol, freq: 2600, type: "highpass" });
+    }
+  }
+
+  /** Munitions Crate heavy steel thud. */
+  crateDeploy() {
+    if (!this.play("crate_deploy", 0.9, 0, {})) {
+      this.burst({ dur: 0.25, gain: 0.4, freq: 180, type: "lowpass" });
     }
   }
 

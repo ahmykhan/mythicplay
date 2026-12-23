@@ -119,10 +119,10 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
 
   // Stacked full-width rows: in a side-by-side row the second (tactical/smoke)
   // button's content is wider than its slot and spilled off the right edge.
-  const nadeLabel = (kind: "frag" | "smoke" | "molotov" | "flash" | "knife") =>
-    kind === "frag" ? `FRAG ${hud.frags}` : kind === "smoke" ? `SMOKE ${hud.smokes}` : kind === "molotov" ? `MOLOTOV ${hud.molotovs}` : kind === "knife" ? `KNIFE ${hud.knives}/2` : `FLASH ${hud.flashes}`;
-  const nadeAria = (kind: "frag" | "smoke" | "molotov" | "flash" | "knife") =>
-    kind === "frag" ? `Throw frag grenade, ${hud.frags} left` : kind === "smoke" ? `Throw smoke grenade, ${hud.smokes} left` : kind === "molotov" ? `Throw molotov, ${hud.molotovs} left` : kind === "knife" ? `Throw knife, ${hud.knives} left` : `Throw flashbang, ${hud.flashes} left`;
+  const nadeLabel = (kind: "frag" | "smoke" | "molotov" | "flash" | "knife" | "scanner") =>
+    kind === "frag" ? `FRAG ${hud.frags}` : kind === "smoke" ? `SMOKE ${hud.smokes}` : kind === "molotov" ? `MOLOTOV ${hud.molotovs}` : kind === "knife" ? `KNIFE ${hud.knives}/2` : kind === "scanner" ? `BIO-SCANNER ${Math.round(hud.scannerBat * 100)}%` : `FLASH ${hud.flashes}`;
+  const nadeAria = (kind: "frag" | "smoke" | "molotov" | "flash" | "knife" | "scanner") =>
+    kind === "frag" ? `Throw frag grenade, ${hud.frags} left` : kind === "smoke" ? `Throw smoke grenade, ${hud.smokes} left` : kind === "molotov" ? `Throw molotov, ${hud.molotovs} left` : kind === "knife" ? `Throw knife, ${hud.knives} left` : kind === "scanner" ? `Bio-Scanner` : `Throw flashbang, ${hud.flashes} left`;
   const nadeCard = (
     <div className="flex w-full min-w-0 flex-col gap-1">
       <button
@@ -152,6 +152,30 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
     </div>
   );
 
+  const PERK_BADGES: Record<string, string> = {
+    marathon: "MAR", scavenger: "SCV", flak: "FLK",
+    tempered: "TMP", rapidmend: "MED", restock: "RST",
+    phantom: "PHA", sixthsense: "SIX", amped: "FST",
+  };
+  const FIELD_ABBR: Record<string, string> = { silent: "STEP", pod: "POD", crate: "CRATE" };
+  const fieldCard = (
+    <button
+      type="button"
+      tabIndex={-1}
+      aria-label={`Field upgrade ${FIELD_ABBR[hud.fieldKind] ?? ""}, ${Math.round(hud.fieldFrac * 100)} percent charged`}
+      onPointerDown={(e) => e.preventDefault()}
+      onClick={() => game.input.press("field")}
+      title={`Field Upgrade (X) — ${hud.fieldKind === "silent" ? "Silent Step" : hud.fieldKind === "pod" ? "Interceptor Pod" : "Munitions Crate"}`}
+      className={cn(
+        "pointer-events-auto relative flex w-full min-w-0 items-center justify-center gap-1 overflow-hidden whitespace-nowrap rounded-sm border px-1.5 py-0.5 text-xs font-bold",
+        hud.fieldFrac >= 1 ? "border-[#35d8f2]/80 bg-[#0a2e38]/70 text-[#9beaff]" : "border-white/20 bg-black/55 text-white/70",
+      )}
+    >
+      <span className="min-w-0 truncate">{FIELD_ABBR[hud.fieldKind] ?? "FIELD"}{hud.silentT > 0 ? ` ${hud.silentT.toFixed(0)}s` : ""}</span>
+      {!touch && <kbd className="shrink-0 rounded bg-white/15 px-1 text-[10px]">X</kbd>}
+      <span className="absolute bottom-0 left-0 h-0.5 bg-[#35d8f2]/80" style={{ width: `${Math.max(0, Math.min(1, hud.fieldFrac)) * 100}%` }} />
+    </button>
+  );
   const weaponCards = hud.arsenal.map((a, i) => (
     <button
       key={a.id}
@@ -322,6 +346,11 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
           [5] JET STRIKE READY
         </div>
       )}
+      {hud.phase === "playing" && hud.nearCrate && !hud.buyOpen && (
+        <div className="text-shadow absolute bottom-[29%] left-1/2 -translate-x-1/2 whitespace-nowrap rounded-sm border border-[#35d8f2]/60 bg-black/55 px-2 py-0.5 text-xs font-bold tracking-widest text-[#9beaff]">
+          [F] MUNITIONS CRATE — REFILL
+        </div>
+      )}
       {hud.phase === "playing" && hud.buyNear >= 0 && !hud.buyOpen && (
         <div className="text-shadow absolute bottom-[25%] left-1/2 -translate-x-1/2 whitespace-nowrap rounded-sm border border-emerald-300/50 bg-black/55 px-2 py-0.5 text-xs font-bold tracking-widest text-emerald-200">
           [F] OPEN BUY STATION
@@ -490,6 +519,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
           <div className="flex max-h-[54vh] w-28 flex-col gap-1 overflow-y-auto pr-0.5 short:hidden">
             {weaponCards}
             {nadeCard}
+            {fieldCard}
           </div>
           {minimap}
         </div>
@@ -518,6 +548,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
           <span className="ammo-num text-xl text-white/65">/ {ammo.reserve}</span>
           <span className="text-[11px] font-bold tracking-[0.2em] text-white/60">{def.mode}</span>
           {touch && <span className="ml-1 min-w-0 self-center [width:92px]">{nadeCard}</span>}
+          {touch && <span className="ml-1 min-w-0 self-center [width:92px]">{fieldCard}</span>}
         </div>
 
         {/* kill feed: bottom-left, just above the armor panel */}
@@ -596,19 +627,35 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
             ))}
           <div className="flex-1">
             <div className="mb-0.5 flex h-1.5 items-center gap-1" title="Armor plates">
-              {[0, 1, 2].map((i) => (
-                <div key={i} className="h-full flex-1 bg-black/45">
-                  <div
-                    className="h-full bg-[#4ea8ff] transition-[width] duration-150"
-                    style={{
-                        width: `${Math.max(0, Math.min(1, (hud.armorAbs - i * 50) / 50)) * 100}%`,
-                        ...(hud.plateFlash > 0.03 && (hud.armorAbs - i * 50) / 50 >= 0.97
+              {(hud.perk2 === "tempered" ? [0, 1] : [0, 1, 2]).map((i) => {
+                const segMax = hud.perk2 === "tempered" ? 75 : 50;
+                const fill = Math.max(0, Math.min(1, (hud.armorAbs - i * segMax) / segMax));
+                return (
+                  <div key={i} className={cn("h-full flex-1 bg-black/45", hud.perk2 === "tempered" && "shadow-[0_0_6px_rgba(53,242,255,0.35)]")}>
+                    <div
+                      className={cn("h-full transition-[width] duration-150", hud.perk2 === "tempered" ? "bg-[#35f2ff]" : "bg-[#4ea8ff]")}
+                      style={{
+                        width: `${fill * 100}%`,
+                        ...(hud.plateFlash > 0.03 && fill >= 0.97
                           ? { background: `rgba(255,255,255,${Math.max(hud.plateFlash * 0.9, 0.45)})` }
                           : {}),
                       }}
-                  />
-                </div>
+                    />
+                  </div>
+                );
+              })}
+            </div>
+            <div className="mb-0.5 flex items-center gap-1">
+              {[hud.perk1, hud.perk2, hud.perk3].filter(Boolean).map((pk, i) => (
+                <span
+                  key={`${pk}-${i}`}
+                  title={pk.toUpperCase()}
+                  className="rounded-sm border border-white/25 bg-black/55 px-1 py-px text-[8px] font-bold leading-tight tracking-wider text-white/75"
+                >
+                  {PERK_BADGES[pk] ?? pk.slice(0, 3).toUpperCase()}
+                </span>
               ))}
+              {hud.scannerUp && <span className="rounded-sm border border-emerald-300/50 bg-emerald-950/60 px-1 py-px text-[8px] font-bold leading-tight tracking-wider text-emerald-200">SCANNING</span>}
             </div>
             <div className="relative h-4 border border-white/40 bg-black/55">
               <div
@@ -640,7 +687,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
       {!touch && (
         <div className="text-shadow absolute bottom-4 left-4 hidden text-xs font-semibold leading-5 text-white/65 lg:block">
           <div><kbd className="key">WASD</kbd> move <kbd className="key">Shift</kbd> sprint (tap lock, double-tap tac-sprint) <kbd className="key">C</kbd> crouch · slide at speed <kbd className="key">Z</kbd> prone</div>
-          <div><kbd className="key">LMB</kbd> fire <kbd className="key">RMB</kbd> scope <kbd className="key">X</kbd> stim <kbd className="key">G</kbd> grenade <kbd className="key">Q</kbd><kbd className="key">E</kbd> peek <kbd className="key">R</kbd> reload <kbd className="key">4</kbd> armor plate</div>
+          <div><kbd className="key">LMB</kbd> fire <kbd className="key">RMB</kbd> scope <kbd className="key">L</kbd> stim <kbd className="key">X</kbd> field upgrade <kbd className="key">G</kbd> grenade <kbd className="key">Q</kbd><kbd className="key">E</kbd> peek <kbd className="key">R</kbd> reload <kbd className="key">4</kbd> armor plate</div>
           <div><kbd className="key">G</kbd> throw <kbd className="key">F</kbd> drive / buy <kbd className="key">N</kbd> trophy <kbd className="key">M</kbd> map <kbd className="key">P</kbd> pause</div>
         </div>
       )}
@@ -762,6 +809,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
         <div className="pointer-events-none absolute inset-0 bg-black" style={{ opacity: hud.fadeK }} />
       )}
 
+      {hud.silentT > 0 && <div className="silent-vignette" />}
       {hud.sense.left > 0.01 && <div className="sense-edge sense-l" style={{ opacity: hud.sense.left * 0.35 }} />}
       {hud.sense.right > 0.01 && <div className="sense-edge sense-r" style={{ opacity: hud.sense.right * 0.35 }} />}
       {hud.sense.bottom > 0.01 && <div className="sense-edge sense-b" style={{ opacity: hud.sense.bottom * 0.35 }} />}

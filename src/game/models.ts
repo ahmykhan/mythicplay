@@ -1109,8 +1109,8 @@ export function createAirdropCrate() {
   return mesh;
 }
 
-export type LootType = "ammo" | "medkit" | "armor" | "helmet" | "frag" | "smoke" | "molotov" | "flash" | "plate" | "stim" | "gasmask" | "cash" | "trophy" | "knife";
-export const LOOT_COLORS: Record<LootType, number> = { ammo: 0xf2b41e, medkit: 0xff4a4a, armor: 0x48a8ff, helmet: 0x8fe06a, frag: 0xff8a1f, smoke: 0xd8d8d8, molotov: 0xff7a2a, flash: 0xf2f2f2, plate: 0x6fb7ff, stim: 0x35e0ff, gasmask: 0xb8e62e, cash: 0x7dff6a, trophy: 0x53d8ff, knife: 0xffc23d };
+export type LootType = "ammo" | "medkit" | "armor" | "helmet" | "frag" | "smoke" | "molotov" | "flash" | "plate" | "stim" | "gasmask" | "cash" | "trophy" | "knife" | "fieldup" | "scanner";
+export const LOOT_COLORS: Record<LootType, number> = { ammo: 0xf2b41e, medkit: 0xff4a4a, armor: 0x48a8ff, helmet: 0x8fe06a, frag: 0xff8a1f, smoke: 0xd8d8d8, molotov: 0xff7a2a, flash: 0xf2f2f2, plate: 0x6fb7ff, stim: 0x35e0ff, gasmask: 0xb8e62e, cash: 0x7dff6a, trophy: 0x53d8ff, knife: 0xffc23d, fieldup: 0x35d8f2, scanner: 0x35f2a0 };
 
 const lootCache = new Map<LootType, Geo>();
 const ringGeometry = new THREE.RingGeometry(0.46, 0.6, 28);
@@ -1217,6 +1217,155 @@ export function createBinoculars() {
   parts.push(box(0.018, 0.012, 0.05, 0xff5533, [0, 0.028, -0.135]));       // laser emitter nub
   const m = new THREE.Mesh(merge(parts), gunMaterial);
   return m;
+}
+
+export interface BioScanner {
+  /** root group (held in the off hand while raised) */
+  view: THREE.Group;
+  /** 20 Hz radar canvas (the caller owns the draw) */
+  canvas: HTMLCanvasElement;
+  texture: THREE.CanvasTexture;
+  screenMat: THREE.MeshBasicMaterial;
+  strength: number;
+}
+
+/**
+ * Handheld Bio-Scanner: rugged matte-black tablet with rubber corner bumpers,
+ * canvas OLED showing the 36 m forward radar. Drawn by the caller at 20 Hz.
+ */
+export function createBioScanner(sleeve = 0x7d8f55): BioScanner {
+  const canvas = document.createElement("canvas");
+  canvas.width = 256;
+  canvas.height = 192;
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  const screenMat = new THREE.MeshBasicMaterial({ map: texture, toneMapped: false });
+  const view = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.BoxGeometry(0.30, 0.40, 0.045), new THREE.MeshLambertMaterial({ color: 0x181a1c }));
+  view.add(body);
+  const bezel = new THREE.Mesh(new THREE.BoxGeometry(0.27, 0.37, 0.005), new THREE.MeshLambertMaterial({ color: 0x2c2f33 }));
+  bezel.position.z = 0.026;
+  view.add(bezel);
+  const screen = new THREE.Mesh(new THREE.PlaneGeometry(0.24, 0.33), screenMat);
+  screen.position.set(0, 0.005, 0.029);
+  view.add(screen);
+  for (const [cx, cy] of [[-0.145, 0.195], [0.145, 0.195], [-0.145, -0.195], [0.145, -0.195]] as const) {
+    const corner = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.055, 0.06), new THREE.MeshLambertMaterial({ color: 0x33373b }));
+    corner.position.set(cx, cy, 0);
+    view.add(corner);
+  }
+  const grip = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.12, 0.06), new THREE.MeshLambertMaterial({ color: 0x222528 }));
+  grip.position.set(-0.10, -0.16, 0.005);
+  view.add(grip);
+  const stub = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.011, 0.07, 6), new THREE.MeshLambertMaterial({ color: 0x3a3e42 }));
+  stub.position.set(0.13, 0.23, 0);
+  view.add(stub);
+  const led = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.014, 0.008), new THREE.MeshBasicMaterial({ color: 0x35f2a0, toneMapped: false }));
+  led.position.set(0, 0.205, 0.028);
+  view.add(led);
+  const gloveMat = new THREE.MeshLambertMaterial({ color: 0x454b42 });
+  const palm = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.14, 0.075), gloveMat);
+  palm.position.set(-0.055, -0.21, 0.01);
+  palm.rotation.x = -0.35;
+  view.add(palm);
+  for (let i = 0; i < 4; i++) {
+    const f = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.11, 0.04), gloveMat);
+    f.position.set(-0.10 + i * 0.032, -0.10, 0.045);
+    f.rotation.x = 0.25;
+    view.add(f);
+  }
+  const thumb = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.12, 0.045), gloveMat);
+  thumb.position.set(0.09, -0.12, 0.05);
+  thumb.rotation.z = 0.25;
+  view.add(thumb);
+  const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.075, 0.34, 8), new THREE.MeshLambertMaterial({ color: sleeve }));
+  arm.position.set(-0.075, -0.44, -0.05);
+  arm.rotation.x = 1.15;
+  view.add(arm);
+  return { view, canvas, texture, screenMat, strength: 0 };
+}
+
+export interface PodDevice {
+  group: THREE.Group;
+  led: THREE.Mesh;
+  rotor: THREE.Group;
+  dome: THREE.Mesh;
+}
+
+/** Interceptor Pod: spinning three-legged disc with a cyan core LED. */
+export function createPod(): PodDevice {
+  const group = new THREE.Group();
+  const metal = new THREE.MeshLambertMaterial({ color: 0x3c4148 });
+  const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.30, 0.34, 0.09, 24), metal);
+  disc.position.y = 0.24;
+  group.add(disc);
+  const dome = new THREE.Mesh(new THREE.SphereGeometry(0.17, 18, 12), new THREE.MeshLambertMaterial({ color: 0x2a2e33 }));
+  dome.position.y = 0.30;
+  dome.scale.y = 0.65;
+  group.add(dome);
+  const led = new THREE.Mesh(new THREE.SphereGeometry(0.055, 12, 10), new THREE.MeshBasicMaterial({ color: 0x35d8f2, toneMapped: false }));
+  led.position.y = 0.40;
+  group.add(led);
+  const rotor = new THREE.Group();
+  rotor.position.y = 0.29;
+  for (let i = 0; i < 3; i++) {
+    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.025, 0.05), metal);
+    const a = (i / 3) * Math.PI * 2;
+    leg.position.set(Math.cos(a) * 0.22, 0, Math.sin(a) * 0.22);
+    leg.rotation.y = -a;
+    rotor.add(leg);
+  }
+  group.add(rotor);
+  for (let i = 0; i < 3; i++) {
+    const a = (i / 3) * Math.PI * 2 + 0.5;
+    const foot = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.22, 0.09), new THREE.MeshLambertMaterial({ color: 0x222528 }));
+    foot.position.set(Math.cos(a) * 0.30, 0.10, Math.sin(a) * 0.30);
+    foot.rotation.z = Math.cos(a) * 0.3;
+    foot.rotation.x = -Math.sin(a) * 0.3;
+    group.add(foot);
+  }
+  const spikes = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.035, 0.18, 6), new THREE.MeshBasicMaterial({ color: 0x35d8f2, toneMapped: false }));
+  spikes.position.y = 0.50;
+  group.add(spikes);
+  return { group, led, rotor, dome };
+}
+
+export interface MunitionsCrate {
+  group: THREE.Group;
+  lid: THREE.Mesh;
+  stripe: THREE.Mesh;
+}
+
+/** Olive Munitions Crate: stencilled ammo box, lid pops when cook-off nears. */
+export function createMunitionsCrate(): MunitionsCrate {
+  const group = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.48, 0.62), new THREE.MeshLambertMaterial({ color: 0x4a5240 }));
+  body.position.y = 0.24;
+  group.add(body);
+  const lid = new THREE.Mesh(new THREE.BoxGeometry(0.99, 0.10, 0.66), new THREE.MeshLambertMaterial({ color: 0x3d4436 }));
+  lid.position.y = 0.52;
+  group.add(lid);
+  const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.97, 0.06, 0.64), new THREE.MeshBasicMaterial({ color: 0xc9852a, toneMapped: false }));
+  stripe.position.y = 0.40;
+  group.add(stripe);
+  for (const sx of [-0.30, 0.30]) {
+    const latch = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.14, 0.03), new THREE.MeshLambertMaterial({ color: 0x2e332a }));
+    latch.position.set(sx, 0.50, 0.34);
+    group.add(latch);
+  }
+  for (const sx of [-0.51, 0.51]) {
+    const handle = new THREE.Mesh(new THREE.TorusGeometry(0.08, 0.018, 6, 12, Math.PI), new THREE.MeshLambertMaterial({ color: 0x2b2f2a }));
+    handle.position.set(sx, 0.30, 0);
+    handle.rotation.z = Math.PI / 2;
+    group.add(handle);
+  }
+  for (let i = 0; i < 3; i++) {
+    const tip = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.09, 8), new THREE.MeshLambertMaterial({ color: 0xc9a227 }));
+    tip.position.set(-0.2 + i * 0.2, 0.58, 0);
+    tip.visible = false;
+    group.add(tip);
+  }
+  return { group, lid, stripe };
 }
 
 /**
@@ -1350,6 +1499,18 @@ export function createLoot(type: LootType) {
         k,
         box(0.20, 0.12, 0.14, 0x33302a, [0, 0.06, 0]),
         box(0.22, 0.03, 0.16, 0x1d1c18, [0, 0.015, 0]),
+      ]);
+    } else if (type === "fieldup") {
+      geo = merge([
+        box(0.34, 0.20, 0.26, 0x20505e, [0, 0.10, 0]),
+        box(0.36, 0.05, 0.28, 0x35d8f2, [0, 0.21, 0]),
+        box(0.10, 0.08, 0.10, 0x0d2b33, [0, 0.26, 0]),
+      ]);
+    } else if (type === "scanner") {
+      geo = merge([
+        box(0.30, 0.08, 0.38, 0x181a1c, [0, 0.20, 0], [0.5, 0, 0]),
+        box(0.24, 0.02, 0.31, 0x35f2a0, [0, 0.215, -0.01], [0.5, 0, 0]),
+        box(0.28, 0.06, 0.06, 0x33373b, [0, 0.05, 0.16]),
       ]);
     } else if (type === "frag" || type === "smoke") {
       const body = type === "frag" ? 0x3d4a2a : 0x8d949c;

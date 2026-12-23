@@ -35,6 +35,7 @@ export class Grenades {
   private readonly onBoom: (kind: Nade, pos: THREE.Vector3, owner: number) => void;
   /** Trophy Systems get first claim on an explosive in flight (engine hook) */
   private trophyHook: ((kind: Nade, pos: THREE.Vector3, owner: number) => boolean) | null = null;
+  private podHook: ((kind: Nade, pos: THREE.Vector3, owner: number) => boolean) | null = null;
   private readonly onGlass?: (pos: THREE.Vector3) => void;
 
   constructor(scene: THREE.Scene, world: World, effects: Effects, onBoom: (kind: Nade, pos: THREE.Vector3, owner: number) => void, onGlass?: (pos: THREE.Vector3) => void) {
@@ -47,6 +48,11 @@ export class Grenades {
 
   setTrophyHook(fn: ((kind: Nade, pos: THREE.Vector3, owner: number) => boolean) | null) {
     this.trophyHook = fn;
+  }
+
+  /** Interceptor Pod hook: zaps incoming projectiles (checked before trophies). */
+  setPodHook(fn: ((kind: Nade, pos: THREE.Vector3, owner: number) => boolean) | null) {
+    this.podHook = fn;
   }
 
   add(owner: number, kind: Nade, p: V3, v: V3) {
@@ -69,6 +75,12 @@ export class Grenades {
     const dir = new THREE.Vector3();
     for (let i = this.list.length - 1; i >= 0; i--) {
       const g = this.list[i];
+      // an Interceptor Pod sphere zaps enemy projectiles mid-flight first
+      if (g.kind !== "smoke" && this.podHook?.(g.kind, g.pos, g.owner)) {
+        this.scene.remove(g.mesh);
+        this.list.splice(i, 1);
+        continue;
+      }
       // a Trophy System sphere eats explosive throwables mid-flight
       if (g.kind !== "smoke" && this.trophyHook?.(g.kind, g.pos, g.owner)) {
         this.scene.remove(g.mesh);
@@ -288,6 +300,7 @@ export class Knives {
   private readonly localId: () => number;
   private viewer: THREE.Vector3 | null = null;
   private readonly ringGeo = new THREE.RingGeometry(0.3, 0.38, 24);
+  private knifePodHook: ((pos: THREE.Vector3, owner: number) => boolean) | null = null;
 
   constructor(scene: THREE.Scene, world: World, effects: Effects, actors: Actor[], localId: () => number, hooks: KnifeHooks = {}) {
     this.scene = scene;
@@ -296,6 +309,11 @@ export class Knives {
     this.actors = actors;
     this.localId = localId;
     this.hooks = hooks;
+  }
+
+  /** Interceptor Pod hook for flying knives (host-authoritative charge logic lives in the caller). */
+  setPodHook(fn: ((pos: THREE.Vector3, owner: number) => boolean) | null) {
+    this.knifePodHook = fn;
   }
 
   setViewer(pos: THREE.Vector3) {
@@ -463,6 +481,11 @@ export class Knives {
       }
       if (k.state !== "fly") continue;
 
+      // an Interceptor Pod zaps blades mid-flight before they can connect
+      if (this.knifePodHook?.(k.pos, k.owner)) {
+        this.removeAt(i);
+        continue;
+      }
       k.prev.copy(k.pos);
       k.vel.y -= 13 * dt;
       const speed = k.vel.length();

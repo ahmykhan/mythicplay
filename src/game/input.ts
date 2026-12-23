@@ -1,7 +1,7 @@
 export type Action =
   | "reload" | "jump" | "crouch" | "prone" | "heal" | "lethal" | "tactical" | "use" | "plate" | "melee" | "inventory" | "ping"
   | "slot1" | "slot2" | "slot3" | "slot4" | "next" | "prev" | "pause" | "map" | "inspect" | "stim" | "uav" | "voiceChannel" | "optic"
-  | "seat1" | "seat2" | "seat3" | "seat4" | "trophy" | "vehicle" | "buy" | "mute";
+  | "seat1" | "seat2" | "seat3" | "seat4" | "trophy" | "vehicle" | "buy" | "mute" | "field";
 
 const KEY_ACTIONS: Record<string, Action> = {
   KeyR: "reload",
@@ -10,7 +10,8 @@ const KEY_ACTIONS: Record<string, Action> = {
   KeyH: "heal",
   KeyZ: "prone",
   KeyG: "lethal",
-  KeyX: "stim",
+  KeyX: "field",
+  KeyL: "stim",
   KeyU: "uav",
   KeyY: "voiceChannel",
   Digit5: "optic",

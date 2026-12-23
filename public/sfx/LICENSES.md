@@ -11,7 +11,7 @@ recordings are used.
 
 Build note: outbound access to public CC0 hosts (kenney.nl, freesound.org)
 was unavailable from the build environment, so no downloaded CC0 packs were
-used; all 72 slots are original bakes.
+used; all 78 slots are original bakes.
 
 ## Assets
 
@@ -31,6 +31,7 @@ used; all 72 slots are original bakes.
 - `chute_open` — Original Procedural Acoustic Bake
 - `contract_accept` — Original Procedural Acoustic Bake
 - `contract_complete` — Original Procedural Acoustic Bake
+- `crate_deploy` — Original Procedural Acoustic Bake
 - `crate_hum` (loop) — Original Procedural Acoustic Bake
 - `crate_open` — Original Procedural Acoustic Bake
 - `door_bash` — Original Procedural Acoustic Bake
@@ -71,13 +72,18 @@ used; all 72 slots are original bakes.
 - `plate_lock` — Original Procedural Acoustic Bake
 - `plate_pull` — Original Procedural Acoustic Bake
 - `plate_shove` — Original Procedural Acoustic Bake
+- `pod_deploy` — Original Procedural Acoustic Bake
+- `pod_intercept` — Original Procedural Acoustic Bake
 - `ramp_hydraulic` — Original Procedural Acoustic Bake
 - `redeploy_alert` — Original Procedural Acoustic Bake
 - `reload_bolt` — Original Procedural Acoustic Bake
 - `reload_mag_in` — Original Procedural Acoustic Bake
 - `reload_mag_out` — Original Procedural Acoustic Bake
+- `scanner_ping` — Original Procedural Acoustic Bake
+- `scanner_sweep` — Original Procedural Acoustic Bake
 - `self_revive_loop` — Original Procedural Acoustic Bake
 - `shell_drop` — Original Procedural Acoustic Bake
+- `silent_step_on` — Original Procedural Acoustic Bake
 - `skydive_wind_loop` (loop) — Original Procedural Acoustic Bake
 - `smoke_hiss` — Original Procedural Acoustic Bake
 - `squad_wipe` — Original Procedural Acoustic Bake
@@ -88,4 +94,4 @@ used; all 72 slots are original bakes.
 - `uav_ping` — Original Procedural Acoustic Bake
 - `weapon_swap` — Original Procedural Acoustic Bake
 
-Total payload: 1263 KB across 72 slots.
+Total payload: 1288 KB across 78 slots.

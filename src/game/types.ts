@@ -6,6 +6,12 @@ export type V3 = [number, number, number];
 export type MatchMode = "campaign" | "ffa" | "team";
 export type Nade = "frag" | "smoke" | "molotov" | "flash" | "knife";
 export type Perk = "fastHands" | "lightweight" | "tracker";
+/** Tactical slot: throwable nades plus the handheld Bio-Scanner device */
+export type TacticalId = Nade | "scanner";
+/** 3-slot perk package (slot 1 mobility/tempo, slot 2 armor/sustain, slot 3 intel/handling) */
+export type Perk1 = "marathon" | "scavenger" | "flak";
+export type Perk2 = "tempered" | "rapidmend" | "restock";
+export type Perk3 = "phantom" | "sixthsense" | "amped";
 
 export interface ActorSeed {
   id: number;
@@ -17,6 +23,10 @@ export interface ActorSeed {
   peer: number;
   /** hidden Detention Arena reserve bot (never drops with the lobby) */
   reserve?: boolean;
+  /** 3-slot perk package ids (slot1, slot2, slot3) for human fighters */
+  perks?: string[];
+  /** starting Field Upgrade kind: "silent" | "pod" | "crate" */
+  field?: string;
 }
 
 export interface Flight {
@@ -71,6 +81,15 @@ export type Ev =
   | { k: "arenaStart"; id: number; bot: number; idx: number; weapon: WeaponId; nade: "frag" | "flash"; x: number; z: number; yaw: number; at: number }
   | { k: "arenaFlag"; x: number; z: number }
   | { k: "arenaEnd"; id: number; bot: number; win: boolean; x?: number; y?: number; z?: number }
+  | { k: "fieldUp"; id: number; kind: string; refresh?: boolean }
+  | { k: "podSpawn"; id: number; owner: number; x: number; y: number; z: number; veh: number }
+  | { k: "podIntercept"; id: number; x: number; y: number; z: number; left: number; kind: "nade" | "knife"; owner: number }
+  | { k: "podEnd"; id: number }
+  | { k: "crateSpawn"; id: number; owner: number; x: number; y: number; z: number }
+  | { k: "crateRefill"; id: number; crate: number }
+  | { k: "crateBoom"; id: number; x: number; y: number; z: number; by?: number }
+  | { k: "crateDel"; id: number }
+  | { k: "fieldGrant"; id: number; kind: string }
   | { k: "trophy"; id: number; owner: number; x: number; y: number; z: number; veh: number }
   | { k: "trophyHit"; id: number; left: number }
   | { k: "respawn"; id: number; x: number; y: number; z: number }
@@ -89,6 +108,10 @@ export type Req =
   | { k: "glass"; i: number; u?: number; v?: number; heavy?: boolean; body?: boolean; dir?: V3 }
   | { k: "airdrop" }
   | { k: "vehHit"; v: number; dmg: number; x: number; y: number; z: number }
+  | { k: "fieldUse" }
+  | { k: "crateHit"; id: number; dmg: number }
+  | { k: "crateUse"; id: number }
+  | { k: "mend" }
   | { k: "buy"; item: BuyItemId; x?: number; z?: number; yaw?: number }
   | { k: "strikeCall"; x: number; z: number; yaw: number }
   | { k: "contractPay"; amt: number; plates: number }
@@ -107,6 +130,9 @@ export interface Snapshot {
 export interface LobbyPlayer {
   id: number;
   name: string;
+  /** 3-slot perk ids + starting Field Upgrade (host-validated into seeds) */
+  perks?: string[];
+  field?: string;
   /** PeerJS peer id, shared via the lobby broadcast so voice calls can mesh */
   pid?: string;
 }
@@ -131,7 +157,7 @@ export type FriendMsg =
   | { t: "f-invite-reply"; id: string; name: string; tag: string; accepted: boolean };
 
 export type NetMsg =
-  | { t: "hello"; name: string }
+  | { t: "hello"; name: string; perks?: string[]; field?: string }
   | { t: "welcome"; id: number }
   | { t: "full"; reason: string }
   | { t: "lobby"; players: LobbyPlayer[]; mode: MatchMode; bots: number }

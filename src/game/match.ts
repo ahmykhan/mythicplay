@@ -26,6 +26,7 @@ import {
   RESURGENCE_LAST_PHASE, RESURGENCE_TIME, WEAPONS, WEAPON_ORDER, type BuyItemId, type EnemyKind, type LevelConfig,
 } from "./config";
 import { alongFlight, flightYaw, jumpWindow, planeAt } from "./flight";
+import { CRATE_BOOM_DMG, CRATE_BOOM_RADIUS, CRATE_HP, CRATE_LIFE, FIELD_KILL_CREDIT, FIELD_KINDS, FIELD_RECHARGE, SILENT_STEP_DUR, type FieldKind } from "./fieldUpgrades";
 import type { LootType } from "./models";
 import type { Pickups } from "./pickups";
 import { BURN_TIME, DISABLED_FRAC, raycastVehicles, type Vehicle } from "./vehicles";
@@ -74,6 +75,10 @@ export class Match {
   private readonly tmpV2 = new THREE.Vector3();
   /** landed molotov burn zones (flat cylinders; damage ticks every 0.25s) */
   private readonly fireZones: { x: number; y: number; hitY: number; z: number; until: number; next: number; owner: number }[] = [];
+  /** Munitions Crates (host-owned hp / one-refill-per-player) */
+  private readonly munCrates = new Map<number, { x: number; y: number; z: number; hp: number; owner: number; expiresAt: number; used: Set<number> }>();
+  private podSeq = 1;
+  private munSeq = 1;
   private finalCircleSaid = false;
   private readonly landAnnounced = new Set<number>();
 
@@ -187,6 +192,8 @@ export class Match {
     if (this.inCountdown(target) || (by && this.inCountdown(by))) return; // gates still locked
     if (by && by !== target && by.team === target.team) return;
     if (head && target.helmet) amount *= 0.65;
+    // FLAK VEST: blast and fire hurt 38% less through the weave
+    if (target.perk1 === "flak" && (weapon === "Frag" || weapon === "Molotov" || weapon === "Munitions Crate")) amount *= 0.62;
     // armor absorbs damage first (in full); only the overflow reaches HP
     const armorBefore = target.armor;
     const absorbed = piercing ? 0 : Math.min(target.armor, amount);
@@ -246,6 +253,14 @@ export class Match {
     if (by && by !== target) by.kills++;
     if (by?.bot) this.bots.get(by.id)?.addPlate(); // kill reward: a spare plate
     if (by && by !== target) {
+      // Field Upgrade credit: -15 s recharge, Silent Step refreshes, perk payoffs
+      by.fieldCdT = Math.max(0, by.fieldCdT - FIELD_KILL_CREDIT);
+      if (by.silentT > 0) by.silentT = SILENT_STEP_DUR;
+      if (by.perk1 === "scavenger") by.cash += 400; // SCAVENGER wallet skim
+      if (by.perk2 === "rapidmend") by.lastHurt = this.time - 6; // RAPID MEND: regen starts now
+      this.d.emit({ k: "fieldUp", id: by.id, kind: by.fieldKind, refresh: true });
+    }
+    if (by && by !== target) {
       const inv = 1 / Math.max(0.5, Math.hypot(target.pos.x - by.pos.x, target.pos.z - by.pos.z));
       target.deathDirX = (target.pos.x - by.pos.x) * inv;
       target.deathDirZ = (target.pos.z - by.pos.z) * inv;
@@ -265,6 +280,11 @@ export class Match {
     this.dropLoot("plate", px + rand(-1.1, 1.1), pz + rand(-1.1, 1.1), true);
     this.dropLoot("ammo", px + rand(-0.9, 0.9), pz + rand(-0.9, 0.9), true);
     this.dropLoot(Math.random() < 0.5 ? "stim" : "medkit", px + rand(-1.3, 1.3), pz + rand(-1.3, 1.3), true);
+    if (by && by !== target && by.perk1 === "scavenger") {
+      // SCAVENGER strips the body: one extra plate and a full ammo brick
+      this.dropLoot("plate", px + rand(-1.2, 1.2), pz + rand(-1.2, 1.2), true);
+      this.dropLoot("ammo", px + rand(-1.2, 1.2), pz + rand(-1.2, 1.2), true);
+    }
     // the victim's wallet spills onto the ground in bundles
     const cash = Math.max(800, Math.floor(target.cash * 0.5));
     target.cash = 0;
@@ -333,7 +353,7 @@ export class Match {
       if (!a.bot || !a.alive) continue;
       const eye = a.point(1, this.tmpV);
       const clear = this.d.world.lineOfSight(this.tmpV2.set(pos.x, pos.y, pos.z), eye);
-      const dur = flashDuration(eye.x, eye.y, eye.z, a.yaw, pos.x, pos.y, pos.z, clear);
+      const dur = flashDuration(eye.x, eye.y, eye.z, a.yaw, pos.x, pos.y, pos.z, clear) * (a.perk1 === "flak" ? 0.55 : 1);
       if (dur > 0) a.blindedUntil = Math.max(a.blindedUntil, this.time + dur * 0.85);
     }
   }
@@ -424,8 +444,10 @@ export class Match {
           // deliberate breach: fling it open and alert bots within 22m to the noise
           if (d.state === "closed" && !this.d.world.bashDoor(r.i)) this.d.world.setDoor(r.i, true);
           const at = new THREE.Vector3(d.x, a.pos.y, d.z);
-          for (const b of this.bots.values()) {
-            if (b.actor.pos.distanceTo(at) < 22) b.hear(at, 3);
+          if (a.silentT <= 0) {
+            for (const b of this.bots.values()) {
+              if (b.actor.pos.distanceTo(at) < 22) b.hear(at, 3);
+            }
           }
         } else if (r.ajar) {
           this.d.world.setDoorAjar(r.i, true);
@@ -462,8 +484,78 @@ export class Match {
       if (v && !v.exploded && a.pos.distanceTo(v.pos) < 320) {
         if (v.applyDamage(clamp(r.dmg, 0, 250))) this.explodeVehicle(r.v, a);
       }
+    } else if (r.k === "fieldUse") {
+      this.useField(a);
+    } else if (r.k === "crateHit") {
+      const c = this.munCrates.get(r.id);
+      if (c && a.pos.distanceTo(this.tmpV.set(c.x, c.y + 0.3, c.z)) < 90) {
+        c.hp -= clamp(r.dmg, 0, 200);
+        if (c.hp <= 0) this.boomCrate(r.id, a.id);
+      }
+    } else if (r.k === "crateUse") {
+      const c = this.munCrates.get(r.id);
+      if (c && !c.used.has(a.id) && Math.hypot(a.pos.x - c.x, a.pos.z - c.z) < 2.4 && Math.abs(a.pos.y - c.y) < 2.6) {
+        c.used.add(a.id);
+        this.d.emit({ k: "crateRefill", id: a.id, crate: r.id });
+      }
+    } else if (r.k === "mend") {
+      if (a.perk2 === "rapidmend") a.lastHurt = this.time - 6; // plate finished: regen bypass
     } else if (r.k === "airdrop") {
       a.wantDrop = 2;
+    }
+  }
+
+  /** Field Upgrade activation (X): host validates charge, spawns devices, starts timers. */
+  private useField(a: Actor) {
+    if (!a.alive || a.downed || a.fieldCdT > 0) return;
+    const kind = a.fieldKind as FieldKind;
+    if (kind !== "silent" && kind !== "pod" && kind !== "crate") return;
+    a.fieldCdT = FIELD_RECHARGE;
+    if (kind === "silent") {
+      a.silentT = SILENT_STEP_DUR;
+      this.d.emit({ k: "fieldUp", id: a.id, kind: "silent" });
+      return;
+    }
+    const fx = Math.sin(a.yaw), fz = Math.cos(a.yaw);
+    if (kind === "pod") {
+      let x = a.pos.x + fx * 4.2, y = 0, z = a.pos.z + fz * 4.2, veh = -1;
+      if (a.veh >= 0) {
+        const v = this.d.vehicles[a.veh];
+        veh = a.veh;
+        x = v ? v.pos.x + fx * 1.6 : x;
+        z = v ? v.pos.z + fz * 1.6 : z;
+        y = v ? v.pos.y + 1.35 : a.pos.y;
+      } else {
+        y = this.d.world.getHeight(x, z);
+      }
+      this.d.emit({ k: "podSpawn", id: this.podSeq++, owner: a.id, x, y, z, veh });
+      return;
+    }
+    // crate: heavy box dropped 2.6 m ahead, on the ground/roof underfoot path
+    const cx = a.pos.x + fx * 2.6, cz = a.pos.z + fz * 2.6;
+    const cy = a.veh >= 0
+      ? (this.d.vehicles[a.veh]?.pos.y ?? a.pos.y)
+      : this.d.world.getHeight(cx, cz);
+    const id = this.munSeq++;
+    this.munCrates.set(id, { x: cx, y: cy, z: cz, hp: CRATE_HP, owner: a.id, expiresAt: this.time + CRATE_LIFE, used: new Set() });
+    this.d.emit({ k: "crateSpawn", id, owner: a.id, x: cx, y: cy, z: cz });
+  }
+
+  /** Munitions Crate cook-off: 140 splash through the host damage pipe (FLAK applies). */
+  private boomCrate(id: number, byId: number) {
+    const c = this.munCrates.get(id);
+    if (!c) return;
+    this.munCrates.delete(id);
+    const by = this.d.actors[byId] ?? this.d.actors[c.owner] ?? null;
+    this.d.emit({ k: "crateBoom", id, x: c.x, y: c.y + 0.3, z: c.z, by: by ? by.id : c.owner });
+    const from = this.tmpV.set(c.x, c.y + 0.4, c.z);
+    for (const a of this.d.actors) {
+      if (!a.alive) continue;
+      const d = Math.hypot(a.pos.x - c.x, a.pos.y - c.y, a.pos.z - c.z);
+      if (d > CRATE_BOOM_RADIUS) continue;
+      if (d > 0.8 && !this.d.world.lineOfSight(from, a.point(1, this.tmpV2))) continue;
+      const dmg = Math.max(25, CRATE_BOOM_DMG * clamp(1 - (d - 1) / (CRATE_BOOM_RADIUS - 1), 0, 1));
+      this.damage(a, dmg, by, false, "Munitions Crate");
     }
   }
 
@@ -490,6 +582,8 @@ export class Match {
       case "airstrike":
         if (a.strikeHeld) return fail("Jet strike already equipped");
         break;
+      case "fieldup":
+        break; // any random charged upgrade is always valid
       case "redeploy":
         if (!this.d.setup.duos) return fail("Duos only");
         redeployTarget = this.d.actors.find((o) => o !== a && o.teamId === a.teamId && !o.alive) ?? null;
@@ -503,6 +597,12 @@ export class Match {
     if (item === "selfrevive") a.hasSelfRevive = true;
     this.d.emit({ k: "buyGrant", id: a.id, item });
     if (item === "airstrike") a.strikeHeld = true;
+    if (item === "fieldup") {
+      const kind = FIELD_KINDS[Math.floor(Math.random() * FIELD_KINDS.length)];
+      a.fieldKind = kind;
+      a.fieldCdT = 0;
+      this.d.emit({ k: "fieldGrant", id: a.id, kind });
+    }
     if (item === "redeploy" && redeployTarget) {
       this.d.emit({ k: "flare", x: a.pos.x, y: a.pos.y + 2, z: a.pos.z });
       this.respawnActor(redeployTarget);
@@ -940,6 +1040,13 @@ export class Match {
       emit({ k: "say", title: "FINAL CIRCLE", sub: "Last buildings — rotate smart", tone: "gold" });
     }
     // molotov burn ticks (0.25s cadence, flat cylinders)
+    // Munitions Crates expire quietly after 30 s (shooting one is the dangerous way out)
+    for (const [id, c] of this.munCrates) {
+      if (this.time >= c.expiresAt) {
+        this.munCrates.delete(id);
+        this.d.emit({ k: "crateDel", id });
+      }
+    }
     for (let i = this.fireZones.length - 1; i >= 0; i--) {
       const fz = this.fireZones[i];
       if (mt >= fz.until) {
@@ -996,6 +1103,8 @@ export class Match {
         if (a.gasMask > 0) a.gasMask = Math.max(0, a.gasMask - dt); // filter burns down instead of health
         else this.damage(a, cfg.zoneDps * dt, null, false, "Blue Zone", true);
       }
+      a.fieldCdT = Math.max(0, a.fieldCdT - dt);
+      a.silentT = Math.max(0, a.silentT - dt);
       // HP regenerates after 5s out of combat (armor never does — plate up instead)
       if (!this.inArena(a) && mt - a.lastHurt > 5 && a.hp < 100) a.hp = Math.min(100, a.hp + 12 * dt);
       if (a.bot) continue;
@@ -1007,7 +1116,7 @@ export class Match {
         if (Math.hypot(crate.x - a.pos.x, crate.z - a.pos.z) > 2.1 || Math.abs(a.pos.y - crate.y) > 2.4) continue;
         emit({ k: "crateOpen", id: crate.id, by: a.id });
         pickups.openCrate(crate.id); // idempotent: the event handler applies it on every client too
-        const kinds: LootType[] = crate.gold ? ["plate", "ammo", "armor", "gasmask", "trophy"] : ["plate", "ammo", "medkit"];
+        const kinds: LootType[] = crate.gold ? ["plate", "ammo", "armor", "gasmask", "trophy", "fieldup", "scanner"] : ["plate", "ammo", "medkit"];
         kinds.forEach((type, i) => {
           const ang = crate.id * 1.7 + i * 1.9;
           this.dropLoot(type, crate.x + Math.cos(ang) * 1.8, crate.z + Math.sin(ang) * 1.8, true);
@@ -1027,6 +1136,12 @@ export class Match {
         if (item.type === "helmet") a.helmet = true;
         if (item.type === "gasmask") a.gasMask = 12; // auto-equip, fresh filter
         const loot = item.type;
+        if (loot === "fieldup") {
+          const kind = FIELD_KINDS[Math.floor(Math.random() * FIELD_KINDS.length)];
+          a.fieldKind = kind;
+          a.fieldCdT = 0;
+          emit({ k: "fieldGrant", id: a.id, kind });
+        }
         emit({ k: "lootDel", id });
         emit({ k: "grant", id: a.id, loot, amt: item.amount || undefined });
         break;

@@ -8,6 +8,9 @@ import type { ActorSeed } from "./types";
 import { clamp, damp, lerp } from "./utils";
 import { PLAY_RADIUS, WATER_Y, type World } from "./world";
 
+/** ~15% of bots run the PHANTOM signature (scanner/UAV invisible), deterministic by id */
+export const botIsPhantom = (id: number) => (((id + 1) * 2654435761) >>> 0) % 100 < 15;
+
 export const GROUND = 0;
 export const PLANE = 1;
 export const FALL = 2;
@@ -116,6 +119,18 @@ export class Actor {
   strikeReadyAt = 0;
   /** 1v1 Detention Arena second chance already spent */
   arenaUsed = false;
+  /** 3-slot perk ids ("" = none; host mirrors these into damage/loot logic) */
+  perk1 = "";
+  perk2 = "";
+  perk3 = "";
+  /** PHANTOM signature: hidden from Bio-Scanners and recon minimaps while moving */
+  phantom = false;
+  /** starting Field Upgrade kind ("silent" | "pod" | "crate", "" = none for bots) */
+  fieldKind = "";
+  /** Silent Step seconds remaining (host-decremented; bots stop hearing this actor) */
+  silentT = 0;
+  /** Field Upgrade recharge seconds remaining (host-owned) */
+  fieldCdT = 0;
   /** hidden reserve bot held back for Detention Arena duels */
   arenaReserve = false;
   /** Counter-UAV seconds remaining (mirror field — the owner decrements it) */
@@ -133,6 +148,19 @@ export class Actor {
     this.kind = seed.kind;
     this.bot = seed.bot;
     this.weapon = this.shownWeapon = weapon;
+    if (seed.bot && !seed.perks?.length) {
+      // bots roll a full perk package; ~15% carry the PHANTOM signature
+      const h = ((seed.id + 1) * 2654435761) >>> 0;
+      this.perk1 = (["marathon", "scavenger", "flak"] as const)[h % 3];
+      this.perk2 = (["tempered", "rapidmend", "restock"] as const)[(h >> 2) % 3];
+      this.perk3 = botIsPhantom(seed.id) ? "phantom" : (["phantom", "sixthsense", "amped"] as const)[(h >> 4) % 3];
+    } else {
+      this.perk1 = seed.perks?.[0] ?? "";
+      this.perk2 = seed.perks?.[1] ?? "";
+      this.perk3 = seed.perks?.[2] ?? "";
+    }
+    this.phantom = this.perk3 === "phantom";
+    this.fieldKind = seed.field ?? "";
     if (seed.bot && seed.kind !== "player") {
       // bots get a random appearance variant for their kind
       const variants = BOT_VARIANTS[seed.kind];
@@ -248,6 +276,7 @@ export class Actor {
       this.downed ? 1 : 0, Math.round(this.gasMask * 10) / 10,
       this.veh >= 0 ? this.seat : -1,
       Math.round(this.cash), Math.round(this.counterT), this.suppressed ? 1 : 0,
+      this.phantom ? 1 : 0,
     ];
   }
 
@@ -265,6 +294,7 @@ export class Actor {
     this.weapon = WEAPON_ORDER[d[11]] ?? "rifle";
     this.aiming = d[12] === 1;
     this.suppressed = d[26] === 1;
+    this.phantom = d[27] === 1;
     this.reload = d[13];
     this.veh = d[14];
     this.seat = d[23] ?? -1;

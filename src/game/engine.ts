@@ -14,7 +14,9 @@ import { Input, type Action } from "./input";
 import { loadLoadout, saveLoadout, type Loadout } from "./loadout";
 import { LocalPlayer, type LocalFrame } from "./local";
 import { Match, flashDuration } from "./match";
-import { createContractRadio, createPlane, createUplinkTerminal, LOOT_COLORS } from "./models";
+import { createContractRadio, createMunitionsCrate, createPlane, createPod, createUplinkTerminal, LOOT_COLORS, type MunitionsCrate, type PodDevice } from "./models";
+import { FIELD_INFO, FIELD_RECHARGE, POD_CHARGES, POD_LIFE, POD_RADIUS, cleanField } from "./fieldUpgrades";
+import { PERK_SLOT1, PERK_SLOT2, PERK_SLOT3 } from "./loadout";
 import {
   BOUNTY_POACH, BOUNTY_REWARD, BOUNTY_TIME, INTEL_REWARD, INTEL_TIME, INTEL_UPLOAD_TIME,
   contractRadioSpots, pickBountyTarget, pickUplinkPos, threatBars,
@@ -31,7 +33,7 @@ import {
   ARENA_BASE_X, ARENA_STRIDE, DUEL_COUNTDOWN, DetentionArena, arenaGate, clampToArena,
 } from "./detentionArena";
 import { createStore, type FeedEntry, type FriendStatus, type HudState, type Phase, type PopItem, type PopKind, type Results, type Settings, type Store, type Toast } from "./store";
-import type { ActorSeed, Ev, FriendPresenceState, LobbyPlayer, MatchMode, Nade, MatchSetup, NetMsg, Req, Snapshot } from "./types";
+import type { ActorSeed, Ev, FriendPresenceState, LobbyPlayer, MatchMode, Nade, MatchSetup, NetMsg, Req, Snapshot, TacticalId } from "./types";
 import { damp, clamp, lerp, mulberry32, wrapAngle } from "./utils";
 import { SHOWCASE, World } from "./world";
 import { Zone } from "./zone";
@@ -168,6 +170,9 @@ export class Game {
   private senseScanT = 0;
   private readonly senseLevel = { left: 0, right: 0, bottom: 0 };
   private readonly senseLastSound = new Map<number, number>();
+  /** Interceptor Pods + Munitions Crates (visual mirrors; host owns the rules) */
+  private readonly pods = new Map<number, { owner: number; veh: number; dx: number; dz: number; charges: number; born: number; dev: PodDevice }>();
+  private readonly munCrates = new Map<number, { owner: number; x: number; y: number; z: number; dev: MunitionsCrate }>();
   private readonly scanEye = new THREE.Vector3();
   private readonly scanFwd = new THREE.Vector3();
   private readonly scanRight = new THREE.Vector3();
@@ -229,7 +234,7 @@ export class Game {
       online: "off", busy: false, roomCode: "", lobby: [], myId: 0, lobbyMode: "ffa", botCount: 10, ping: 0,
       voiceOn: false, voiceError: null, voiceChannel: "all", voiceTalking: false, voicePeers: [],
       friends: [], friendsBusy: false, friendInvite: null, joinCode: roomCodeFromUrl(),
-      mode: "campaign", level: 1, themeName: "", score: 0, kills: 0, alive: 0, teamsAlive: 0, health: 100, armor: 0, armorAbs: 0, plateFlash: 0, uavActive: false, stimActive: false, stims: 0, uavCharges: 0, cash: 0, gasMask: 0, hasSelfRevive: false, counterActive: false, strikeHeld: 0, strikeCd: 0, binoc: false, binocDist: 0, contractKind: "", contractT: 0, contractBars: 0, contractProg: -1, buyNear: -1, advancedUav: false, uavStack: 0, trophies: 1, buyOpen: false, buyStation: "", duos: false, redeployReady: false, respawnIn: -1, stamina: 1, armorBreakAt: 0, inGas: false, helmet: false,
+      mode: "campaign", level: 1, themeName: "", score: 0, kills: 0, alive: 0, teamsAlive: 0, health: 100, armor: 0, armorAbs: 0, plateFlash: 0, uavActive: false, stimActive: false, stims: 0, uavCharges: 0, cash: 0, gasMask: 0, hasSelfRevive: false, counterActive: false, strikeHeld: 0, strikeCd: 0, binoc: false, binocDist: 0, contractKind: "", contractT: 0, contractBars: 0, contractProg: -1, buyNear: -1, advancedUav: false, uavStack: 0, trophies: 1, perk1: "", perk2: "", perk3: "", fieldKind: "silent", fieldFrac: 1, silentT: 0, scannerBat: 1, nearCrate: false, scannerUp: false, buyOpen: false, buyStation: "", duos: false, redeployReady: false, respawnIn: -1, stamina: 1, armorBreakAt: 0, inGas: false, helmet: false,
       medkits: 0, frags: 0, smokes: 0, molotovs: 0, flashes: 0, knives: 0, knifeInv: 0, flash: 0, infilStage: 0, inPlane: 0, fallSpeed: 0, airDive: 0, lethal: "frag", tactical: "smoke", weapon: "rifle", arsenal: [], reload: -1, heal: -1, scoped: false, optic: "reddot", scopeK: 0, scopeSwayX: 0, scopeSwayY: 0, aimK: 0,
       aiming: false, stance: 0, lean: 0, air: GROUND, altitude: 0, canJump: false, vehicle: null, speed: 0,
       sliding: false, sprintLock: false, buyPrompt: false,
@@ -257,6 +262,7 @@ export class Game {
       this.effects.burst(pos, 0xbfe3f2, 10, 2.4, 0.06);
     });
     this.grenades.setTrophyHook((kind, pos, owner) => this.tryTrophyIntercept(kind, pos, owner));
+    this.grenades.setPodHook((_kind, pos, owner) => this.tryPodIntercept(pos, owner, "nade"));
     this.knives = new Knives(this.scene, this.world, this.effects, this.actors, () => this.local?.me.id ?? -1, {
       onGlass: (pos) => {
         const d = pos.distanceTo(this.camera.position);
@@ -274,6 +280,7 @@ export class Game {
       },
       sendHit: (victim, part, x, y, z) => this.request({ k: "knifeHit", victim, part, x, y, z }),
     });
+    this.knives.setPodHook((pos, owner) => this.tryPodIntercept(pos, owner, "knife"));
     this.pickups.onStrikeBoom = (x, z) => {
       const d = Math.hypot(x - this.camera.position.x, z - this.camera.position.z);
       const vol = clamp(1 - d / 160, 0.05, 1);
@@ -706,18 +713,18 @@ export class Game {
   startCampaign(level: number) {
     this.closeNet();
     this.runScore = 0;
-    this.launch(this.buildSetup("campaign", level, [{ id: 0, name: this.playerName() }], 0));
+    this.launch(this.buildSetup("campaign", level, [{ id: 0, name: this.playerName(), perks: [...this.loadout.perks], field: this.loadout.field }], 0));
   }
 
   nextLevel() {
     if (this.setup?.mode !== "campaign") return;
     this.runScore = this.score;
-    this.launch(this.buildSetup("campaign", this.level + 1, [{ id: 0, name: this.playerName() }], 0));
+    this.launch(this.buildSetup("campaign", this.level + 1, [{ id: 0, name: this.playerName(), perks: [...this.loadout.perks], field: this.loadout.field }], 0));
   }
 
   retry() {
     if (this.setup?.mode !== "campaign") return;
-    this.launch(this.buildSetup("campaign", this.level, [{ id: 0, name: this.playerName() }], 0));
+    this.launch(this.buildSetup("campaign", this.level, [{ id: 0, name: this.playerName(), perks: [...this.loadout.perks], field: this.loadout.field }], 0));
   }
 
   private playerName() {
@@ -736,7 +743,13 @@ export class Game {
     // local BR format (campaign only; online modes keep their existing teams):
     // solos = every bot its own teamId 1..N; duos = bot pairs share 1..N + an AI buddy on team 0
     const brMode = mode === "campaign" ? (this.store.get().settings.brMode ?? "solos") : null;
-    const actors: ActorSeed[] = players.map((p, i) => ({ id: i, name: p.name, team: mode === "team" || mode === "campaign" ? 0 : i, kind: "player", bot: false, peer: p.id }));
+    const okPerk = (v: string | undefined, slot: number) =>
+      [PERK_SLOT1, PERK_SLOT2, PERK_SLOT3][slot].some((sp) => sp.id === v) ? (v as string) : "";
+    const actors: ActorSeed[] = players.map((p, i) => ({
+      id: i, name: p.name, team: mode === "team" || mode === "campaign" ? 0 : i, kind: "player", bot: false, peer: p.id,
+      perks: [okPerk(p.perks?.[0], 0), okPerk(p.perks?.[1], 1), okPerk(p.perks?.[2], 2)],
+      field: p.field ? cleanField(p.field) : "silent",
+    }));
     roster.forEach((kind, i) => {
       const id = players.length + i;
       const team = mode === "campaign" ? (brMode === "duos" ? 1 + Math.floor(i / 2) : i + 1) : 100 + id;
@@ -772,6 +785,10 @@ export class Game {
   }
 
   private launch(setup: MatchSetup) {
+    for (const p of this.pods.values()) this.scene.remove(p.dev.group);
+    this.pods.clear();
+    for (const c of this.munCrates.values()) this.scene.remove(c.dev.group);
+    this.munCrates.clear();
     this.audio.unlock();
     // voice teams come from the setup; sync again once this.setup is assigned below
     this.clearMatch();
@@ -819,7 +836,7 @@ export class Game {
       me,
       {
         input: this.input, world: this.world, effects: this.effects, audio: this.audio, camera: this.camera,
-        vehicles: this.vehicles, actors: this.actors, knives: this.knives, req: (r) => this.request(r), marker: (kind) => this.mark(kind),
+        vehicles: this.vehicles, actors: this.actors, knives: this.knives, crateAt: (x, y, z) => this.crateAtPoint(x, y, z), req: (r) => this.request(r), marker: (kind) => this.mark(kind),
         dmg: (pos, amount, head) => this.dmgNums.push({ pos: pos.clone(), text: String(Math.round(amount)), head, t: this.mt }),
         door: (i, loud, ajar) => this.toggleDoor(i, loud, ajar),
         pickups: this.pickups,
@@ -945,7 +962,7 @@ export class Game {
         onLeave: (id) => this.playerLeft(id),
       });
       this.myId = 0;
-      this.lobby = [{ id: 0, name: this.playerName(), pid: this.host.ownId }];
+      this.lobby = [{ id: 0, name: this.playerName(), pid: this.host.ownId, perks: [...this.loadout.perks], field: this.loadout.field }];
       this.startVoice(this.host.rawPeer);
       this.leaveScreen("lobby");
       this.store.set({ busy: false, online: "host", roomCode: this.host.code, myId: 0, toast: null });
@@ -963,7 +980,7 @@ export class Game {
       this.client = await ClientSession.join(code, (m) => this.clientReceive(m), () => this.lostHost("The host left the room"));
       this.startVoice(this.client.rawPeer);
       this.store.set({ roomCode: code.trim().toUpperCase() });
-      this.client.send({ t: "hello", name: this.playerName() });
+      this.client.send({ t: "hello", name: this.playerName(), perks: [...this.loadout.perks], field: this.loadout.field });
     } catch (e) {
       this.fail("COULD NOT JOIN", e);
     }
@@ -1024,7 +1041,10 @@ export class Game {
         const base = String(msg.name).replace(/[^A-Za-z0-9_ -]/g, "").slice(0, 14) || "Player";
         let name = base;
         for (let n = 2; this.lobby.some((p) => p.name.toLowerCase() === name.toLowerCase()); n++) name = `${base}-${n}`;
-        this.lobby = [...this.lobby.filter((p) => p.id !== id), { id, name, pid: this.host?.peerIdOf(id) }];
+        const perks = [msg.perks?.[0], msg.perks?.[1], msg.perks?.[2]].map((v, i) =>
+          [PERK_SLOT1, PERK_SLOT2, PERK_SLOT3][i].some((sp) => sp.id === v) ? (v as string) : "",
+        );
+        this.lobby = [...this.lobby.filter((p) => p.id !== id), { id, name, pid: this.host?.peerIdOf(id), perks, field: cleanField(msg.field) }];
         this.syncLobby();
         this.announce("PLAYER JOINED", name, "good");
         break;
@@ -1307,6 +1327,77 @@ export class Game {
     if (item === "redeploy") this.setBuyOpen(false);
   }
 
+  /** Munitions Crate at a bullet endpoint (izquierda→right AABB around the box). */
+  private crateAtPoint(x: number, y: number, z: number): number {
+    for (const [id, c] of this.munCrates) {
+      if (Math.abs(x - c.x) < 0.62 && Math.abs(z - c.z) < 0.5 && y > c.y - 0.15 && y < c.y + 0.75) return id;
+    }
+    return -1;
+  }
+
+  /** Pod hook: an enemy projectile inside a friendly sphere is zapped mid-flight. */
+  private tryPodIntercept(pos: THREE.Vector3, owner: number, kind: "nade" | "knife") {
+    const gOwner = this.actors[owner];
+    const center = new THREE.Vector3();
+    for (const [id, p] of this.pods) {
+      if (p.charges <= 0) continue;
+      const pOwner = this.actors[p.owner];
+      if (gOwner && pOwner && gOwner.teamId === pOwner.teamId) continue;
+      const dx = pos.x - p.dev.group.position.x;
+      const dy = pos.y - (p.dev.group.position.y + 0.45);
+      const dz = pos.z - p.dev.group.position.z;
+      if (dx * dx + dy * dy + dz * dz > POD_RADIUS * POD_RADIUS) continue;
+      p.charges--;
+      center.copy(pos);
+      this.effects.burst(center, 0x35d8f2, 16, 4.5, 0.09);
+      this.effects.muzzle(center, 1.5, true);
+      const d = pos.distanceTo(this.camera.position);
+      this.audio.podIntercept(clamp(1 - d / 55, 0.1, 0.9), this.panTo(pos.x, pos.z));
+      if (this.match && !this.client) {
+        this.emit({ k: "podIntercept", id, x: pos.x, y: pos.y, z: pos.z, left: p.charges, kind, owner: p.owner });
+      }
+      if (p.charges <= 0) {
+        this.scene.remove(p.dev.group);
+        this.pods.delete(id);
+        if (this.match && !this.client) this.emit({ k: "podEnd", id });
+      }
+      return true;
+    }
+    return false;
+  }
+
+  /** Pod rotors/LEDs, vehicle-hood riders, expiries, and local crate proximity. */
+  private updateFieldDevices(dt: number) {
+    for (const [id, p] of [...this.pods]) {
+      p.dev.rotor.rotation.y += dt * 9;
+      const s = 1 + Math.sin(this.mt * 6 + id) * 0.18;
+      p.dev.led.scale.setScalar(s);
+      if (p.veh >= 0) {
+        const v = this.vehicles[p.veh];
+        if (v && !v.exploded) p.dev.group.position.set(v.pos.x + p.dx, v.pos.y + 1.05, v.pos.z + p.dz);
+      }
+      if (this.mt - p.born > POD_LIFE) {
+        this.scene.remove(p.dev.group);
+        this.pods.delete(id);
+        if (this.match && !this.client) this.emit({ k: "podEnd", id });
+      }
+    }
+    if (!this.local) return;
+    const me = this.local.me;
+    this.local.nearCrateId = -1;
+    if (me && me.alive && me.air === GROUND) {
+      let best = 2.4;
+      for (const [id, c] of this.munCrates) {
+        if (this.local!.crateUsedIds.has(id)) continue;
+        const d = Math.hypot(c.x - me.pos.x, c.z - me.pos.z);
+        if (d < best && Math.abs(c.y - me.pos.y) < 2.6) {
+          best = d;
+          this.local!.nearCrateId = id;
+        }
+      }
+    }
+  }
+
   /** Trophy hook: an enemy frag inside a friendly sphere is eaten mid-flight. */
   private tryTrophyIntercept(kind: Nade, pos: THREE.Vector3, owner: number) {
     if (kind === "smoke") return false; // trophies eat every explosive throwable
@@ -1456,7 +1547,7 @@ export class Game {
         if (!me || !me.alive) break;
         const eye = me.point(1, new THREE.Vector3());
         const clear = this.world.lineOfSight(new THREE.Vector3(e.x, e.y, e.z), eye);
-        const dur = flashDuration(eye.x, eye.y, eye.z, me.yaw, e.x, e.y, e.z, clear);
+        const dur = flashDuration(eye.x, eye.y, eye.z, me.yaw, e.x, e.y, e.z, clear) * (me.perk1 === "flak" ? 0.55 : 1);
         if (dur > 0) {
           // Whiteout + muffle only: the bang itself plays once via onBoom
           // (every client sims the grenade), so don't double-trigger here.
@@ -1673,6 +1764,96 @@ export class Game {
       case "flare": {
         this.pickups.fireFlare(e.x, e.y, e.z, e.yel);
         this.effects.burst(new THREE.Vector3(e.x, e.y, e.z), 0xff3b30, 14, 4, 0.12);
+        break;
+      }
+      case "fieldUp":
+        if (me && e.id === me.id) {
+          this.local!.applyFieldUp(e.kind, !!e.refresh);
+          if (!e.refresh && e.kind) {
+            const info = FIELD_INFO[e.kind as keyof typeof FIELD_INFO];
+            if (info) this.pushPop(info.name, "info");
+          }
+          this.hudTimer = 0;
+        }
+        break;
+      case "fieldGrant":
+        if (me && e.id === me.id) this.local!.setField(e.kind);
+        break;
+      case "podSpawn": {
+        const dev = createPod();
+        dev.group.position.set(e.x, e.y, e.z);
+        this.scene.add(dev.group);
+        const veh = this.vehicles[e.veh];
+        this.pods.set(e.id, {
+          owner: e.owner, veh: e.veh,
+          dx: veh ? e.x - veh.pos.x : 0, dz: veh ? e.z - veh.pos.z : 0,
+          charges: POD_CHARGES, born: this.mt, dev,
+        });
+        const d = Math.hypot(e.x - this.camera.position.x, e.z - this.camera.position.z);
+        if (d < 55) {
+          this.audio.podDeploy();
+          this.effects.burst(dev.group.position, 0x35d8f2, 10, 2.5, 0.08);
+        }
+        break;
+      }
+      case "podIntercept": {
+        const p = this.pods.get(e.id);
+        if (p) {
+          p.charges = e.left;
+          if (e.left <= 0) {
+            this.scene.remove(p.dev.group);
+            this.pods.delete(e.id);
+          }
+        }
+        break;
+      }
+      case "podEnd": {
+        const p = this.pods.get(e.id);
+        if (p) {
+          this.scene.remove(p.dev.group);
+          this.pods.delete(e.id);
+        }
+        break;
+      }
+      case "crateSpawn": {
+        const dev = createMunitionsCrate();
+        dev.group.position.set(e.x, e.y, e.z);
+        dev.group.rotation.y = (e.id * 0.7) % Math.PI;
+        this.scene.add(dev.group);
+        this.munCrates.set(e.id, { owner: e.owner, x: e.x, y: e.y, z: e.z, dev });
+        const d = Math.hypot(e.x - this.camera.position.x, e.z - this.camera.position.z);
+        if (d < 45) this.audio.crateDeploy();
+        break;
+      }
+      case "crateRefill":
+        if (me && e.id === me.id) {
+          this.local!.crateRefillSelf();
+          this.local!.crateUsedIds.add(e.crate);
+          this.pushPop("MUNITIONS REFILLED", "info");
+          this.hudTimer = 0;
+        }
+        break;
+      case "crateBoom": {
+        const c = this.munCrates.get(e.id);
+        if (c) {
+          this.scene.remove(c.dev.group);
+          this.munCrates.delete(e.id);
+        }
+        const at = new THREE.Vector3(e.x, e.y, e.z);
+        this.effects.burst(at, 0xffa53a, 34, 8, 0.14);
+        this.effects.burst(at, 0x3a3128, 26, 7, 0.16);
+        this.effects.muzzle(at, 4, true);
+        const d = at.distanceTo(this.camera.position);
+        this.audio.boom(clamp(1 - d / 90, 0.1, 1), this.panTo(e.x, e.z));
+        if (me) this.local!.shake = Math.max(this.local!.shake, clamp(1 - d / 22, 0, 1));
+        break;
+      }
+      case "crateDel": {
+        const c = this.munCrates.get(e.id);
+        if (c) {
+          this.scene.remove(c.dev.group);
+          this.munCrates.delete(e.id);
+        }
         break;
       }
       case "trophy": {
@@ -2326,6 +2507,7 @@ export class Game {
     }
     this.pickups.update(dt, this.mt);
     this.pickups.updateTrophies(this.vehicles);
+    this.updateFieldDevices(dt);
     this.grenades.update(dt, this.mt);
     this.knives.setViewer(this.camera.position);
     this.knives.update(dt, this.mt);
@@ -2365,7 +2547,8 @@ export class Game {
     for (const a of this.actors) {
       if (a === me || !a.alive || a.air !== GROUND || a.veh >= 0 || a.speed < 1.5 || a.stance > 1) continue;
       const d = a.pos.distanceTo(me.pos);
-      if (d > (this.local?.perk === "tracker" ? 40 : 24)) continue;
+      if (d > 24) continue;
+      if (a.silentT > 0) continue; // SILENT STEP: no footstep audio at all
       let walked = (this.stepDist.get(a.id) ?? 0) + a.speed * dt;
       if (walked > 1.9) {
         walked = 0;
@@ -2425,7 +2608,7 @@ export class Game {
       );
     }
 
-    const foeList = this.actors.filter((a) => a !== me && a.alive && a.team !== me.team);
+    const foeList = this.actors.filter((a) => a !== me && a.alive && a.team !== me.team && !(a.phantom && a.speed > 0.6));
     const scrambled = foeList.some((a) => a.counterT > 0 && a.pos.distanceTo(me.pos) < 60);
     const uavFoes = local.uavActive
       ? foeList.map((a, i) => {
@@ -2649,7 +2832,7 @@ export class Game {
         if (distSq > 260 * 260) continue;
         const tier = a.weapon === "sniper" || a.weapon === "hdr50" ? 2 : a.weapon === "mk14" ? 1 : 0;
         const wantGlint = tier > 0;
-        const wantSense = settings.sixthSense && distSq < 120 * 120;
+        const wantSense = settings.sixthSense && this.loadout.perks[2] === "sixthsense" && distSq < 120 * 120;
         if (!wantGlint && !wantSense) continue;
         const dist = Math.sqrt(distSq);
         a.point(1, this.scanEye);
@@ -2773,8 +2956,17 @@ export class Game {
       respawnIn: !me.alive && this.respawnDeadline > 0 ? Math.max(0, Math.ceil(this.respawnDeadline - this.mt)) : -1,
       smokes: local.smokes,
       lethal: this.loadout.lethal,
-      tactical: this.loadout.tactical,
+      tactical: local.scannerEquipped() ? "scanner" : (this.loadout.tactical as TacticalId),
       weapon: me.weapon,
+      perk1: this.loadout.perks[0],
+      perk2: this.loadout.perks[1],
+      perk3: this.loadout.perks[2],
+      fieldKind: local.field,
+      fieldFrac: 1 - local.fieldCd / FIELD_RECHARGE,
+      silentT: local.silentT,
+      scannerBat: local.scannerBattery,
+      nearCrate: local.nearCrateId >= 0,
+      scannerUp: local.scannerRaised,
       arsenal: local.slots.map((id) => ({ id, mag: local.mag[id], reserve: local.reserve[id], optic: local.opticOf(id) })),
       reload: me.reload,
       heal: local.healProgress,

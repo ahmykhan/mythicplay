@@ -747,6 +747,83 @@ function alertSense(name) {
   });
 }
 
+/* ------------------------------------------------ scanners / field gear
+ * Bio-scanner pulses, silent-step inhale, interceptor pod latch/snap and
+ * the munitions crate thud: filtered-noise physical models, no synth beeps. */
+function scannerSweep(name) {
+  return oneShot(name, 0.18, (o, r) => {
+    const w = white(r, secs(0.18));
+    const br = brown(r, secs(0.18));
+    // ultra-subtle tactical sonar pulse: soft band swell, fast decay
+    seg(o, env(bp(w, 720, 2.5), { attack: 0.004, tau: 0.055 }), 0, 0.5);
+    seg(o, env(lp(br, 500), { attack: 0.006, tau: 0.07 }), 0, 0.28);
+    seg(o, env(bp(w, 1440, 3), { attack: 0.003, tau: 0.03 }), 0.005, 0.18);
+  });
+}
+
+function scannerPing(name) {
+  return oneShot(name, 0.22, (o, r) => {
+    const w = white(r, secs(0.22));
+    // twin crisp radar blips on contact
+    for (const at of [0, 0.09]) {
+      seg(o, env(bp(w, 1560, 4), { attack: 0.001, tau: 0.028 }), at, 0.55);
+      seg(o, env(bp(w, 2090, 4), { attack: 0.001, tau: 0.022 }), at + 0.008, 0.4);
+    }
+    seg(o, env(hp(w, 3200), { attack: 0.001, tau: 0.02 }), 0.002, 0.22); // glassy edge
+  });
+}
+
+function silentStepOn(name) {
+  return oneShot(name, 0.42, (o, r) => {
+    const w = white(r, secs(0.42));
+    const br = brown(r, secs(0.42));
+    // deep airy focus inhale: slow band swell over a low breath body
+    seg(o, env(bp(w, 320, 0.7), { attack: 0.13, tau: 0.16 }), 0, 0.65);
+    seg(o, env(lp(br, 240), { attack: 0.1, tau: 0.2 }), 0, 0.5);
+    seg(o, env(bp(w, 640, 1.1), { attack: 0.16, tau: 0.1 }), 0.04, 0.3);
+    seg(o, env(hp(w, 1900), { attack: 0.2, tau: 0.05 }), 0.22, 0.12); // exhale tail
+  });
+}
+
+function podDeploy(name) {
+  return oneShot(name, 0.3, (o, r) => {
+    const w = white(r, secs(0.3));
+    const br = brown(r, secs(0.3));
+    // compact tripod click-lock: two metallic ticks over a floor thump
+    tick(o, r, { at: 0, f: 1500, q: 2, dur: 0.035, g: 0.7 });
+    seg(o, env(bp(w, 2300, 3), { attack: 0.001, tau: 0.02 }), 0.004, 0.4);
+    thud(o, r, { at: 0.03, f: 110, dur: 0.16, g: 0.55 });
+    tick(o, r, { at: 0.14, f: 900, q: 1.6, dur: 0.04, g: 0.55 }); // latch
+    seg(o, env(lp(br, 380), { attack: 0.008, tau: 0.1 }), 0.02, 0.4);
+  });
+}
+
+function podIntercept(name) {
+  return oneShot(name, 0.26, (o, r) => {
+    const w = white(r, secs(0.26));
+    const br = brown(r, secs(0.26));
+    // high-voltage capacitor snap + mini airburst pop
+    seg(o, env(hp(w, 2800), { attack: 0.001, tau: 0.03 }), 0, 0.8);
+    seg(o, env(bp(w, 2600, 5), { attack: 0.001, tau: 0.045 }), 0, 0.55);
+    tick(o, r, { at: 0.004, f: 3400, q: 2.5, dur: 0.03, g: 0.6 });
+    thud(o, r, { at: 0.015, f: 180, dur: 0.14, g: 0.5 }); // airburst pop body
+    seg(o, env(lp(br, 600), { attack: 0.004, tau: 0.08 }), 0.01, 0.35);
+  });
+}
+
+function crateDeploy(name) {
+  return oneShot(name, 0.34, (o, r) => {
+    const w = white(r, secs(0.34));
+    const br = brown(r, secs(0.34));
+    // heavy hollow steel ammo-box thud + latch clink
+    thud(o, r, { at: 0, f: 72, dur: 0.3, g: 0.95 });
+    seg(o, env(lp(br, 280), { attack: 0.004, tau: 0.14 }), 0, 0.7);
+    seg(o, env(bp(w, 460, 1.4), { attack: 0.003, tau: 0.09 }), 0.002, 0.5); // hollow shell ring
+    tick(o, r, { at: 0.13, f: 1100, q: 2, dur: 0.03, g: 0.45 }); // latch clink
+    seg(o, env(hp(w, 2600), { attack: 0.002, tau: 0.025 }), 0.13, 0.2);
+  });
+}
+
 /* --------------------------------------------------------------- one-shots */
 
 function oneShot(name, dur, render) {
@@ -902,6 +979,12 @@ self_revive_loop: () => selfReviveLoop("self_revive_loop"),
   arena_win: () => arenaWin("arena_win"),
   redeploy_alert: () => redeployAlert("redeploy_alert"),
   alert_sense: () => alertSense("alert_sense"),
+  scanner_sweep: () => scannerSweep("scanner_sweep"),
+  scanner_ping: () => scannerPing("scanner_ping"),
+  silent_step_on: () => silentStepOn("silent_step_on"),
+  pod_deploy: () => podDeploy("pod_deploy"),
+  pod_intercept: () => podIntercept("pod_intercept"),
+  crate_deploy: () => crateDeploy("crate_deploy"),
   cash_pickup: () => cashPickup("cash_pickup"),
   buy_confirm: () => buyConfirm("buy_confirm"),
   contract_accept: () => contractAccept("contract_accept"),
