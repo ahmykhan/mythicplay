@@ -83,6 +83,7 @@ const ALL_SLOTS = [
   "drone_hum_loop", "radio_squelch",
   "low_hp_breath_loop", "breath_recover", "slide_gravel", "zip_attach", "zip_detach", "zip_motor_loop",
   "train_chug_loop", "train_horn", "train_brake",
+  "waterfall_loop", "fountain_loop",
 ];
 /** Loaded first so combat audio is ready immediately after unlock. */
 const PRIORITY_SLOTS = [
@@ -90,7 +91,7 @@ const PRIORITY_SLOTS = [
   "hit_flesh", "hit_armor", "armor_break", "hit_headshot", "kill_confirm", "squad_wipe",
   "bolt_click", "footstep_concrete", "footstep_dirt", "explosion_close", "explosion_far",
 ];
-const LOOP_SLOTS = new Set(["suv_idle", "suv_rev", "atv_loop", "tire_skid", "tire_flat_loop", "low_hp_breath_loop", "fire_loop", "crate_hum", "plane_interior_loop", "plane_exterior_loop", "skydive_wind_loop", "chute_flutter_loop", "self_revive_loop", "zip_motor_loop", "drone_hum_loop", "train_chug_loop"]);
+const LOOP_SLOTS = new Set(["suv_idle", "suv_rev", "atv_loop", "tire_skid", "tire_flat_loop", "low_hp_breath_loop", "fire_loop", "crate_hum", "plane_interior_loop", "plane_exterior_loop", "skydive_wind_loop", "chute_flutter_loop", "self_revive_loop", "zip_motor_loop", "drone_hum_loop", "train_chug_loop", "waterfall_loop", "fountain_loop"]);
 const COMBAT_SLOTS = new Set([
   "gun_ar", "gun_ump", "gun_smg", "gun_shotgun", "gun_sniper", "gun_pistol", "gun_suppressed",
   "hit_flesh", "hit_armor", "armor_break", "hit_headshot", "kill_confirm", "squad_wipe",
@@ -698,11 +699,17 @@ export class AudioEngine {
    * Footstep sample (concrete/dirt) with per-step pitch variation and
    * alternating L/R feet for the player's own steps.
    */
-  step(vol = 1, pan = 0, rate = 1, dirt = false) {
+  step(vol = 1, pan = 0, rate = 1, dirt = false, wet = false) {
     if (!this.ctx || !this.enabled) return;
     const side = pan ? 0 : (this.stepSide = -this.stepSide) * 0.16;
     const p = pan || side;
     const r = rate * (0.94 + Math.random() * 0.12);
+    if (wet) {
+      // wading splash: soft bandpassed noise wash + low plip (synth; no slot)
+      this.burst({ dur: 0.16, gain: 0.11 * vol, freq: (2600 + Math.random() * 1200) * r, sweep: 700, type: "bandpass", q: 0.9, pan: p });
+      this.tone({ freq: 300 * r, dur: 0.09, gain: 0.05 * vol, type: "triangle", pan: p });
+      return;
+    }
     if (this.play(dirt ? "footstep_dirt" : "footstep_concrete", vol * (dirt ? 0.3 : 0.22), p, { rate: r })) return;
     const f = 600 * r;
     this.burst({ dur: 0.07, gain: 0.055 * vol, freq: f, q: 0.7, pan: p });
@@ -970,6 +977,16 @@ export class AudioEngine {
   /** Freight train rolling bed (locomotive): level 0..1 by distance (<=120 m), rate tracks speed. */
   trainChug(level: number, pan = 0, rate = 1) {
     this.loopBed("train_chug_loop", level, pan, "train", 0.62, rate);
+  }
+
+  /** Waterfall roar bed (cliff falls): level 0..1 by distance (<=110 m). */
+  waterfall(level: number, pan = 0) {
+    this.loopBed("waterfall_loop", level, pan, "falls", 0.85);
+  }
+
+  /** Plaza fountain splash bed: level 0..1 by distance (<=55 m). */
+  fountain(level: number, pan = 0) {
+    this.loopBed("fountain_loop", level, pan, "fountain", 0.5);
   }
 
   /** Multi-tone air horn blast (vol/pan/dist from the locomotive). */

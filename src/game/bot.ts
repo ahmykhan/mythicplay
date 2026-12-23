@@ -384,6 +384,8 @@ export class Bot {
     }
 
     if (stance === 2) speed = Math.min(speed, 1);
+    // wading drag (river/pool/stream), mirrors the local player
+    if (ctx.world.wadeDepth(a.pos.x, a.pos.z, a.pos.y) > 0.12) speed *= 0.62;
     let moved = 0;
     const len = Math.hypot(mx, mz);
     if (speed > 0 && len > 0.01) {

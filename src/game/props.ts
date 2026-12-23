@@ -112,7 +112,7 @@ export class Grenades {
             this.effects.dropGlitter(hp, gh.pane.y - gh.pane.h / 2);
             this.onGlass?.(hp);
           }
-        } else if (this.world.raycast(g.pos, dir, step) < step - 0.001) {
+        } else if (this.world.raycast(g.pos, dir, step, 0, true) < step - 0.001) {
           if (g.kind === "molotov") impacted = true;
           // slide along the wall: keep whichever axis moves are still free
           const mx = g.vel.x * dt;
@@ -122,7 +122,7 @@ export class Grenades {
             const len = Math.hypot(dx, dy, dz);
             if (len < 1e-6) return true;
             const d = _gdir.set(dx / len, dy / len, dz / len);
-            return this.world.raycast(g.pos, d, len) >= len - 0.001;
+            return this.world.raycast(g.pos, d, len, 0, true) >= len - 0.001;
           };
           if (free(mx, 0, 0)) g.pos.x += mx;
           else g.vel.x *= -0.4;
@@ -239,7 +239,7 @@ export function simulateArc(world: World, from: V3, vel: V3, points: THREE.Vecto
       if (gh) {
         p.addScaledVector(dir, gh.t + 0.03);
         v.multiplyScalar(0.85);
-      } else if (world.raycast(p, dir, step) < step - 0.001) {
+      } else if (world.raycast(p, dir, step, 0, true) < step - 0.001) {
         points.push(p.clone());
         break;
       } else {
@@ -546,7 +546,7 @@ export class Knives {
 
       // ── hard surfaces: ricochet once on a graze, otherwise embed ──
       const reach = step + 0.3;
-      const dist = this.world.raycast(k.pos, _dir, reach);
+      const dist = this.world.raycast(k.pos, _dir, reach, 0, true); // knives slip through chain-link
       if (dist < reach - 0.001) {
         _hit.copy(k.pos).addScaledVector(_dir, dist);
         // closed/ajar door? the blade embeds in the leaf instead of the wall

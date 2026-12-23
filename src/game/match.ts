@@ -1303,7 +1303,7 @@ export class Match {
         end.y += rand(-0.5, 1.1);
         end.z += rand(-miss, miss);
         const dir = end.sub(m).normalize();
-        const stop = this.d.world.raycast(m, dir, range + rand(3, 12));
+        const stop = this.d.world.raycast(m, dir, range + rand(3, 12), 0, true); // bot fire passes fences
         end.copy(m).addScaledVector(dir, stop);
       }
       ends.push([end.x, end.y, end.z]);

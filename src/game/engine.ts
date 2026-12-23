@@ -36,7 +36,7 @@ import {
 import { createStore, type FeedEntry, type FriendStatus, type HudState, type Phase, type PopItem, type PopKind, type Results, type Settings, type Store, type Toast } from "./store";
 import type { ActorSeed, Ev, FriendPresenceState, LobbyPlayer, MatchMode, Nade, MatchSetup, NetMsg, Req, Snapshot, TacticalId } from "./types";
 import { damp, clamp, lerp, mulberry32, wrapAngle } from "./utils";
-import { SHOWCASE, World } from "./world";
+import { FALLS_POOL, SHOWCASE, World } from "./world";
 import { balloonCentre } from "./ziplines";
 import { Zone } from "./zone";
 
@@ -1278,6 +1278,23 @@ export class Game {
     } else {
       this.audio.trainChug(0);
     }
+  }
+
+  /** Spatial water beds: waterfall roar (<=110 m) + fountain splash (<=55 m). */
+  private updateWaterAudio() {
+    const me = this.local?.me;
+    if (!me || !me.alive) {
+      this.audio.waterfall(0);
+      this.audio.fountain(0);
+      return;
+    }
+    const df = Math.hypot(FALLS_POOL.x - me.pos.x, FALLS_POOL.z - me.pos.z);
+    const lf = clamp(1 - df / 110, 0, 1);
+    this.audio.waterfall(lf * lf, lf > 0 ? this.panTo(FALLS_POOL.x, FALLS_POOL.z) : 0);
+    const fp = this.world.fountainPos;
+    const dn = Math.hypot(fp.x - me.pos.x, fp.z - me.pos.z);
+    const ln = clamp(1 - dn / 55, 0, 1);
+    this.audio.fountain(ln * ln, ln > 0 ? this.panTo(fp.x, fp.z) : 0);
   }
 
   /* ------------------------------------------------------- Buy Stations */
@@ -2665,6 +2682,7 @@ export class Game {
     this.match?.update(dt, this.mt);
     if (this.match) this.trainRig.sim.copyFrom(this.match.train);
     this.updateTrainVisual(dt);
+    this.updateWaterAudio();
     // Detention Arena upkeep: cage anim, gate timing, countdown pin, fade arc
     for (const c of this.cagePool) c.update(dt, this.mt);
     // canvas grade: downed desaturation wins over the visual preset

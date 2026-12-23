@@ -2443,6 +2443,9 @@ export class LocalPlayer {
     if (this.silentT > 0 && (this.sprinting || this.tacSprint)) speed *= 1.12; // SILENT STEP ghost pace
     speed *= this.aimT > 0.5 ? WEAPONS[me.weapon].adsStrafeMult : WEAPONS[me.weapon].moveSpeedMult;
     if (this.stimT > 0) speed *= 1.12; // stim surge
+    // wading: waist-deep river/pool/stream water drags the pace down
+    const wade = world.wadeDepth(me.pos.x, me.pos.z, me.pos.y);
+    if (wade > 0.12) speed *= wade > 0.55 ? 0.55 : 0.74;
     if (this.heal >= 0) speed = Math.min(speed, 2);
     if (this.stagger > 0.01) speed *= 1 - Math.min(0.9, this.stagger);
     const fx = Math.sin(this.yaw);
@@ -2588,7 +2591,7 @@ export class LocalPlayer {
       if (this.step > (this.tacSprint ? 2.7 : this.sprinting ? 2.4 : 1.9)) {
         this.step = 0;
         if (this.silentT <= 0) {
-          audio.step(me.stance === 1 ? 0.4 : 1, 0, this.tacSprint ? 1.25 : this.sprinting ? 1.08 : 0.92, !world.isInside(me.pos.x, me.pos.z));
+          audio.step(me.stance === 1 ? 0.4 : 1, 0, this.tacSprint ? 1.25 : this.sprinting ? 1.08 : 0.92, !world.isInside(me.pos.x, me.pos.z), wade > 0.12);
           if (world.nearestShatteredGlass(me.pos.x, me.pos.z) < 1.4) audio.glassTick(0.8, 0);
         }
       }

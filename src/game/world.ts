@@ -298,6 +298,43 @@ const canalCut = (x: number, z: number) => {
   return depth * smoothstep(9, 20, bd);
 };
 
+/** Cliff waterfall chute on the Ridge SE slope: lip -> plunge pool -> stream. */
+export const FALLS_LIP = { x: -97, y: 22.6, z: -89 };
+export const FALLS_POOL = { x: -80, y: 6.35, z: -73 }; // y = water surface
+export const FALLS_STREAM_Y = 6.35;
+const FALLS_SEG = [
+  { x: FALLS_LIP.x, y: FALLS_LIP.y, z: FALLS_LIP.z },
+  { x: -80, y: 5.6, z: -73 },
+  { x: -70, y: 3.4, z: -64 },
+  { x: -61, y: 1.3, z: -55 },
+];
+/** Nearest point on the falls polyline: carved-bed height + distance to it. */
+function fallsProfile(x: number, z: number) {
+  let bestD = 1e9;
+  let bestY = 0;
+  let bestSeg = 0;
+  for (let i = 0; i < FALLS_SEG.length - 1; i++) {
+    const a = FALLS_SEG[i];
+    const b = FALLS_SEG[i + 1];
+    const dx = b.x - a.x;
+    const dz = b.z - a.z;
+    const len2 = dx * dx + dz * dz || 1e-6;
+    let t = ((x - a.x) * dx + (z - a.z) * dz) / len2;
+    t = clamp(t, 0, 1);
+    const px = a.x + dx * t;
+    const pz = a.z + dz * t;
+    const d = Math.hypot(x - px, z - pz);
+    if (d < bestD) {
+      bestD = d;
+      // first leg is the cliff face: near-vertical drop just below the lip
+      const shaped = i === 0 ? smoothstep(0.03, 0.42, t) : t;
+      bestY = a.y + (b.y - a.y) * shaped;
+      bestSeg = i;
+    }
+  }
+  return { y: bestY, d: bestD, seg: bestSeg };
+}
+
 /** Bank height at a bridge crossing (natural terrain just west of the cut), cached. */
 const bridgeBankCache = new Map<number, number>();
 const bridgeBankH = (zb: number) => {
@@ -310,6 +347,7 @@ const baseHeight = (x: number, z: number) =>
   (fbm(x * 0.026 + 11.3, z * 0.026 + 4.7, 4) - 0.5) * 9 + 0.9 + ridgeHeight(x, z);
 
 const tmpColor = new THREE.Color();
+const TMP_Y = new THREE.Vector3(0, 1, 0);
 
 export class World {
   readonly group = new THREE.Group();
@@ -351,6 +389,17 @@ export class World {
   private readonly footprints: Footprint[] = [];
   private readonly treeDots: [number, number][] = [];
   private grass!: THREE.InstancedMesh;
+  /** animated scenic water: falls sheets, pool, stream, fountain jets/mist */
+  private fallsTexA?: THREE.CanvasTexture;
+  private fallsTexB?: THREE.CanvasTexture;
+  private streamTex?: THREE.CanvasTexture;
+  private poolTex?: THREE.CanvasTexture;
+  private poolMesh?: THREE.Mesh;
+  private readonly fallsMist: { s: THREE.Sprite; x: number; y: number; z: number; p: number }[] = [];
+  private readonly fountainMist: { s: THREE.Sprite; x: number; y: number; z: number; p: number }[] = [];
+  private fountainTex?: THREE.CanvasTexture;
+  private fountainJets?: { pts: THREE.Points; vel: Float32Array; org: Float32Array; seed: Float32Array; life: Float32Array; count: number };
+  readonly fountainPos = new THREE.Vector3();
   private grassRadius = 28;
   private grassKey = "";
   private sky!: THREE.Mesh;
@@ -418,6 +467,15 @@ export class World {
     }
     const s = 1 - smoothstep(4, 14, Math.hypot(x - SHOWCASE.x, z - SHOWCASE.z));
     if (s > 0) h = lerp(h, this.pois.find((p) => p.name === "CROSSROADS")!.h, s);
+    // waterfall chute: carved rocky slot from the ridge lip to the plunge
+    // pool, then a shallow stream bed easing toward the station basin
+    {
+      const fp = fallsProfile(x, z);
+      if (fp.d < 9) {
+        const w = 1 - smoothstep(3.1, 8.2, fp.d);
+        if (w > 0) h = lerp(h, fp.y, w);
+      }
+    }
     // bridge causeways: a level shelf at bank height carries each road/deck
     // across the canal, so approaches and decks always meet flush
     for (const bz of BRIDGE_Z) {
@@ -464,6 +522,22 @@ export class World {
     }
     const h11 = this.heights[row + N + 2];
     return h11 + (1 - u) * (h01 - h11) + (1 - v) * (h10 - h11);
+  }
+
+  /**
+   * Water depth at (x,z) for a body whose feet are at feetY: the global sea
+   * plane, the falls plunge pool, or the stream ribbon — whichever surface
+   * is local. 0 on dry land. Drives wading speed dips + splash steps.
+   */
+  wadeDepth(x: number, z: number, feetY: number) {
+    let depth = WATER_Y - feetY;
+    const dp = Math.hypot(x - FALLS_POOL.x, z - FALLS_POOL.z);
+    if (dp < 6.4) depth = Math.max(depth, FALLS_POOL.y - feetY);
+    else {
+      const fp = fallsProfile(x, z);
+      if (fp.d < 2.6 && fp.seg >= 1) depth = Math.max(depth, fp.y + 0.42 - feetY);
+    }
+    return Math.max(0, depth);
   }
 
   private groundColor(x: number, z: number, h: number, out: THREE.Color, slope = 0) {
@@ -1391,6 +1465,71 @@ export class World {
     this.colliders.push({ t: "cyl", x, z, r: 0.66, minY: base, maxY: base + 1.2 });
   }
 
+  /** chain-link runs queued for one merged alpha-tested mesh at finalize */
+  private readonly chainlinkGeos: THREE.BufferGeometry[] = [];
+  private chainlinkMat?: THREE.MeshStandardMaterial;
+
+  /**
+   * Chain-link fence run: galvanized posts + top rail, diamond-mesh panel
+   * (merged into one draw call), and a MOVEMENT-solid collider tagged
+   * `bullet: false` — players, bots and vehicles are stopped dead, but
+   * bullets, tracers, knives and line-of-sight pass straight through.
+   * `torn` runs are low (1.15 m): jumpable, with the mesh sagging to match.
+   */
+  private chainlinkRun(x0: number, z0: number, x1: number, z1: number, h = 2.4, torn = false, baseY?: number) {
+    const len = Math.hypot(x1 - x0, z1 - z0);
+    if (len < 0.3) return;
+    const base = baseY ?? Math.min(this.getHeight(x0, z0), this.getHeight(x1, z1), this.getHeight((x0 + x1) / 2, (z0 + z1) / 2)) - 0.15;
+    const meshH = torn ? h * 0.55 : h;
+    const n = Math.max(1, Math.round(len / 3));
+    for (let i = 0; i <= n; i++) {
+      const x = lerp(x0, x1, i / n);
+      const z = lerp(z0, z1, i / n);
+      this.block("steel", x, base + h / 2, z, 0.12, h, 0.12, 0x6d767e, false);
+    }
+    // top rail
+    const alongX = Math.abs(x1 - x0) > Math.abs(z1 - z0);
+    const mx = (x0 + x1) / 2;
+    const mz = (z0 + z1) / 2;
+    this.block("steel", mx, base + h + 0.03, mz, alongX ? len : 0.09, 0.07, alongX ? 0.09 : len, 0x59616a, false);
+    if (torn) {
+      // sagging torn flap: short angled panel dropping from the rail
+      const flap = new THREE.PlaneGeometry(len * 0.5, 0.7);
+      flap.translate(-len * 0.2, 0, 0);
+      flap.rotateZ(0.5);
+      flap.rotateY(-Math.atan2(z1 - z0, x1 - x0));
+      flap.translate(mx, base + h - 0.25, mz);
+      this.chainlinkGeos.push(flap);
+    }
+    const g = new THREE.PlaneGeometry(len, meshH);
+    const uv = g.attributes.uv as THREE.BufferAttribute;
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * (len / 1.05), uv.getY(i) * (meshH / 1.05));
+    g.rotateY(-Math.atan2(z1 - z0, x1 - x0));
+    g.translate(mx, base + meshH / 2 + 0.1, mz);
+    this.chainlinkGeos.push(g);
+    const colH = torn ? 1.15 : h;
+    this.colliders.push({
+      t: "box",
+      minX: Math.min(x0, x1) - 0.07, maxX: Math.max(x0, x1) + 0.07,
+      minY: base - 0.4, maxY: base + colH + 0.1,
+      minZ: Math.min(z0, z1) - 0.07, maxZ: Math.max(z0, z1) + 0.07,
+      bullet: false,
+    });
+  }
+
+  /** Merge all queued chain-link panels into a single alpha-tested mesh. */
+  private finalizeChainlink() {
+    if (!this.chainlinkGeos.length) return;
+    this.chainlinkMat ??= new THREE.MeshStandardMaterial({
+      map: Tex.chainlinkTexture(), alphaTest: 0.45, side: THREE.DoubleSide,
+      metalness: 0.55, roughness: 0.5, color: 0xd6dde2,
+    });
+    const mesh = new THREE.Mesh(merge(this.chainlinkGeos), this.chainlinkMat);
+    mesh.castShadow = false;
+    this.group.add(mesh);
+    this.chainlinkGeos.length = 0;
+  }
+
   private fence(x0: number, z0: number, x1: number, z1: number) {
     const len = Math.hypot(x1 - x0, z1 - z0);
     const alongX = Math.abs(x1 - x0) > Math.abs(z1 - z0);
@@ -1931,7 +2070,7 @@ export class World {
     };
     wreck(p.x - 20, p.z + 3, false, 0x7a3a30);
     wreck(p.x + 6, p.z + 1, true, 0x44606e);
-    wreck(p.x + 24, p.z + 4, false, 0x8c7a3a);
+    wreck(p.x + 29, p.z + 4.5, false, 0x8c7a3a); // shifted east: fountain plaza takes the mid-street
     this.sandbags(p.x + 32, p.z + 2, false, 5);
     this.sandbags(p.x - 31, p.z + 2, false, 4);
     for (const bx of [-24, 18]) this.block("concrete", p.x + bx, base + 0.5, p.z + 4.5, 2.2, 1.0, 0.6, 0xa8a294);
@@ -1959,6 +2098,203 @@ export class World {
     this.crateStack(p.x + 30, p.z - 19);
     this.crate(p.x - 4, p.z - 4);
     this.crate(p.x + 16, p.z + 6);
+    this.buildDowntownScenic(p, base);
+  }
+
+  /**
+   * Downtown scenic dressing: multi-tier stone fountain (crouch-cover
+   * basin, animated jets), covered pedestrian overpass across the avenue,
+   * chain-link rear-yard fence, and rooftop HVAC cages on the towers.
+   */
+  private buildDowntownScenic(p: { x: number; z: number }, base: number) {
+    const plazaTop = base + 0.18;
+
+    /* ---- stone fountain (mid-street plaza roundabout) ---- */
+    const FX = p.x + 17;
+    const FZ = p.z + 2;
+    this.fountainPos.set(FX, plazaTop + 1.8, FZ);
+    this.slab(FX, FZ, plazaTop, 16, 15, "concrete", 0xb5ae9c);
+    const basin = new THREE.CylinderGeometry(4.6, 4.9, 0.82, 20);
+    basin.translate(FX, plazaTop + 0.41, FZ);
+    this.add("concrete", paint(basin, 0xa8a294));
+    const rim = new THREE.TorusGeometry(4.55, 0.2, 8, 24);
+    rim.rotateX(Math.PI / 2);
+    rim.translate(FX, plazaTop + 0.86, FZ);
+    this.add("concrete", paint(rim, 0x8f8a7e));
+    this.colliders.push({ t: "cyl", x: FX, z: FZ, r: 4.82, minY: plazaTop - 0.3, maxY: plazaTop + 0.94 });
+    // rim support colliders (supportHeight counts box tops only): the basin
+    // edge is genuinely standable crouch cover, sealed by the cyl above
+    for (let i = 0; i < 16; i++) {
+      const a = (i / 16) * Math.PI * 2;
+      const bx = FX + Math.cos(a) * 4.42;
+      const bz = FZ + Math.sin(a) * 4.42;
+      const tangentX = Math.abs(Math.cos(a)) < 0.4;
+      const hw = tangentX ? 0.26 : 0.98;
+      const hd = tangentX ? 0.98 : 0.26;
+      this.colliders.push({
+        t: "box", minX: bx - hw, maxX: bx + hw, minY: plazaTop - 0.2, maxY: plazaTop + 0.94,
+        minZ: bz - hd, maxZ: bz + hd,
+      });
+    }
+    const ftex = Tex.foamTexture();
+    ftex.repeat.set(2, 2);
+    this.fountainTex = ftex;
+    const fwater = new THREE.Mesh(
+      new THREE.CircleGeometry(4.42, 24),
+      new THREE.MeshBasicMaterial({ map: ftex, color: 0x86d2e6, transparent: true, opacity: 0.92, depthWrite: false }),
+    );
+    fwater.rotation.x = -Math.PI / 2;
+    fwater.position.set(FX, plazaTop + 0.8, FZ);
+    fwater.renderOrder = 4;
+    this.group.add(fwater);
+    // tiered pedestal + abstract crown
+    const ped = new THREE.CylinderGeometry(1.05, 1.35, 1.7, 14);
+    ped.translate(FX, plazaTop + 1.55, FZ);
+    this.add("concrete", paint(ped, 0x9a958a));
+    const tier = new THREE.CylinderGeometry(2.05, 1.7, 0.3, 18);
+    tier.translate(FX, plazaTop + 2.5, FZ);
+    this.add("concrete", paint(tier, 0xa8a294));
+    const tierRim = new THREE.TorusGeometry(1.98, 0.13, 8, 22);
+    tierRim.rotateX(Math.PI / 2);
+    tierRim.translate(FX, plazaTop + 2.64, FZ);
+    this.add("concrete", paint(tierRim, 0x8f8a7e));
+    const col = new THREE.CylinderGeometry(0.4, 0.58, 0.95, 10);
+    col.translate(FX, plazaTop + 3.1, FZ);
+    this.add("steel", paint(col, 0x707b84));
+    const crown = new THREE.SphereGeometry(0.52, 12, 10);
+    crown.translate(FX, plazaTop + 3.85, FZ);
+    this.add("concrete", paint(crown, 0xb0a890));
+    const spike = new THREE.ConeGeometry(0.2, 0.8, 8);
+    spike.translate(FX, plazaTop + 4.5, FZ);
+    this.add("steel", paint(spike, 0x707b84));
+    this.colliders.push({ t: "cyl", x: FX, z: FZ, r: 1.4, minY: plazaTop, maxY: plazaTop + 2.65 });
+    this.footprints.push({ x: FX, z: FZ, w: 11, d: 11, color: 0x9a958a, house: false });
+    // benches + lamps around the plaza
+    for (const [bx, bz] of [[FX - 6.6, FZ], [FX + 6.6, FZ], [FX, FZ - 6.2], [FX, FZ + 6.2]] as const) {
+      this.block("wood", bx, plazaTop + 0.48, bz, 1.9, 0.12, 0.5, 0xa87f52);
+      this.block("metal", bx - 0.7, plazaTop + 0.22, bz, 0.12, 0.45, 0.44, 0x4a5258);
+      this.block("metal", bx + 0.7, plazaTop + 0.22, bz, 0.12, 0.45, 0.44, 0x4a5258);
+    }
+    for (const [lx, lz] of [[FX - 6.2, FZ - 5.6], [FX + 6.2, FZ + 5.6]] as const) {
+      this.block("steel", lx, plazaTop + 2.2, lz, 0.14, 4.4, 0.14, 0x707b84);
+      this.block("metal", lx, plazaTop + 4.5, lz, 0.5, 0.16, 0.5, 0xffe9b0, false);
+    }
+    this.dropLoot(FX - 6.6, plazaTop + 0.54, FZ + 0.8);
+    // animated jets: crown arcs, tier-rim curtains, basin bubblers
+    {
+      const org: number[] = [];
+      const vel: number[] = [];
+      const seed = new Float32Array(260);
+      const life = new Float32Array(260);
+      let n = 0;
+      const rng = mulberry32(777);
+      const push = (ox: number, oy: number, oz: number, vx: number, vy: number, vz: number) => {
+        if (n >= 260) return;
+        org.push(ox, oy, oz);
+        vel.push(vx, vy, vz);
+        seed[n] = rng();
+        life[n] = 0.5 + rng() * 0.3;
+        n++;
+      };
+      for (let i = 0; i < 80; i++) {
+        const a = rng() * Math.PI * 2;
+        const r = 0.5 + rng() * 0.9;
+        push(FX, plazaTop + 4.05, FZ, Math.cos(a) * r, 2.4 + rng() * 1.1, Math.sin(a) * r);
+      }
+      for (let j = 0; j < 10; j++) {
+        const a = (j / 10) * Math.PI * 2;
+        const ex = FX + Math.cos(a) * 1.85;
+        const ez = FZ + Math.sin(a) * 1.85;
+        for (let i = 0; i < 12; i++) {
+          push(ex, plazaTop + 2.72, ez, -Math.cos(a) * (0.55 + rng() * 0.3), 1.7 + rng() * 0.5, -Math.sin(a) * (0.55 + rng() * 0.3));
+        }
+      }
+      for (let j = 0; j < 6; j++) {
+        const a = (j / 6) * Math.PI * 2 + 0.4;
+        const ex = FX + Math.cos(a) * 3.4;
+        const ez = FZ + Math.sin(a) * 3.4;
+        for (let i = 0; i < 10; i++) {
+          push(ex, plazaTop + 0.88, ez, (rng() - 0.5) * 0.4, 0.9 + rng() * 0.5, (rng() - 0.5) * 0.4);
+        }
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.Float32BufferAttribute(org.slice(), 3));
+      const pts = new THREE.Points(geo, new THREE.PointsMaterial({
+        size: 0.13, map: Tex.softDotTexture(), transparent: true, opacity: 0.85,
+        color: 0xd8f2ff, depthWrite: false, sizeAttenuation: true,
+      }));
+      pts.frustumCulled = false;
+      pts.renderOrder = 6;
+      this.group.add(pts);
+      this.fountainJets = { pts, vel: new Float32Array(vel), org: new Float32Array(org), seed, life, count: n };
+    }
+    const mistTex = Tex.softDotTexture();
+    const mrng = mulberry32(5150);
+    for (let i = 0; i < 5; i++) {
+      const mat = new THREE.SpriteMaterial({ map: mistTex, transparent: true, opacity: 0.15, depthWrite: false, color: 0xeaf6fa });
+      const s = new THREE.Sprite(mat);
+      const a = mrng() * Math.PI * 2;
+      const x = FX + Math.cos(a) * (1.5 + mrng() * 2.4);
+      const z = FZ + Math.sin(a) * (1.5 + mrng() * 2.4);
+      s.position.set(x, plazaTop + 1.0, z);
+      s.scale.setScalar(2);
+      this.group.add(s);
+      this.fountainMist.push({ s, x, y: plazaTop + 0.95, z, p: mrng() });
+    }
+
+    /* ---- covered pedestrian overpass across the avenue (turn flights) ---- */
+    {
+      const OX = p.x - 24;
+      const deckY = base + 4.7;
+      const zN = p.z - 5.2;
+      const zS = p.z + 9.2;
+      const midZ = (zN + zS) / 2;
+      const deckLen = zS - zN;
+      this.block("concrete", OX, deckY - 0.13, midZ, 2.6, 0.26, deckLen, 0xa8a294);
+      this.railing(OX - 1.22, midZ, deckY, "z", deckLen, "concrete", 0x9a958a, 1.0);
+      this.railing(OX + 1.22, midZ, deckY, "z", deckLen, "concrete", 0x9a958a, 1.0);
+      for (const pz of [zN + 1.2, midZ, zS - 1.2]) {
+        for (const px of [-1.15, 1.15]) this.block("steel", OX + px, deckY + 1.25, pz, 0.14, 2.5, 0.14, 0x707b84, false);
+      }
+      this.block("steel", OX, deckY + 2.58, midZ, 3.3, 0.14, deckLen + 0.6, 0x5c666e);
+      const rise = deckY - (base + 0.12);
+      const run = rise * 1.45;
+      // north landing + flight back west along the sidewalk
+      this.block("concrete", OX - 1.6, deckY - 0.13, p.z - 4.3, 5.8, 0.26, 2.5, 0xa8a294);
+      this.buildStairs(OX - 4.4 - run, p.z - 4.3, 2.2, "x", 1, base + 0.12, deckY, "concrete", 0xa8a294);
+      // south landing + flight back west along the south sidewalk
+      this.block("concrete", OX - 1.6, deckY - 0.13, p.z + 8.3, 5.8, 0.26, 2.5, 0xa8a294);
+      this.buildStairs(OX - 4.4 - run, p.z + 8.3, 2.2, "x", 1, base + 0.12, deckY, "concrete", 0xa8a294);
+      this.dropLoot(OX, deckY, midZ);
+    }
+
+    /* ---- chain-link rear service yard (north blocks) ---- */
+    const fy0 = p.z - 20.5;
+    this.chainlinkRun(p.x - 32, fy0, p.x - 21.3, fy0, 2.4);
+    this.chainlinkRun(p.x - 18.7, fy0, p.x + 2, fy0, 2.4);
+    this.chainlinkRun(p.x + 2, fy0, p.x + 8, fy0, 2.4, true); // torn, jumpable
+    this.chainlinkRun(p.x - 32, fy0, p.x - 32, p.z - 17.8, 2.4);
+
+    /* ---- rooftop HVAC cages (bullets pass, bodies don't) ---- */
+    const roofA = base + 0.15 + 4 * 3.4 + 0.25;
+    const cageA = (cx: number, cz: number, w: number, d: number, gateSide: "E" | "W") => {
+      const x0 = cx - w / 2;
+      const x1 = cx + w / 2;
+      const z0 = cz - d / 2;
+      const z1 = cz + d / 2;
+      this.chainlinkRun(x0, z0, x1, z0, 1.7, false, roofA);
+      this.chainlinkRun(x0, z1, x1, z1, 1.7, true, roofA);
+      this.chainlinkRun(x0, z0, x0, z1, 1.7, false, roofA);
+      if (gateSide === "W") this.chainlinkRun(x1, z0, x1, z1, 1.7, false, roofA);
+    };
+    // tower A west roof: twin HVAC units inside the cage
+    this.block("metal", p.x - 22.5, roofA + 0.55, p.z - 11, 2.4, 1.1, 1.7, 0x6d767e);
+    this.block("metal", p.x - 22.5, roofA + 1.25, p.z - 11, 1.2, 0.3, 1.2, 0x59616a, false);
+    cageA(p.x - 22.5, p.z - 11, 5.2, 4.2, "E");
+    this.dropLoot(p.x - 22.5, roofA, p.z - 8.2);
+    // tower B east roof: vent cabinet cage
+    this.block("metal", p.x + 16.5, roofA + 0.5, p.z - 11, 1.8, 1.0, 1.4, 0x6d767e);
+    cageA(p.x + 16.5, p.z - 11, 4.0, 3.4, "W");
   }
 
   private buildRuins(p: { x: number; z: number }) {
@@ -2449,7 +2785,67 @@ export class World {
         this.block("steel", lx, top + 2.4, z + sz, 0.16, 4.8, 0.16, 0x707b84);
         this.block("metal", lx, top + 4.85, z + sz, 0.55, 0.16, 0.5, 0xffe9b0, false);
       }
+      // two of the crossings are proper steel truss vehicle bridges: side
+      // girders + portal frames ride just outside the 6.4 m deck (visual
+      // beams only, no colliders — nothing invisible to clip a mirror on),
+      // with sandbag cover and a wrecked car choking the deck edges.
+      if (z === -40 || z === 95) {
+        const steel = 0x51606a;
+        for (const sz of [-3.45, 3.45]) {
+          this.beam(CANAL_X - 10.4, top + 0.35, z + sz, CANAL_X + 10.4, top + 0.35, z + sz, 0.3, "steel", steel);
+          this.beam(CANAL_X - 10.4, top + 3.15, z + sz, CANAL_X + 10.4, top + 3.15, z + sz, 0.26, "steel", steel);
+          for (let i = 0; i <= 5; i++) {
+            const x = CANAL_X - 10.4 + i * 4.16;
+            this.beam(x, top + 0.3, z + sz, x, top + 3.2, z + sz, 0.2, "steel", steel);
+            if (i < 5) {
+              this.beam(x, top + 0.4, z + sz, x + 4.16, top + 3.05, z + sz, 0.14, "steel", 0x5a6873);
+              this.beam(x, top + 3.05, z + sz, x + 4.16, top + 0.4, z + sz, 0.14, "steel", 0x5a6873);
+            }
+          }
+        }
+        for (const px of [CANAL_X - 10.4, CANAL_X + 10.4]) {
+          this.beam(px, top + 3.15, z - 3.45, px, top + 3.15, z + 3.45, 0.3, "steel", steel);
+        }
+        this.sandbags(CANAL_X - 6.5, z - 2.1, true, 3.6);
+        this.block("metal", CANAL_X + 7.8, top + 0.62, z + 2.0, 4.0, 0.85, 1.7, 0x74513a);
+        this.block("metal", CANAL_X + 7.8, top + 1.28, z + 2.0, 2.0, 0.6, 1.55, 0x394048);
+      }
     }
+    this.buildPedestrianCanalBridge();
+  }
+
+  /**
+   * Covered pedestrian bridge paralleling the z=10 causeway: concrete deck
+   * on piers over the water channel, parapets, canopy roof on steel posts,
+   * and stair flights at both ends down to the banks. Vehicle-clear of the
+   * road deck (offset 6.8 m south of the causeway centreline).
+   */
+  private buildPedestrianCanalBridge() {
+    const z = 16.8;
+    const x0 = 2;
+    const x1 = 38;
+    const deckY = Math.max(this.getHeight(x0 - 2, z), this.getHeight(x1 + 2, z)) + 2.1;
+    this.block("concrete", (x0 + x1) / 2, deckY - 0.13, z, x1 - x0, 0.26, 2.8, 0xa8a294);
+    this.railing((x0 + x1) / 2, z - 1.32, deckY, "x", x1 - x0, "concrete", 0x9a958a, 1.0);
+    this.railing((x0 + x1) / 2, z + 1.32, deckY, "x", x1 - x0, "concrete", 0x9a958a, 1.0);
+    for (const px of [8, 14, 20, 26, 32]) {
+      const bed = this.getHeight(px, z);
+      this.block("concrete", px, (bed + deckY) / 2 - 0.2, z, 0.9, deckY - bed + 0.4, 0.9, 0x8f8a7e);
+      for (const pz of [-1.15, 1.15]) {
+        this.block("steel", px, deckY + 1.25, z + pz, 0.14, 2.5, 0.14, 0x707b84, false);
+      }
+    }
+    this.block("steel", (x0 + x1) / 2, deckY + 2.56, z, x1 - x0 + 0.6, 0.14, 3.3, 0x5c666e);
+    const stairEnd = (xEnd: number, sign: 1 | -1) => {
+      const bx = sign > 0 ? xEnd - 9.5 : xEnd + 9.5;
+      const yB = this.getHeight(bx, z);
+      const rise = deckY - yB;
+      const run = rise * 1.45;
+      if (sign > 0) this.buildStairs(xEnd - run, z, 2.4, "x", 1, yB, deckY, "concrete", 0xa8a294);
+      else this.buildStairs(xEnd + run, z, 2.4, "x", -1, yB, deckY, "concrete", 0xa8a294);
+    };
+    stairEnd(x0, 1);
+    stairEnd(x1, -1);
   }
 
   private buildStructures() {
@@ -2499,6 +2895,322 @@ export class World {
       else this.crate(x, z);
     }
     this.buildRoadsideCover();
+    this.buildWaterfall();
+    this.buildChainlinkPerimeter();
+    this.buildBusStops();
+    this.buildCheckpoints();
+  }
+
+  /**
+   * Chain-link tactical fences: Ironworks yard perimeter, Train Station
+   * yard, Ridge camp north/west edges. All block movement/vehicles; all
+   * pass bullets (bullet:false). Gates are true gaps; torn runs jumpable.
+   */
+  private buildChainlinkPerimeter() {
+    const poi = (name: string) => this.pois.find((q) => q.name === name)!;
+    // Ironworks: north line with a gate gap, west line, torn east return
+    const iron = poi("IRONWORKS");
+    this.chainlinkRun(iron.x - 34, iron.z - 24, iron.x - 7.5, iron.z - 24, 2.6);
+    this.chainlinkRun(iron.x - 4.5, iron.z - 24, iron.x + 30, iron.z - 24, 2.6);
+    this.chainlinkRun(iron.x - 34, iron.z - 24, iron.x - 34, iron.z + 2, 2.6);
+    this.chainlinkRun(iron.x - 34, iron.z + 5, iron.x - 34, iron.z + 30, 2.6);
+    this.chainlinkRun(iron.x + 36, iron.z - 10, iron.x + 36, iron.z + 8, 2.6);
+    this.chainlinkRun(iron.x + 36, iron.z + 8, iron.x + 36, iron.z + 26, 2.6, true);
+    // Train Station yard: south line clear of the forecourt slab and the
+    // track throat (station crates sit inside at z≈-37)
+    this.chainlinkRun(-84, -38.6, -54.2, -38.6, 2.4);
+    this.chainlinkRun(-49.8, -38.6, -31.5, -38.6, 2.4);
+    this.chainlinkRun(-28.5, -38.6, -20, -38.6, 2.4, true);
+    this.chainlinkRun(-20, -38.6, -20, -44, 2.4);
+    // Ridge camp: north + west partial perimeters around the summit pad
+    const ridge = poi("OVERLOOK RIDGE");
+    this.chainlinkRun(ridge.x - 26, ridge.z - 18, ridge.x + 6, ridge.z - 18, 2.4);
+    this.chainlinkRun(ridge.x + 9, ridge.z - 18, ridge.x + 24, ridge.z - 18, 2.4, true);
+    this.chainlinkRun(ridge.x - 26, ridge.z - 18, ridge.x - 26, ridge.z + 2, 2.4);
+    this.finalizeChainlink();
+  }
+
+  /**
+   * Chain-link + steel+glass transit shelter: 4 posts, roof, bench,
+   * breakable glass back (addGlass), route sign, and a 50% floor-loot roll.
+   * Shelters are samplers along the ring/spoke roads, offset to the
+   * shoulder so the drive lane stays clean.
+   */
+  private busStop(x: number, z: number, alongX: boolean, withLoot: boolean) {
+    const gy = this.getHeight(x, z);
+    const W = alongX ? 4.6 : 1.8;
+    const D = alongX ? 1.8 : 4.6;
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        const px = x + sx * (alongX ? 2.1 : 0.75);
+        const pz = z + sz * (alongX ? 0.75 : 2.1);
+        this.block("steel", px, gy + 1.3, pz, 0.14, 2.6, 0.14, 0x8a959e);
+      }
+    }
+    this.block("steel", x, gy + 2.66, z, W + 0.5, 0.12, D + 0.5, 0x707b84);
+    // bench seat against the glass back
+    if (alongX) this.block("metal", x, gy + 0.52, z + 0.3, W - 1.2, 0.1, 0.5, 0xa87f52);
+    else this.block("metal", x - 0.3, gy + 0.52, z, 0.5, 0.1, D - 1.2, 0xa87f52);
+    // breakable glass back panel (faces away from the road)
+    if (alongX) this.addGlass(x, gy + 1.42, z + 0.72, 4.0, 1.9, "x");
+    else this.addGlass(x + 0.72, gy + 1.42, z, 4.0, 1.9, "z");
+    // route signpost at the shelter end
+    const sx = alongX ? x + 2.7 : x;
+    const sz = alongX ? z : z + 2.7;
+    this.block("steel", sx, gy + 1.35, sz, 0.1, 2.7, 0.1, 0x59616a);
+    this.block("metal", sx, gy + 2.45, sz, alongX ? 0.85 : 0.08, 0.55, alongX ? 0.08 : 0.85, 0x2e6db4, false);
+    if (withLoot) this.dropLoot(x + (alongX ? -1.2 : 0.4), gy + 0.15, z + (alongX ? 0.4 : -1.2));
+    this.footprints.push({ x, z, w: W, d: D, color: 0x707b84, house: false });
+  }
+
+  private buildBusStops() {
+    const rng = mulberry32(9911);
+    let placed = 0;
+    for (const [ax, az, bx, bz] of ROADS) {
+      if (placed >= 8) break;
+      const len = Math.hypot(bx - ax, bz - az);
+      if (len < 90) continue;
+      const ux = (bx - ax) / len;
+      const uz = (bz - az) / len;
+      const alongX = Math.abs(ux) > Math.abs(uz);
+      for (const t of [0.3, 0.62]) {
+        if (placed >= 8) break;
+        const side = placed % 2 === 0 ? 1 : -1;
+        const x = ax + ux * len * t + -uz * 5.4 * side;
+        const z = az + uz * len * t + ux * 5.4 * side;
+        if (Math.hypot(x, z) > PLAY_RADIUS - 14) continue;
+        if (Math.abs(x - CANAL_X) < 15) continue;
+        if (this.pois.some((p) => Math.hypot(x - p.x, z - p.z) < p.r + 5)) continue;
+        if (this.getHeight(x, z) < -0.4) continue;
+        this.busStop(x, z, alongX, rng() > 0.45);
+        placed++;
+      }
+    }
+    // station forecourt stop, inside the yard fence by the entrance gap
+    this.busStop(-44, -41.5, true, true);
+  }
+
+  /**
+   * Military road checkpoint: staggered jersey barriers leaving a chicane
+   * drive lane, sandbag wall, Czech hedgehog, cone row, boom gate over the
+   * blocked lane and a floodlight head. Placed at every canal-bridge
+   * approach, the Crossroads arms, and POI gates.
+   */
+  private checkpoint(x: number, z: number, alongX: boolean) {
+    const gy = this.getHeight(x, z);
+    // jersey barriers (long axis across the road) in a staggered chicane
+    const barrier = (bx: number, bz: number, across: boolean) => {
+      this.block("concrete", bx, gy + 0.5, bz, across ? 0.62 : 2.4, 1.0, across ? 2.4 : 0.62, 0xa8a294);
+      this.block("concrete", bx, gy + 1.05, bz, across ? 0.36 : 2.4, 0.16, across ? 2.4 : 0.36, 0x8f8a7e, false);
+    };
+    const off1 = alongX ? { dx: 0, dz: -2.5 } : { dx: -2.5, dz: 0 };
+    const off2 = alongX ? { dx: 0, dz: 2.5 } : { dx: 2.5, dz: 0 };
+    const back = alongX ? { dx: -2.6, dz: 0 } : { dx: 0, dz: -2.6 };
+    barrier(x + off1.dx + back.dx, z + off1.dz + back.dz, alongX);
+    barrier(x + off2.dx - back.dx, z + off2.dz - back.dz, alongX);
+    if (alongX) this.sandbags(x + 2.8, z - 2.9, true, 3.4);
+    else this.sandbags(x - 2.9, z + 2.8, false, 3.4);
+    // Czech hedgehog in the ditch line (beams visual; thin bullet-open box)
+    const hx = alongX ? x - 3.4 : x + 3.2;
+    const hz = alongX ? z + 3.4 : z - 3.4;
+    const hy = this.getHeight(hx, hz);
+    this.beam(hx - 0.8, hy + 0.25, hz - 0.8, hx + 0.8, hy + 1.15, hz + 0.8, 0.17, "steel", 0x707b84);
+    this.beam(hx - 0.8, hy + 1.15, hz + 0.8, hx + 0.8, hy + 0.25, hz - 0.8, 0.17, "steel", 0x707b84);
+    this.beam(hx, hy + 0.12, hz - 0.95, hx, hy + 1.25, hz + 0.95, 0.17, "steel", 0x59616a);
+    this.colliders.push({
+      t: "box", minX: hx - 0.85, maxX: hx + 0.85, minY: hy - 0.2, maxY: hy + 1.2,
+      minZ: hz - 0.85, maxZ: hz + 0.85, bullet: false,
+    });
+    // cone row marking the chicane (visual)
+    for (let i = 0; i < 4; i++) {
+      const cx = alongX ? x - 4.5 + i * 2.2 : x + 3.1;
+      const cz = alongX ? z + 3.1 : z - 4.5 + i * 2.2;
+      const cy = this.getHeight(cx, cz);
+      const cone = new THREE.ConeGeometry(0.17, 0.52, 8);
+      cone.translate(cx, cy + 0.26, cz);
+      this.add("concrete", paint(cone, 0xd86a20));
+      this.colliders.push({ t: "cyl", x: cx, z: cz, r: 0.16, minY: cy, maxY: cy + 0.5, bullet: false });
+    }
+    // boom gate across the blocked lane (post + striped arm; bullets pass)
+    const gx = alongX ? x + 1.8 : x - 3.3;
+    const gz = alongX ? z - 3.3 : z + 1.8;
+    this.block("metal", gx, gy + 0.55, gz, 0.35, 1.1, 0.35, 0x59616a);
+    const armLen = 3.6;
+    const ax0 = alongX ? gx : gx;
+    const az0 = gz;
+    for (let i = 0; i < 4; i++) {
+      const t0 = i / 4;
+      const bx = alongX ? ax0 : ax0 + armLen * (t0 + 0.125);
+      const bz = alongX ? az0 + armLen * (t0 + 0.125) : az0;
+      this.block("metal", bx, gy + 1.12, bz, alongX ? 0.12 : armLen / 4, 0.16, alongX ? armLen / 4 : 0.12, i % 2 ? 0xd8d8d8 : 0xc23b2a, false);
+    }
+    this.colliders.push(alongX
+      ? { t: "box", minX: gx - 0.1, maxX: gx + 0.1, minY: gy + 0.95, maxY: gy + 1.3, minZ: gz, maxZ: gz + armLen, bullet: false }
+      : { t: "box", minX: gx, maxX: gx + armLen, minY: gy + 0.95, maxY: gy + 1.3, minZ: gz - 0.1, maxZ: gz + 0.1, bullet: false });
+    // portable floodlight (emissive head on a tripod pole)
+    const fx = alongX ? x - 3.6 : x + 3.6;
+    const fz = alongX ? z - 3.6 : z + 3.6;
+    const fy2 = this.getHeight(fx, fz);
+    this.block("steel", fx, fy2 + 1.7, fz, 0.12, 3.4, 0.12, 0x4a5258);
+    this.block("metal", fx, fy2 + 3.45, fz, 0.62, 0.3, 0.24, 0xfff2c8, false);
+    this.footprints.push({ x, z, w: alongX ? 7 : 3, d: alongX ? 3 : 7, color: 0xa8a294, house: false });
+  }
+
+  private buildCheckpoints() {
+    // every canal bridge approach, both ends
+    for (const bz of BRIDGE_Z) {
+      this.checkpoint(CANAL_X - 16.5, bz, true);
+      this.checkpoint(CANAL_X + 16.5, bz, true);
+    }
+    // Crossroads arms
+    const cross = this.pois.find((p) => p.name === "CROSSROADS")!;
+    this.checkpoint(cross.x + 15, cross.z, true);
+    this.checkpoint(cross.x - 18, cross.z, true); // clear of the crossroads supply crate
+    this.checkpoint(cross.x, cross.z + 15, false);
+    this.checkpoint(cross.x, cross.z - 13, false);
+    // POI gates
+    const ridge = this.pois.find((p) => p.name === "OVERLOOK RIDGE")!;
+    this.checkpoint(ridge.x + 30, ridge.z + 34, false);
+    const farm = this.pois.find((p) => p.name === "OLD FARM")!;
+    this.checkpoint(farm.x + 30, farm.z - 6, true); // clear of the farmhouse windows
+    const iron = this.pois.find((p) => p.name === "IRONWORKS")!;
+    this.checkpoint(iron.x + 36, iron.z + 2, false);
+    const acad = this.pois.find((p) => p.name === "THE ACADEMY")!;
+    this.checkpoint(acad.x - 24, acad.z + 26, true);
+  }
+
+  /**
+   * Cliff waterfall on the Ridge SE slope: carved chute (rawHeight slot),
+   * two scrolling foam sheets over a 16 m drop (lip 22.6 -> pool 6.35),
+   * turquoise plunge pool, shallow stream ribbon, boulder cheeks and
+   * rising mist sprites. Animated in update() via texture offsets.
+   */
+  private buildWaterfall() {
+    const texA = Tex.waterfallTexture();
+    texA.repeat.set(1, 2.2);
+    const texB = texA.clone();
+    texB.needsUpdate = true;
+    texB.repeat.set(1, 1.6);
+    texB.offset.set(0.37, 0.41);
+    this.fallsTexA = texA;
+    this.fallsTexB = texB;
+    const sheet = (w: number, top: THREE.Vector3, bot: THREE.Vector3, tex: THREE.Texture, yawOff: number) => {
+      const H = top.distanceTo(bot);
+      const g = new THREE.PlaneGeometry(w, H, 1, 8);
+      const pos = g.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        const v = pos.getY(i) / H + 0.5; // 0 at bottom edge, 1 at lip
+        pos.setZ(i, Math.pow(1 - v, 2) * 1.15); // base kicks out into the pool
+      }
+      g.computeVertexNormals();
+      const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({
+        map: tex, transparent: true, depthWrite: false, side: THREE.DoubleSide, opacity: 0.96,
+      }));
+      m.position.copy(top.clone().add(bot).multiplyScalar(0.5));
+      const dx = bot.x - top.x;
+      const dz = bot.z - top.z;
+      m.rotation.order = "YXZ";
+      m.rotation.y = Math.atan2(dx, dz) + yawOff;
+      m.rotation.x = -Math.atan2(Math.hypot(dx, dz), top.y - bot.y);
+      m.renderOrder = 6;
+      this.group.add(m);
+    };
+    const T = new THREE.Vector3(-96.3, 21.7, -88.2);
+    const B = new THREE.Vector3(-90.4, FALLS_POOL.y - 0.5, -82.8);
+    sheet(5.6, T, B, texA, 0);
+    sheet(3.4, T.clone().add(new THREE.Vector3(1.9, 0.5, 1.8)), B.clone().add(new THREE.Vector3(1.3, 0.35, 1.2)), texB, 0.55);
+
+    // plunge pool disc + foam ring
+    const poolTex = Tex.foamTexture();
+    poolTex.repeat.set(3, 3);
+    this.poolTex = poolTex;
+    const pool = new THREE.Mesh(
+      new THREE.CircleGeometry(6.3, 26),
+      new THREE.MeshBasicMaterial({ map: poolTex, color: 0x2e8fae, transparent: true, opacity: 0.95, depthWrite: false }),
+    );
+    pool.rotation.x = -Math.PI / 2;
+    pool.position.set(FALLS_POOL.x, FALLS_POOL.y, FALLS_POOL.z);
+    pool.renderOrder = 4;
+    this.group.add(pool);
+    this.poolMesh = pool;
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(4.4, 6.15, 26),
+      new THREE.MeshBasicMaterial({ map: poolTex, color: 0xeaf7fa, transparent: true, opacity: 0.55, depthWrite: false }),
+    );
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.set(FALLS_POOL.x, FALLS_POOL.y + 0.04, FALLS_POOL.z);
+    ring.renderOrder = 5;
+    this.group.add(ring);
+
+    // stream ribbon: pool -> SE gully, scrolling foam
+    const streamTex = Tex.foamTexture();
+    streamTex.repeat.set(1, 1);
+    this.streamTex = streamTex;
+    const centers: [number, number, number][] = [
+      [-77.5, 6.05, -70.5], [-74, 5.1, -67], [-70, 3.75, -64], [-67.5, 3.0, -61.5], [-65, 2.45, -59], [-63, 2.0, -57], [-61, 1.62, -55],
+    ];
+    const verts: number[] = [];
+    const uvs: number[] = [];
+    const idx: number[] = [];
+    let cum = 0;
+    for (let i = 0; i < centers.length; i++) {
+      const [cx, cy, cz] = centers[i];
+      const [nx2, , nz2] = centers[Math.min(i + 1, centers.length - 1)];
+      const [px2, , pz2] = centers[Math.max(i - 1, 0)];
+      let dx = nx2 - px2;
+      let dz = nz2 - pz2;
+      const dl = Math.hypot(dx, dz) || 1;
+      dx /= dl; dz /= dl;
+      if (i > 0) cum += Math.hypot(cx - centers[i - 1][0], cz - centers[i - 1][2]);
+      const w = 1.7 - i * 0.12;
+      verts.push(cx - dz * w, cy, cz + dx * w, cx + dz * w, cy, cz - dx * w);
+      uvs.push(0, cum / 2.4, 1, cum / 2.4);
+      if (i > 0) {
+        const a = (i - 1) * 2;
+        idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+      }
+    }
+    const sg = new THREE.BufferGeometry();
+    sg.setAttribute("position", new THREE.Float32BufferAttribute(verts, 3));
+    sg.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
+    sg.setIndex(idx);
+    sg.computeVertexNormals();
+    const stream = new THREE.Mesh(sg, new THREE.MeshBasicMaterial({
+      map: streamTex, color: 0x63b4cc, transparent: true, opacity: 0.92, depthWrite: false, side: THREE.DoubleSide,
+    }));
+    stream.renderOrder = 4;
+    this.group.add(stream);
+
+    // boulder cheeks flanking lip + pool rim (colliders match the meshes)
+    const boulder = (x: number, z: number, s: number, seed: number) => {
+      const gy = this.getHeight(x, z);
+      const g = new THREE.IcosahedronGeometry(s, 1);
+      g.scale(1.15, 0.78, 0.95);
+      g.rotateY(hash2(seed, x) * Math.PI);
+      g.translate(x, gy + s * 0.32, z);
+      this.add("concrete", paint(g, seed % 2 ? 0x8b877d : 0x7d786d));
+      this.colliders.push({ t: "cyl", x, z, r: s * 0.82, minY: gy - 0.5, maxY: gy + s * 0.95 });
+    };
+    boulder(-91.6, -92.2, 1.9, 11);
+    boulder(-99.8, -83.4, 1.6, 23);
+    boulder(-86.5, -66.5, 1.7, 37);
+    boulder(-73.5, -79.5, 1.4, 41);
+    boulder(-85.5, -79.5, 1.2, 53);
+    boulder(-67, -68.5, 1.1, 67);
+
+    // rising mist at the splash basin
+    const mistTex = Tex.softDotTexture();
+    const rng = mulberry32(4242);
+    for (let i = 0; i < 10; i++) {
+      const mat = new THREE.SpriteMaterial({ map: mistTex, transparent: true, opacity: 0.2, depthWrite: false, color: 0xeaf6fa });
+      const s = new THREE.Sprite(mat);
+      const x = -88 + rng() * 12;
+      const z = -80 + rng() * 10;
+      s.position.set(x, FALLS_POOL.y + 0.6, z);
+      s.scale.setScalar(3);
+      this.group.add(s);
+      this.fallsMist.push({ s, x, y: FALLS_POOL.y + 0.5, z, p: rng() });
+    }
   }
 
   /**
@@ -3050,6 +3762,39 @@ export class World {
       m.s.material.opacity = Math.min(1, p * 8) * (1 - p) * 0.85;
     }
     this.water.position.y = WATER_Y + Math.sin(this.time * 0.9) * 0.05;
+    // scenic water: scroll falls/stream foam, swirl the plunge pool, cycle
+    // mist sprites and fountain jets (all allocations stay in build*)
+    if (this.fallsTexA) this.fallsTexA.offset.y = -((this.time * 1.35) % 1);
+    if (this.fallsTexB) this.fallsTexB.offset.y = 0.41 - ((this.time * 1.05) % 1);
+    if (this.streamTex) this.streamTex.offset.y = -((this.time * 0.4) % 1);
+    if (this.fountainTex) this.fountainTex.offset.y = (this.time * 0.03) % 1;
+    if (this.poolTex) this.poolTex.offset.x = (this.time * 0.008) % 1;
+    if (this.poolMesh) this.poolMesh.rotateOnWorldAxis(TMP_Y, dt * 0.045);
+    for (const m of this.fallsMist) {
+      const p = (m.p + this.time * 0.07) % 1;
+      m.s.position.set(m.x + p * 1.6, m.y + p * 3.2, m.z + p * 0.8);
+      m.s.scale.setScalar(2.6 + p * 5.5);
+      m.s.material.opacity = Math.min(1, p * 6) * (1 - p) * 0.3;
+    }
+    for (const m of this.fountainMist) {
+      const p = (m.p + this.time * 0.05) % 1;
+      m.s.position.set(m.x, m.y + p * 1.3, m.z);
+      m.s.scale.setScalar(1.8 + p * 3.6);
+      m.s.material.opacity = Math.min(1, p * 6) * (1 - p) * 0.22;
+    }
+    if (this.fountainJets) {
+      const fj = this.fountainJets;
+      const pos = fj.pts.geometry.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < fj.count; i++) {
+        const t01 = (this.time * 0.85 + fj.seed[i]) % 1;
+        const T = t01 * fj.life[i];
+        const o = i * 3;
+        pos.array[o] = fj.org[o] + fj.vel[o] * T;
+        pos.array[o + 1] = fj.org[o + 1] + fj.vel[o + 1] * T - 4.9 * T * T;
+        pos.array[o + 2] = fj.org[o + 2] + fj.vel[o + 2] * T;
+      }
+      pos.needsUpdate = true;
+    }
     // door swing: damped ease normally, spring overshoot for ~0.55s after a bash
     {
       const dtc = Math.min(dt, 0.05);

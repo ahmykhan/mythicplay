@@ -11,7 +11,7 @@ recordings are used.
 
 Build note: outbound access to public CC0 hosts (kenney.nl, freesound.org)
 was unavailable from the build environment, so no downloaded CC0 packs were
-used; all 95 slots are original bakes.
+used; all 97 slots are original bakes.
 
 ## Assets
 
@@ -44,6 +44,7 @@ used; all 95 slots are original bakes.
 - `flash_bang` — Original Procedural Acoustic Bake
 - `footstep_concrete` — Original Procedural Acoustic Bake
 - `footstep_dirt` — Original Procedural Acoustic Bake
+- `fountain_loop` (loop) — Original Procedural Acoustic Bake
 - `glass_crack` — Original Procedural Acoustic Bake
 - `glass_shatter` — Original Procedural Acoustic Bake
 - `gun_ar` — Original Procedural Acoustic Bake
@@ -106,9 +107,10 @@ used; all 95 slots are original bakes.
 - `train_chug_loop` (loop) — Original Procedural Acoustic Bake
 - `train_horn` — Original Procedural Acoustic Bake
 - `uav_ping` — Original Procedural Acoustic Bake
+- `waterfall_loop` (loop) — Original Procedural Acoustic Bake
 - `weapon_swap` — Original Procedural Acoustic Bake
 - `zip_attach` — Original Procedural Acoustic Bake
 - `zip_detach` — Original Procedural Acoustic Bake
 - `zip_motor_loop` (loop) — Original Procedural Acoustic Bake
 
-Total payload: 1587 KB across 95 slots.
+Total payload: 1673 KB across 97 slots.
