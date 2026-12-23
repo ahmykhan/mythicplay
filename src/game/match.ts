@@ -234,13 +234,14 @@ export class Match {
     );
     // ~20% of bots knocked at close-mid range crawl for 5 s — finisher window
     const botDown =
-      target.bot && by !== null && by !== target && by.pos.distanceTo(target.pos) < 25 && Math.random() < 0.2;
+      target.bot && by !== null && by !== target && by.pos.distanceTo(target.pos) < 25 && Math.random() < 0.35;
     if ((hasReviver || botDown) && !target.downed && !this.inArena(target)) {
       target.downed = true;
       target.downedOnce = true;
       target.lifeState = "downed";
       target.hp = 1;
       target.bleed = target.hasSelfRevive ? 18 : botDown ? 5 : 45;
+      target.bleedMax = target.bleed;
       target.bleedoutTimer = target.bleed;
       target.revive = 0;
       target.veh = -1;
@@ -445,7 +446,14 @@ export class Match {
     } else if (r.k === "land") {
       // client-reported touchdown (its own simulation owns the fall); the
       // host validates it is applying to a live actor and broadcasts infilLand
+      a.landedAt = this.time;
       if (a.alive) this.d.emit({ k: "infilLand", id: from });
+    } else if (r.k === "fallDmg") {
+      // host-validated landing damage: only in the beat after a touchdown
+      const dmg = clamp(r.dmg, 0, 70);
+      if (dmg > 0 && this.time - a.landedAt < 1.2) {
+        this.damage(a, dmg, null, false, "Fall Damage", true);
+      }
     } else if (r.k === "heal") {
       a.hp = Math.min(100, a.hp + 75);
     } else if (r.k === "door") {
@@ -1108,6 +1116,7 @@ export class Match {
           this.kill(a, null, false, "Bleed out");
           continue;
         }
+        a.reviveProg = Math.min(1, Math.max(0, a.revive / 5.5));
         const mate = actors.find((o) => o !== a && o.teamId === a.teamId && o.alive && !o.downed && o.air === GROUND && o.pos.distanceTo(a.pos) < 2.5);
         if (mate) {
           a.revive += dt;

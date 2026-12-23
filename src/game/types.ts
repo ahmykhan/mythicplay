@@ -120,7 +120,8 @@ export type Req =
   | { k: "contractPay"; amt: number; plates: number }
   | { k: "contractFlare"; x: number; y: number; z: number }
   | { k: "trophy"; x: number; y: number; z: number; veh: number }
-  | { k: "tireHit"; v: number; w: number; dmg: number; x: number; y: number; z: number };
+  | { k: "tireHit"; v: number; w: number; dmg: number; x: number; y: number; z: number }
+  | { k: "fallDmg"; dmg: number };
 
 export interface Snapshot {
   mt: number;

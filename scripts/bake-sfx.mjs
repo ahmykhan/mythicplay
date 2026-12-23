@@ -359,6 +359,37 @@ function engineLoop(name, { pps, dur = 2, formantF, formantG, puffHz = 750, bark
   return normalize(loopXfade(out, total, xf), -7);
 }
 
+function lowHpBreathLoop(name) {
+  const r = mulberry(hashStr(name));
+  const dur = 2.2;
+  const xf = 0.3;
+  const N = secs(dur + xf);
+  const out = new Float32Array(N);
+  const w = white(r, N);
+  const breath = bp(w, 620, 0.8); // airy airway band
+  const breathLo = lp(w, 280); // chest rumble under the breath
+  for (let i = 0; i < N; i++) {
+    const t = i / SR;
+    // ragged cycle: sharp gasp in, tense hold, long wheeze out with flutter
+    const cyc = t % dur;
+    let env;
+    if (cyc < 0.45) env = Math.sin((cyc / 0.45) * Math.PI * 0.5);
+    else if (cyc < 0.8) env = 1 - (cyc - 0.45) / 0.35 * 0.35;
+    else env = Math.max(0, 1 - (cyc - 0.8) / 1.4) * (0.65 + 0.35 * Math.sin(TAU * 2.3 * t));
+    const flutter = 1 + 0.12 * Math.sin(TAU * 11 * t) * (cyc > 0.8 ? 1 : 0.3);
+    out[i] = (breath[i] * 0.85 + breathLo[i] * 0.5) * env * flutter;
+  }
+  // deep double-thump heartbeat: 55 Hz pair every 1.1 s (two per loop)
+  for (let k = 0; k < 2; k++) {
+    const at = k * 1.1;
+    thud(out, r, { at, f: 58, dur: 0.16, g: 1.0 });
+    thud(out, r, { at: at + 0.3, f: 52, dur: 0.13, g: 0.7 });
+    seg(out, sineConst(55, 0.22, { tau: 0.07 }), at, 0.55);
+    seg(out, sineConst(55, 0.18, { tau: 0.06 }), at + 0.3, 0.4);
+  }
+  return normalize(loopXfade(out, dur, xf), -7);
+}
+
 function tireFlatLoop(name) {
   const r = mulberry(hashStr(name));
   const dur = 1.2;
@@ -978,6 +1009,7 @@ const RENDERERS = {
   atv_loop: () => engineLoop("atv_loop", { pps: 47, formantF: 500, formantG: 0.35, puffHz: 800, barkF: 720, jitter: 0.05, missEvery: 7 }),
   tire_skid: () => tireSkidLoop("tire_skid"),
   tire_flat_loop: () => tireFlatLoop("tire_flat_loop"),
+  low_hp_breath_loop: () => lowHpBreathLoop("low_hp_breath_loop"),
 self_revive_loop: () => selfReviveLoop("self_revive_loop"),
   car_crash: () => oneShot("car_crash", 0.85, (o, r) => {
     thud(o, r, { f: 300, dur: 0.3, g: 1.0 });
@@ -1100,6 +1132,22 @@ self_revive_loop: () => selfReviveLoop("self_revive_loop"),
     tick(o, r, { at: 0.01, f: 700, q: 1.2, dur: 0.05, g: 0.6 });
     grains(o, r, { at: 0.02, count: 14, fMin: 900, fMax: 3200, dur: 0.3, g: 0.5, q: 2.5 });
   }),
+  breath_recover: () => oneShot("breath_recover", 0.65, (o, r) => {
+    const w = white(r, secs(0.65));
+    // one long relieved exhale: airy band swelling, then settling away
+    seg(o, env(bp(w, 520, 0.8), { attack: 0.06, tau: 0.34 }), 0, 0.9);
+    seg(o, env(lpVar(w, 900, 240), { attack: 0.04, tau: 0.3 }), 0.02, 0.5);
+    thud(o, r, { at: 0.02, f: 120, dur: 0.2, g: 0.35 }); // chest release
+  }),
+  slide_gravel: () => oneShot("slide_gravel", 0.55, (o, r) => {
+    const w = white(r, secs(0.55));
+    // boot/fabric scrape: mid-band roar with a fast attack, gritty decay
+    seg(o, env(bp(w, 1400, 0.9), { attack: 0.008, tau: 0.22 }), 0, 0.85);
+    seg(o, env(hp(w, 3000), { attack: 0.005, tau: 0.12 }), 0.01, 0.5); // gravel hiss
+    seg(o, env(lp(w, 420), { attack: 0.01, tau: 0.18 }), 0, 0.55); // cloth weight
+    grains(o, r, { at: 0.02, count: 20, fMin: 1600, fMax: 6200, dur: 0.1, g: 0.4, q: 2.5 }); // kicking grit
+    thud(o, r, { at: 0.01, f: 180, dur: 0.12, g: 0.5 }); // boot dig-in
+  }),
   tire_pop: () => oneShot("tire_pop", 0.38, (o, r) => {
     const w = white(r, secs(0.36));
     // bead-seat crack: full-band snap in the first 15 ms
@@ -1146,7 +1194,7 @@ self_revive_loop: () => selfReviveLoop("self_revive_loop"),
   }),
 };
 
-const LOOPS = new Set(["suv_idle", "suv_rev", "atv_loop", "tire_skid", "tire_flat_loop", "fire_loop", "crate_hum", "plane_interior_loop", "plane_exterior_loop", "skydive_wind_loop", "chute_flutter_loop"]);
+const LOOPS = new Set(["suv_idle", "suv_rev", "atv_loop", "tire_skid", "tire_flat_loop", "low_hp_breath_loop", "fire_loop", "crate_hum", "plane_interior_loop", "plane_exterior_loop", "skydive_wind_loop", "chute_flutter_loop"]);
 const SLOTS = Object.keys(RENDERERS).sort();
 
 /* ------------------------------------------------------------------ output */

@@ -325,6 +325,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
         </div>
       )}
       {hud.inGas && <div className="gas-vignette" />}
+      {hud.lowHp > 0 && <div className="lowhp-vignette" style={{ opacity: hud.lowHp }} />}
       {/* designator binoculars: green rangefinder reticle */}
       {hud.binoc && hud.phase === "playing" && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
@@ -769,6 +770,11 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
           {hud.doorPrompt}
         </div>
       )}
+      {playing && hud.chutePrompt && (
+        <div className="absolute left-1/2 top-[58%] -translate-x-1/2 whitespace-nowrap rounded-sm bg-black/70 px-3 py-1 text-sm font-bold text-white">
+          [SPACE] DEPLOY PARACHUTE
+        </div>
+      )}
       {playing && hud.sliding && (
         <div className="text-shadow absolute left-1/2 top-[60%] -translate-x-1/2 font-display text-2xl tracking-widest text-pubg">SLIDE</div>
       )}
@@ -828,10 +834,17 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
             <div className="h-full bg-gradient-to-r from-red-700 to-red-400" style={{ width: `${Math.round(hud.bleedFrac * 100)}%` }} />
           </div>
           <div className="mt-1 text-sm font-bold tracking-widest text-white">
-            {hud.selfRevive >= 0 ? `HOLD [F] SELF-REVIVE — ${Math.round(hud.selfRevive * 100)}%` : hud.reviving ? "A team-mate is reviving you…" : "Crawl to a team-mate"}
+            {hud.selfRevive >= 0 ? `HOLD [F] SELF-REVIVE — ${Math.round(hud.selfRevive * 100)}%` : hud.reviving ? "A team-mate is reviving you…" : "WAIT FOR TEAMMATE"}
           </div>
           {hud.selfRevive >= 0 && (
-            <div className="mt-1 h-1.5 w-48 overflow-hidden rounded bg-white/20"><div className="h-full bg-[#8fe06a]" style={{ width: `${hud.selfRevive * 100}%` }} /></div>
+            <div
+              className="mt-3 flex h-20 w-20 items-center justify-center rounded-full"
+              style={{ background: `conic-gradient(#8fe06a ${hud.selfRevive * 360}deg, rgba(255,255,255,0.15) 0deg)` }}
+            >
+              <div className="flex h-14 w-14 items-center justify-center rounded-full bg-black/75 text-sm font-bold text-white">
+                {Math.round(hud.selfRevive * 100)}%
+              </div>
+            </div>
           )}
         </div>
       )}

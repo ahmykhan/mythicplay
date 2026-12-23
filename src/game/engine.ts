@@ -262,7 +262,7 @@ export class Game {
       aiming: false, stance: 0, lean: 0, air: GROUND, altitude: 0, canJump: false, vehicle: null, speed: 0,
       sliding: false, sprintLock: false, buyPrompt: false,
       doorPrompt: null, loadout: this.loadout, stateName: "idle",
-      plates: 0, plating: -1, downed: -1, bleedFrac: 0, arenaText: "", fadeK: 0, selfRevive: -1, reviving: false, invOpen: false, team: [],
+      plates: 0, plating: -1, downed: -1, bleedFrac: 0, lowHp: 0, chutePrompt: false, arenaText: "", fadeK: 0, selfRevive: -1, reviving: false, invOpen: false, team: [],
       zoneLabel: "", zoneWarn: false, outside: false, location: "", mapOpen: false, needsClick: false, dying: false, spectating: null,
       feed: [], toast: null, marker: null, sense: { left: 0, right: 0, bottom: 0 }, pop: [], results: null, menuOpen: false, sandboxGuns: this.sandboxGuns,
     });
@@ -2892,7 +2892,10 @@ export class Game {
       const show = mates.includes(a) && a.air !== PLANE && v.z < 1;
       el.style.display = show ? "block" : "none";
       if (!show) continue;
-      el.textContent = `▼ ${a.name} ${Math.round(dist)}m`;
+      el.textContent = a.downed
+        ? `✚ ${a.name} — DOWNED ${Math.max(0, Math.round(a.downedHp))} HP`
+        : `▼ ${a.name} ${Math.round(dist)}m`;
+      el.classList.toggle("downed-tag", a.downed);
       el.style.transform = `translate(${((v.x + 1) / 2) * w}px, ${((1 - v.y) / 2) * h}px) translate(-50%,-100%)`;
     }
   }
@@ -3045,6 +3048,8 @@ export class Game {
       teamsAlive: new Set(this.actors.filter((a) => a.alive).map((a) => a.teamId)).size,
       spectating: !me.alive && local.spectateId >= 0 ? (this.actors[local.spectateId]?.name ?? null) : null,
       health: Math.ceil(Math.max(0, me.hp)),
+      lowHp: me.alive && !me.downed && me.hp <= 35 ? clamp((35 - me.hp) / 35, 0, 1) * 0.75 + 0.25 : 0,
+      chutePrompt: me.alive && me.air === FALL && me.landedAt < 1e8 && me.pos.y - this.world.supportHeight(me.pos.x, me.pos.z, me.pos.y) > 5.5,
       armor: Math.round((Math.min(MAX_ARMOR, Math.max(0, me.armor)) / MAX_ARMOR) * 100),
       armorAbs: Math.ceil(me.armor),
       plateFlash: local.plateFlash,

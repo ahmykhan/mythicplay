@@ -374,6 +374,12 @@ export class LocalPlayer {
   private stagger = 0;
   /** previous frame's height while airborne, for measuring touchdown sink speed */
   private fallY = Number.NaN;
+  /** smoothed camera eye height (stair-step glide) */
+  private camEyeY = 0;
+  /** height where the current uncontrolled fall began (0 = grounded/none) */
+  private fallStartY = 0;
+  /** critical-health audio state (hysteresis: on at <=35 HP, off above 65) */
+  private lowHpOn = false;
   /** seconds since the parachute was cut, during which it won't auto-reopen */
   private chuteLock = 0;
   /** 1 = third-person landing camera, 0 = first person; eases between the two on touchdown */
@@ -904,6 +910,7 @@ export class LocalPlayer {
     const { input } = this.d;
     const me = this.me;
     this.t += dt;
+    this.updateSurvivalFeel();
     if (!me.downed) this.selfReviveT = 0;
     this.updatePing();
     this.updateLook(dt, f);
@@ -933,6 +940,7 @@ export class LocalPlayer {
         this.airVel.x = sy * PLANE_SPEED * 0.85;
         this.airVel.z = cy * PLANE_SPEED * 0.85;
         me.air = FALL;
+        this.fallStartY = me.pos.y;
         this.ejectRollT = 0.35;
       }
       this.state = "fall";
@@ -1012,6 +1020,7 @@ export class LocalPlayer {
     if (this.d.input.consume("crouch") && !f.blocked && me.air === CHUTE) {
       // C cuts the chute away and freefalls; Space reopens (Battle-royale-style)
       me.air = FALL;
+      this.fallStartY = me.pos.y;
       this.chuteLock = 0.9;
       this.d.audio.chuteCut();
     }
@@ -1035,6 +1044,15 @@ export class LocalPlayer {
       this.d.audio.chuteOpen();
     }
     if (landed) {
+      // uncontrolled freefall above ~9 m bites on touchdown (host applies it)
+      if (wasFalling && this.fallStartY > 0) {
+        const fallH = this.fallStartY - me.pos.y;
+        if (fallH > 9) {
+          this.d.req({ k: "fallDmg", dmg: Math.min(70, Math.round((fallH - 9) * 7)) });
+          this.shake = Math.max(this.shake, 0.3);
+        }
+      }
+      this.fallStartY = 0;
       me.landedAt = f.mt;
       this.fallY = Number.NaN;
       this.airVel.x = 0;
@@ -1051,6 +1069,29 @@ export class LocalPlayer {
       this.d.req({ k: "land" }); // host-authoritative infilLand fan-out (optimistic local FX above)
       this.d.input.consume("jump");
     }
+    // freefall gunplay: the weapon is back in hand the moment the canopy is
+    // gone (cut, or never deployed) — under canopy it stays stowed overhead
+    if (me.air === FALL) this.updateWeapons(dt, f);
+  }
+
+  /** Critical-health tension: <=35 HP brings in ragged breathing + heartbeat
+   *  and a 2.6 kHz world muffle; climbing back above 65 HP earns one long
+   *  relieved exhale and clear audio again. */
+  private updateSurvivalFeel() {
+    const me = this.me;
+    if (!this.lowHpOn && me.alive && !me.downed && me.hp <= 35) {
+      this.lowHpOn = true;
+      this.d.audio.setLowHp(true);
+    } else if (this.lowHpOn && (!me.alive || me.downed)) {
+      this.lowHpOn = false;
+      this.d.audio.setLowHp(false);
+    } else if (this.lowHpOn && me.hp > 65) {
+      this.lowHpOn = false;
+      this.d.audio.setLowHp(false);
+      this.d.audio.breathRecover();
+    }
+    const lvl = this.lowHpOn && me.alive && !me.downed ? clamp((35 - me.hp) / 35, 0, 1) : 0;
+    this.d.audio.lowHpBreath(this.lowHpOn ? 0.55 + lvl * 0.45 : 0);
   }
 
   /* -------------------------------------------------------------- vehicles */
@@ -1335,6 +1376,7 @@ export class LocalPlayer {
     const reviving = me.hasSelfRevive && !f.blocked && input.useHeld();
     this.reviveVis = reviving;
     this.d.audio.setSelfRevive(reviving);
+    me.reviveProg = reviving ? clamp(this.selfReviveT / 4, 0, 1) : 0;
     if (reviving) {
       this.selfReviveT += dt;
       if (this.selfReviveT >= 4) {
@@ -1358,9 +1400,9 @@ export class LocalPlayer {
     const fx = Math.sin(this.yaw);
     const fz = Math.cos(this.yaw);
     if (moving > 0.05) {
-      world.moveCircle(me.pos, (fx * move.y - fz * move.x) * 2.2 * dt, (fz * move.y + fx * move.x) * 2.2 * dt, 0.45, 0.7);
+      world.moveCircle(me.pos, (fx * move.y - fz * move.x) * 2.1 * dt, (fz * move.y + fx * move.x) * 2.1 * dt, 0.45, 0.7);
     }
-    me.speed = moving > 0.05 ? 2.2 : 0;
+    me.speed = moving > 0.05 ? 2.1 : 0;
     me.mx = moving > 0.05 ? move.x / moving : 0;
     me.mz = moving > 0.05 ? move.y / moving : 1;
     me.yaw = this.yaw;
@@ -1579,7 +1621,10 @@ export class LocalPlayer {
     // through a slide, or press C mid-air at speed -> dolphin dive.
     if (crouchPressed) {
       if (this.slideT > 0 && this.diveT <= 0) {
-        this.dolphinDive();
+        // C mid-slide: crisp cancel back into the sprint (holding C still dives)
+        this.slideT = 0;
+        this.slideCd = 0.4;
+        me.stance = 0;
       } else if (!this.grounded && this.diveT <= 0 && me.speed > 7) {
         this.dolphinDive();
       } else if (this.slideT <= 0 && this.slideCd <= 0 && this.grounded && me.speed > 6.2 && me.stance === 0) {
@@ -1703,6 +1748,7 @@ export class LocalPlayer {
       if (!this.tryMantle()) {
         this.vy = MOVE.jumpVel;
         this.grounded = false;
+        this.fallStartY = me.pos.y;
       }
     } else if (jump && !this.grounded && this.vy > -3 && this.mantleT <= 0) {
       // grab a ledge mid-jump instead of sailing past it
@@ -1735,7 +1781,20 @@ export class LocalPlayer {
       me.pos.y = ground;
       this.vy = 0;
       this.grounded = true;
+      this.fallStartY = 0;
     } else this.grounded = false;
+
+    // walked/jumped off a tall edge: once clear of the takeoff point this is
+    // a real freefall — chute rules + fall damage take over (updateSkydive)
+    if (!this.grounded && me.air === GROUND && this.vy < -2) {
+      if (this.fallStartY <= 0) this.fallStartY = me.pos.y;
+      if (this.fallStartY - me.pos.y > 1.4) {
+        me.air = FALL;
+        this.airVel.x = this.velX;
+        this.airVel.z = this.velZ;
+        this.fallY = me.pos.y;
+      }
+    }
 
     if (this.grounded && me.speed > 1 && me.stance < 2 && this.slideT <= 0) {
       this.step += me.speed * dt;
@@ -3170,13 +3229,13 @@ export class LocalPlayer {
     const onFoot = me.alive && me.air === GROUND && me.veh < 0 && !me.downed;
     const passenger = me.veh >= 0 && me.seat > 0;
     const atvRear = passenger && this.d.vehicles[me.veh]?.kind === "atv"; // exposed rack gunner may ADS
-    const wantsAim = (onFoot || atvRear) && !f.blocked && input.aiming() && this.switchT <= 0 && this.sprintOut <= 0 && this.adsBlockT <= 0 && this.mantleT <= 0; // ADS allowed mid-reload; firing stays gated
+    const wantsAim = (onFoot || atvRear || (me.alive && me.air === FALL && me.veh < 0)) && !f.blocked && input.aiming() && this.switchT <= 0 && this.sprintOut <= 0 && this.adsBlockT <= 0 && this.mantleT <= 0; // ADS allowed mid-reload; firing stays gated
     // heavier weapons take longer to bring up to the eye
     this.aimT = damp(this.aimT, wantsAim ? 1 : 0, 2.6 / def.adsTime, dt);
     // bolt-action: cycling the bolt drops the scope briefly (chamber kick), then it re-raises
     if (def.fireMode === "bolt" && this.boltT > this.boltDur * 0.35) this.aimT = damp(this.aimT, 0, 11, dt);
     const scoped = onFoot && this.scoped;
-    const eyeAim = me.alive && me.air === GROUND && me.veh < 0;
+    const eyeAim = me.alive && (me.air === GROUND || me.air === FALL) && me.veh < 0; // freefall keeps first-person gunplay
     // third person only while dropping in; ease back to first person after touchdown
     this.landBlend = damp(this.landBlend, eyeAim ? 0 : 1, eyeAim ? 11 : 7, dt);
     // stage-1 cargo-bay cinematic owns the camera while it runs
@@ -3195,13 +3254,17 @@ export class LocalPlayer {
     me.poseTac = this.tacSprint;
     me.posePlating = this.plateT >= 0 && me.veh < 0;
     me.plateProg = me.posePlating ? this.plateAnim.progress : -1;
-    const pivot = this.v1.set(me.pos.x, me.pos.y + (me.downed ? 0.62 : eyeHeight(me.stanceT)) - this.slideK * 0.3, me.pos.z);
+    const pivot = this.v1.set(me.pos.x, me.pos.y + (me.downed ? 0.58 : eyeHeight(me.stanceT)) - this.slideK * 0.32, me.pos.z);
     // subtle procedural head-bob while moving on foot (fades out in ADS)
     if (onFoot && this.grounded) {
       const bk = clamp(me.speed / 8, 0, 1) * (1 - this.aimT * 0.75);
       pivot.y += Math.sin(this.walkCycle * 2) * 0.02 * bk;
       pivot.addScaledVector(this.right, Math.cos(this.walkCycle) * 0.012 * bk);
     }
+    // stair-step glide: the eye eases over tread snaps instead of stepping
+    if (Math.abs(pivot.y - this.camEyeY) > 3) this.camEyeY = pivot.y;
+    else this.camEyeY = damp(this.camEyeY, pivot.y, 16, dt);
+    pivot.y = this.camEyeY;
     const cam = camera.position;
     let reach = 10;
 
@@ -3334,7 +3397,7 @@ export class LocalPlayer {
         const jk = clamp(this.chuteJoltT / 0.3, 0, 1);
         camera.rotateX(0.22 * jk * jk);
       }
-      if (onFoot) camera.rotateZ(-lean * 0.085 - this.strafeK * 0.026 + this.slideK * 0.055 * this.slideRollDir + this.meleeRoll);
+      if (onFoot) camera.rotateZ(-lean * 0.085 - this.strafeK * 0.026 + this.slideK * 0.0785 * this.slideRollDir + this.meleeRoll);
       // scoped breathing sway; hold Shift to hold your breath
       if (scoped) {
         this.breathCd = Math.max(0, this.breathCd - dt);
@@ -3355,9 +3418,9 @@ export class LocalPlayer {
 
     const base = this.baseFov();
     let fov = lerp(base, this.optic.fov, this.aimT); // absolute ADS FOV from the fitted optic
-    // locomotion FOV kicks: sprint +5, tac-sprint +11, slide +15 (ADS takes over via aimT)
+    // locomotion FOV kicks: sprint +5, tac-sprint +6, slide +15 (ADS takes over via aimT)
     if (me.alive && me.air === GROUND) {
-      const kick = this.slideT > 0 ? 15 : this.tacSprint ? 11 : this.sprinting ? 5 : 0;
+      const kick = this.slideT > 0 ? 15 : this.tacSprint ? 6 : this.sprinting ? 5 : 0;
       fov += (kick + (this.stimT > 0 ? 6 : 0)) * (1 - this.aimT); // stim cyan FOV surge
       if (this.silentT > 0) fov += 5 * (1 - this.aimT); // SILENT STEP speed-FOV kick
     }
@@ -3449,15 +3512,15 @@ export class LocalPlayer {
     let ry = 0;
     let rz = 0;
     // sprint: weapon lowered, can't fire until the raise finishes
-    py -= lower * 0.16;
-    rx += lower * 0.55;
-    ry += lower * 0.3;
-    rz += lower * 0.22;
-    // tactical sprint: high-ready — centered, muzzle raised ~40°, rhythmic bob
+    py -= lower * 0.12;
+    rx += lower * 0.38;
+    ry += lower * 0.49; // standard sprint: ~28° yaw across the chest
+    rz += lower * 0.12;
+    // tactical sprint: high-ready — barrel up ~52°, rotated inward, rhythmic bob
     px = lerp(px, px * 0.3, this.tacK);
     py += this.tacK * 0.05 + Math.sin(this.walkCycle * 2) * 0.014 * this.tacK;
-    rx -= this.tacK * 0.77;
-    ry -= this.tacK * 0.18;
+    rx -= this.tacK * 1.29; // net ~52° muzzle-up over the sprint dip
+    ry -= this.tacK * 0.42;
     rz -= this.tacK * 0.22;
     // archetype reload pose: cant/roll/dip per reloadStyle (front mag, rear bullpup, belt box, bolt clip, grip mag, tube rock)
     if (this.reloadT > 0) {
@@ -3510,6 +3573,10 @@ export class LocalPlayer {
     px += Math.cos(this.walkCycle) * 0.008 * speedK * stillK - this.meleeK * 0.12;
     py += Math.sin(this.walkCycle * 2) * 0.012 * speedK * stillK - this.meleeK * 0.05 - this.landDip * 0.06 * (1 - ads * 0.7);
     py += Math.sin(this.armPhase) * 0.0032 * (1 - speedK) * stillK; // idle breathing
+    // figure-8 idle sway + a light upward float while the jump crests
+    py += Math.sin(this.t * 1.35) * 0.0022 * stillK * (1 - speedK);
+    px += Math.cos(this.t * 1.35) * 0.0016 * stillK * (1 - speedK);
+    if (!this.grounded) py += clamp(this.vy, 0, 7) * 0.005 * stillK;
     pz += this.viewKick * 0.3 * kickK - this.meleeK * 0.25; // per-shot Z kickback (~55mm on the rifle)
     rx += (this.swayY + this.viewKick * 0.07) * kickK + this.meleeK * 0.5 + this.landDip * 0.1 * (1 - ads * 0.7);
     ry += this.swayX * kickK + this.meleeK * 0.4;

@@ -241,6 +241,10 @@ export interface HudState {
   plates: number;
   plating: number;
   downed: number;
+  /** critical-health vignette intensity 0..1 (0 = off) */
+  lowHp: number;
+  /** freefalling high above the ground: show the deploy-parachute prompt */
+  chutePrompt: boolean;
   /** 0..1 bleed-out remaining while downed (100 HP bar) */
   bleedFrac: number;
   /** Detention Arena: countdown/banner text ("" = none) */

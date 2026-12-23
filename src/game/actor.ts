@@ -114,6 +114,11 @@ export class Actor {
   bleedoutTimer = 0;
   wantDrop = 0;
   bleed = 0;
+  /** bleed-out clock total the current bleed counts down from (18 s kit / 45 s team / 5 s bot) */
+  bleedMax = 18;
+  /** synced display state: 100..0 downed HP and 0..1 revive-channel progress */
+  downedHp = 0;
+  reviveProg = 0;
   revive = 0;
   kills = 0;
   /** ground-cash wallet (host-owned; mirrored to guests in the snapshot) */
@@ -270,6 +275,7 @@ export class Actor {
       slide: this.poseSlide,
       tac: this.poseTac,
       plating: this.posePlating,
+      downed: this.downed,
     });
     root.rotation.y = this.yaw;
   }
@@ -287,6 +293,8 @@ export class Actor {
       this.phantom ? 1 : 0,
       this.air === PLANE ? 1 : 0,
       time - this.lastShot < 0.2 ? 1 : 0,
+      this.downed ? Math.round(clamp(this.bleed / Math.max(1, this.bleedMax), 0, 1) * 100) : 0,
+      this.downed ? Math.round(clamp(this.reviveProg, 0, 1) * 100) / 100 : 0,
     ];
   }
 
@@ -307,6 +315,8 @@ export class Actor {
     this.phantom = d[27] === 1;
     this.invulnerable = d[28] === 1;
     this.isFiring = d[29] === 1;
+    this.downedHp = d[30] ?? 0;
+    this.reviveProg = d[31] ?? 0;
     this.reload = d[13];
     this.veh = d[14];
     this.seat = d[23] ?? -1;

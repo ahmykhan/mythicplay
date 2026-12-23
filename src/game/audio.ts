@@ -80,6 +80,7 @@ const ALL_SLOTS = [
   "arena_buzzer", "arena_win", "redeploy_alert", "self_revive_loop", "alert_sense",
   "scanner_sweep", "scanner_ping", "silent_step_on", "pod_deploy", "pod_intercept", "crate_deploy",
   "tire_pop", "tire_flat_loop",
+  "low_hp_breath_loop", "breath_recover", "slide_gravel",
 ];
 /** Loaded first so combat audio is ready immediately after unlock. */
 const PRIORITY_SLOTS = [
@@ -87,7 +88,7 @@ const PRIORITY_SLOTS = [
   "hit_flesh", "hit_armor", "armor_break", "hit_headshot", "kill_confirm", "squad_wipe",
   "bolt_click", "footstep_concrete", "footstep_dirt", "explosion_close", "explosion_far",
 ];
-const LOOP_SLOTS = new Set(["suv_idle", "suv_rev", "atv_loop", "tire_skid", "tire_flat_loop", "fire_loop", "crate_hum", "plane_interior_loop", "plane_exterior_loop", "skydive_wind_loop", "chute_flutter_loop", "self_revive_loop"]);
+const LOOP_SLOTS = new Set(["suv_idle", "suv_rev", "atv_loop", "tire_skid", "tire_flat_loop", "low_hp_breath_loop", "fire_loop", "crate_hum", "plane_interior_loop", "plane_exterior_loop", "skydive_wind_loop", "chute_flutter_loop", "self_revive_loop"]);
 const COMBAT_SLOTS = new Set([
   "gun_ar", "gun_ump", "gun_smg", "gun_shotgun", "gun_sniper", "gun_pistol", "gun_suppressed",
   "hit_flesh", "hit_armor", "armor_break", "hit_headshot", "kill_confirm", "squad_wipe",
@@ -163,7 +164,9 @@ const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
 export class AudioEngine {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null; // user master gain
-  private muffle: BiquadFilterNode | null = null; // flashbang lowpass riding the whole mix
+  private muffle: BiquadFilterNode | null = null; // shared lowpass riding the whole mix
+  private muffleFlash = false;
+  private lowHpMuffle = false;
   private busIn: GainNode | null = null; // everything sums here, pre-master
   private sfxBus: GainNode | null = null;
   private vehBus: GainNode | null = null;
@@ -663,7 +666,9 @@ export class AudioEngine {
 
   /** fabric whoosh as a slide launches */
   slide() {
-    this.burst({ dur: 0.3, gain: 0.3, freq: 500, sweep: 1500, type: "bandpass", q: 1.5 });
+    if (!this.play("slide_gravel", 0.9, 0, {})) {
+      this.burst({ dur: 0.3, gain: 0.3, freq: 500, sweep: 1500, type: "bandpass", q: 1.5 });
+    }
   }
 
   /**
@@ -739,8 +744,20 @@ export class AudioEngine {
 
   /** Temporary master lowpass muffle while flashbanged (rides the whole mix, recovers smoothly). */
   setMuffled(on: boolean) {
+    this.muffleFlash = on; // flashbang whiteout wins over everything
+    this.applyMuffle();
+  }
+
+  /** Critical-health tunnel hearing: distant world muffles to ~2.6 kHz. */
+  setLowHp(on: boolean) {
+    this.lowHpMuffle = on;
+    this.applyMuffle();
+  }
+
+  private applyMuffle() {
     if (!this.ctx || !this.muffle) return;
-    this.muffle.frequency.setTargetAtTime(on ? 620 : 18000, this.ctx.currentTime, on ? 0.03 : 0.5);
+    const f = this.muffleFlash ? 620 : this.lowHpMuffle ? 2600 : 18000;
+    this.muffle.frequency.setTargetAtTime(f, this.ctx.currentTime, this.muffleFlash ? 0.03 : 0.35);
   }
 
   reloadDone() {
@@ -893,6 +910,9 @@ export class AudioEngine {
       bed.gain.gain.setTargetAtTime(0, t, 0.08);
       bed.level = 0;
     }
+    this.muffleFlash = false;
+    this.lowHpMuffle = false;
+    this.applyMuffle();
     if (this.gasGain) {
       this.gasGain.gain.setTargetAtTime(0, t, 0.08);
       this.gasLevel = 0;
@@ -1061,6 +1081,18 @@ export class AudioEngine {
   redeployAlert() {
     if (!this.play("redeploy_alert", 0.95, 0, {})) {
       this.burst({ dur: 0.3, gain: 0.3, freq: 1800, type: "bandpass", q: 3 });
+    }
+  }
+
+  /** Critical-health breathing bed: ragged breaths over a deep heartbeat. */
+  lowHpBreath(level: number) {
+    this.loopBed("low_hp_breath_loop", level, 0, "lowhp", 0.55);
+  }
+
+  /** Relieved exhale when health climbs back above the danger line. */
+  breathRecover() {
+    if (!this.play("breath_recover", 0.9, 0, {})) {
+      this.burst({ dur: 0.4, gain: 0.18, freq: 700, sweep: 220, type: "bandpass", q: 1 });
     }
   }
 

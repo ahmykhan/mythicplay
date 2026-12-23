@@ -11,7 +11,7 @@ recordings are used.
 
 Build note: outbound access to public CC0 hosts (kenney.nl, freesound.org)
 was unavailable from the build environment, so no downloaded CC0 packs were
-used; all 80 slots are original bakes.
+used; all 83 slots are original bakes.
 
 ## Assets
 
@@ -22,6 +22,7 @@ used; all 80 slots are original bakes.
 - `armor_break` — Original Procedural Acoustic Bake
 - `atv_loop` (loop) — Original Procedural Acoustic Bake
 - `bolt_click` — Original Procedural Acoustic Bake
+- `breath_recover` — Original Procedural Acoustic Bake
 - `buy_confirm` — Original Procedural Acoustic Bake
 - `car_crash` — Original Procedural Acoustic Bake
 - `car_door` — Original Procedural Acoustic Bake
@@ -62,6 +63,7 @@ used; all 80 slots are original bakes.
 - `knife_pickup` — Original Procedural Acoustic Bake
 - `knife_throw` — Original Procedural Acoustic Bake
 - `land_heavy` — Original Procedural Acoustic Bake
+- `low_hp_breath_loop` (loop) — Original Procedural Acoustic Bake
 - `melee_hit` — Original Procedural Acoustic Bake
 - `melee_swing` — Original Procedural Acoustic Bake
 - `molotov_shatter` — Original Procedural Acoustic Bake
@@ -85,6 +87,7 @@ used; all 80 slots are original bakes.
 - `shell_drop` — Original Procedural Acoustic Bake
 - `silent_step_on` — Original Procedural Acoustic Bake
 - `skydive_wind_loop` (loop) — Original Procedural Acoustic Bake
+- `slide_gravel` — Original Procedural Acoustic Bake
 - `smoke_hiss` — Original Procedural Acoustic Bake
 - `squad_wipe` — Original Procedural Acoustic Bake
 - `stim_inject` — Original Procedural Acoustic Bake
@@ -96,4 +99,4 @@ used; all 80 slots are original bakes.
 - `uav_ping` — Original Procedural Acoustic Bake
 - `weapon_swap` — Original Procedural Acoustic Bake
 
-Total payload: 1324 KB across 80 slots.
+Total payload: 1391 KB across 83 slots.
