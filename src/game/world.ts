@@ -1849,9 +1849,9 @@ export class World {
     this.slab(p.x + 1, p.z + 2, base + 0.08, 72, 7, "asphalt", 0x6b6b6d);
     this.slab(p.x + 1, p.z - 3.4, base + 0.1, 72, 3.4, "concrete", 0xa39c8e);
     this.slab(p.x + 1, p.z + 7.4, base + 0.1, 72, 3.4, "concrete", 0xa39c8e);
-    this.apartBlock(p.x - 16, p.z - 11, 20, 12, 4, "brick", 0xc08a68, "N", { side: "E", floor: 2 });
+    this.apartBlock(p.x - 16, p.z - 11, 20, 12, 4, "brick", 0xb59c84, "N", { side: "E", floor: 2 });
     this.apartBlock(p.x + 9.5, p.z - 11, 19, 12, 4, "plaster", 0xd8cdb4, "N", { side: "W", floor: 2 });
-    this.apartBlock(p.x + 2, p.z + 13, 22, 12, 3, "brick", 0xa87a5c, "S");
+    this.apartBlock(p.x + 2, p.z + 13, 22, 12, 3, "brick", 0x9c8874, "S");
     // skybridge between A and B at floor 2 (both buildings door onto it)
     const bridgeY = base + 0.15 + 2 * 3.4;
     const bx0 = p.x - 6;
@@ -1891,9 +1891,9 @@ export class World {
       this.block("metal", p.x + dx, base + 1.45, p.z + dz, 2.3, 0.1, 1.3, 0x33493a, false);
     }
     // infill: three compact two-storey houses + alley cover so the street fights at room scale
-    this.twoStoryHouse(p.x - 34, p.z - 11, 14, 10, "N", "brick", 0xb58562);
+    this.twoStoryHouse(p.x - 34, p.z - 11, 14, 10, "N", "brick", 0xab9478);
     this.twoStoryHouse(p.x + 26.5, p.z - 11, 13, 10, "N", "plaster", 0xcfc3a8);
-    this.twoStoryHouse(p.x + 22, p.z + 14, 14, 10, "S", "brick", 0xa87a5c);
+    this.twoStoryHouse(p.x + 22, p.z + 14, 14, 10, "S", "brick", 0x9c8874);
     this.lootCrate(p.x - 29.5, p.z - 13, false, this.getHeight(p.x - 34, p.z - 11) + 0.15);
     this.lootCrate(p.x + 26, p.z - 13, true, this.getHeight(p.x + 26.5, p.z - 11) + 0.15);
     this.block("metal", p.x - 3, base + 0.7, p.z - 2.5, 2.2, 1.4, 1.2, 0x3e5a44);
