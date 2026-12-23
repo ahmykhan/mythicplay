@@ -2,6 +2,7 @@ import type { Profile } from "./accounts";
 import type { OpticId, WeaponId } from "./config";
 import type { FriendEntry } from "./friends";
 import type { Loadout } from "./loadout";
+import type { StreakId } from "./killstreaks";
 import type { FriendPresenceState, LobbyPlayer, MatchMode, Nade, TacticalId } from "./types";
 
 export type Phase = "auth" | "menu" | "lobby" | "playing" | "paused" | "results";
@@ -79,7 +80,10 @@ export interface Settings {
   openMic: boolean;
   /** voice chat default channel */
   voiceChannel: "all" | "team";
-  quality: "high" | "low";
+  /** render quality tier: DPR cap, shadow size, particle density (default high, medium on weak devices) */
+  graphicsQuality: "high" | "medium" | "low";
+  /** F3 / Settings performance readout overlay */
+  perfHud: boolean;
   /** local BR format: every bot solo, or bot pairs/duos (+ friendly AI) */
   brMode: "solos" | "duos";
   /** Resurgence: eliminated fighters redeploy after 12s in the early circles */
@@ -234,10 +238,20 @@ export interface HudState {
   sliding: boolean;
   buyPrompt: boolean;
   doorPrompt: string | null;
+  /** "[F] OPEN SUPPLY CRATE" while standing at an unopened crate, else null */
+  cratePrompt: string | null;
+  /** "[F] USE ASCENDER" / "[F] RIDE ZIPLINE" / "[Space] DETACH" traversal prompt, else null */
+  zipPrompt: string | null;
+  /** ground-weapon card while aiming at one on the floor, else null */
+  groundWep: { name: string; cls: string; gold: boolean; atts: string[] } | null;
   stateName: string;
   plates: number;
   plating: number;
   downed: number;
+  /** critical-health vignette intensity 0..1 (0 = off) */
+  lowHp: number;
+  /** freefalling high above the ground: show the deploy-parachute prompt */
+  chutePrompt: boolean;
   /** 0..1 bleed-out remaining while downed (100 HP bar) */
   bleedFrac: number;
   /** Detention Arena: countdown/banner text ("" = none) */
@@ -270,6 +284,20 @@ export interface HudState {
   uavCharges: number;
   /** Precision Jet Strike: equipped charges held + airspace cooldown seconds */
   strikeHeld: number;
+  /** slot-5 streak held by the local player (null = none) */
+  streak: StreakId | null;
+  /** binocular lock state: "none" | "range" | "locked" | "sky" */
+  binocState: "none" | "range" | "locked" | "sky";
+  /** active radio banner + its expiry (match time) */
+  banner: { text: string; until: number } | null;
+  /** Tactical Loadout Drop picker overlay open (F at a landed crate) */
+  loadoutPicker: boolean;
+  /** standing at a landed Tactical Loadout crate (F opens the picker) */
+  nearLoadoutCrate: boolean;
+  /** enemy counter-drone jamming this player's radar */
+  radarJammed: boolean;
+  /** counter-radar drone currently active (any owner) */
+  droneActive: boolean;
   strikeCd: number;
   /** designator binoculars raised + rangefinder distance (m) */
   binoc: boolean;

@@ -3,7 +3,7 @@ import { Accounts, type Profile } from "./accounts";
 import { Actor, CHUTE, FALL, GROUND, PLANE } from "./actor";
 import { AudioEngine } from "./audio";
 import { pickBotWeapon } from "./bot";
-import { BUY_MENU, BUY_PRICES, BUY_STATIONS, MAX_ARMOR, TROPHY_RADIUS, WEAPONS, getLevel, getOnlineConfig, WEAPON_ORDER, type BuyItemId, type EnemyKind, type LevelConfig, type WeaponId } from "./config";
+import { ATTACHMENT_OPTIC, BUY_MENU, BUY_PRICES, BUY_STATIONS, MAX_ARMOR, OPTICS, TROPHY_RADIUS, WEAPONS, getLevel, getOnlineConfig, WEAPON_ORDER, type BuyItemId, type EnemyKind, type LevelConfig, type MagSlot, type MuzzleSlot, type OpticSlot, type WeaponId } from "./config";
 import { gunSkinById, isGunSkinOwned, isOutfitOwned, outfitById } from "./cosmetics";
 import { Effects } from "./effects";
 import { flightYaw, jumpWindow, makeFlight, planeAt } from "./flight";
@@ -11,7 +11,7 @@ import { InfilDirector } from "./infil";
 import { friendKey, friendTag, PresenceService, roomInviteLink, type FriendEntry } from "./friends";
 import { drawCompass, drawGasHaze, drawGasMask, drawMinimap, drawVehicleHud, type MapData } from "./hudDraw";
 import { Input, type Action } from "./input";
-import { loadLoadout, saveLoadout, type Loadout } from "./loadout";
+import { applyCustomSlot, loadLoadout, saveLoadout, type Loadout } from "./loadout";
 import { LocalPlayer, type LocalFrame } from "./local";
 import { Match, flashDuration } from "./match";
 import { createContractRadio, createMunitionsCrate, createPlane, createPod, createUplinkTerminal, LOOT_COLORS, type MunitionsCrate, type PodDevice } from "./models";
@@ -36,6 +36,7 @@ import { createStore, type FeedEntry, type FriendStatus, type HudState, type Pha
 import type { ActorSeed, Ev, FriendPresenceState, LobbyPlayer, MatchMode, Nade, MatchSetup, NetMsg, Req, Snapshot, TacticalId } from "./types";
 import { damp, clamp, lerp, mulberry32, wrapAngle } from "./utils";
 import { SHOWCASE, World } from "./world";
+import { balloonCentre } from "./ziplines";
 import { Zone } from "./zone";
 
 /** DOM nodes the game draws into directly every frame (cheaper than React state). */
@@ -51,6 +52,7 @@ export interface Overlay {
   gasmask: HTMLCanvasElement | null;
   gasHaze: HTMLCanvasElement | null;
   veh: HTMLCanvasElement | null;
+  perf: HTMLDivElement | null;
 }
 
 interface Snap {
@@ -71,9 +73,27 @@ const NAMES = [
 function loadSettings(fallback: Settings): Settings {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
-    return raw ? { ...fallback, ...(JSON.parse(raw) as Partial<Settings>) } : fallback;
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<Settings> & { quality?: string };
+    // migrate the legacy binary quality switch onto the 3-tier graphicsQuality
+    if (!parsed.graphicsQuality && parsed.quality) {
+      parsed.graphicsQuality = parsed.quality === "high" ? "high" : parsed.quality === "medium" ? "medium" : "low";
+    }
+    delete parsed.quality;
+    return { ...fallback, ...parsed };
   } catch {
     return fallback;
+  }
+}
+
+/** Default tier: high on desktop-class hardware, medium on weak/mobile devices. */
+function defaultGraphicsQuality(): "high" | "medium" | "low" {
+  try {
+    const cores = navigator.hardwareConcurrency || 8;
+    const mobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+    return cores <= 4 || mobile ? "medium" : "high";
+  } catch {
+    return "high";
   }
 }
 
@@ -92,7 +112,7 @@ function roomCodeFromUrl() {
 export class Game {
   readonly store: Store<HudState>;
   readonly input = new Input();
-  readonly overlay: Overlay = { compass: null, minimap: null, bigmap: null, crosshair: null, damage: null, tags: null, dmgnums: null, pings: null, gasmask: null, gasHaze: null, veh: null };
+  readonly overlay: Overlay = { compass: null, minimap: null, bigmap: null, crosshair: null, damage: null, tags: null, dmgnums: null, pings: null, gasmask: null, gasHaze: null, veh: null, perf: null };
   readonly accounts = new Accounts();
 
   private readonly audio = new AudioEngine();
@@ -122,12 +142,19 @@ export class Game {
   private last = performance.now();
   private wall = 0;
   private hudTimer = 0;
+  /** balloon ids currently venting destroy smoke (match-time deadlines) */
+  private readonly balloonSmoke = new Map<number, number>();
+  private readonly zipTmp = new THREE.Vector3();
   /** smoothed inside-gas proximity 0..1 (fog/HUD haze/hiss driver) */
   private gasK = 0;
   private uid = 1;
   private pixelRatio = 1;
   private frameTime = 0;
   private frameCount = 0;
+  /** F3 perf readout smoothing (zero-allocation; written to a DOM node 4x/s) */
+  private perfFps = 0;
+  private perfMs = 0;
+  private perfT = 0;
 
   /* current match */
   private setup: MatchSetup | null = null;
@@ -156,6 +183,8 @@ export class Game {
   private winner: string | null = null;
   private mapOpen = false;
   private buyOpen = false;
+  private loadoutPickerOpen = false;
+  private banner: { text: string; until: number } | null = null;
   private buyStationIdx = -1;
   private buyNearIdx = -1;
   private readonly radios: { x: number; z: number; beacon: THREE.Mesh; phase: number }[] = [];
@@ -227,19 +256,19 @@ export class Game {
   constructor(container: HTMLElement) {
     this.container = container;
     const touch = window.matchMedia?.("(pointer: coarse)").matches ?? false;
-    const settings = loadSettings({ sensitivity: 1, sound: true, autoFire: false, sprintLock: true, autoTac: true, openMic: false, voiceChannel: "all", quality: touch ? "low" : "high", brMode: "solos", resurgence: false, variant: "br", sixthSense: true, visual: "gritty", volMaster: 1, volSfx: 1, volVeh: 1, audioPreset: "boost_high", muted: false, quickDrop: false });
+    const settings = loadSettings({ sensitivity: 1, sound: true, autoFire: false, sprintLock: true, autoTac: true, openMic: false, voiceChannel: "all", graphicsQuality: defaultGraphicsQuality(), perfHud: false, brMode: "solos", resurgence: false, variant: "br", sixthSense: true, visual: "gritty", volMaster: 1, volSfx: 1, volVeh: 1, audioPreset: "boost_high", muted: false, quickDrop: false });
     const profile = this.accounts.restore();
     this.store = createStore<HudState>({
       phase: profile ? "menu" : "auth", touch, settings, profile, persistent: this.accounts.persistent,
       online: "off", busy: false, roomCode: "", lobby: [], myId: 0, lobbyMode: "ffa", botCount: 10, ping: 0,
       voiceOn: false, voiceError: null, voiceChannel: "all", voiceTalking: false, voicePeers: [],
       friends: [], friendsBusy: false, friendInvite: null, joinCode: roomCodeFromUrl(),
-      mode: "campaign", level: 1, themeName: "", score: 0, kills: 0, alive: 0, teamsAlive: 0, health: 100, armor: 0, armorAbs: 0, plateFlash: 0, uavActive: false, stimActive: false, stims: 0, uavCharges: 0, cash: 0, gasMask: 0, hasSelfRevive: false, counterActive: false, strikeHeld: 0, strikeCd: 0, binoc: false, binocDist: 0, contractKind: "", contractT: 0, contractBars: 0, contractProg: -1, buyNear: -1, advancedUav: false, uavStack: 0, trophies: 1, perk1: "", perk2: "", perk3: "", fieldKind: "silent", fieldFrac: 1, silentT: 0, scannerBat: 1, nearCrate: false, scannerUp: false, buyOpen: false, buyStation: "", duos: false, redeployReady: false, respawnIn: -1, stamina: 1, armorBreakAt: 0, inGas: false, helmet: false,
+      mode: "campaign", level: 1, themeName: "", score: 0, kills: 0, alive: 0, teamsAlive: 0, health: 100, armor: 0, armorAbs: 0, plateFlash: 0, uavActive: false, stimActive: false, stims: 0, uavCharges: 0, cash: 0, gasMask: 0, hasSelfRevive: false, counterActive: false, strikeHeld: 0, streak: null, binocState: "none", banner: null, radarJammed: false, droneActive: false, loadoutPicker: false, nearLoadoutCrate: false, strikeCd: 0, binoc: false, binocDist: 0, contractKind: "", contractT: 0, contractBars: 0, contractProg: -1, buyNear: -1, advancedUav: false, uavStack: 0, trophies: 1, perk1: "", perk2: "", perk3: "", fieldKind: "silent", fieldFrac: 1, silentT: 0, scannerBat: 1, nearCrate: false, scannerUp: false, buyOpen: false, buyStation: "", duos: false, redeployReady: false, respawnIn: -1, stamina: 1, armorBreakAt: 0, inGas: false, helmet: false,
       medkits: 0, frags: 0, smokes: 0, molotovs: 0, flashes: 0, knives: 0, knifeInv: 0, flash: 0, infilStage: 0, inPlane: 0, fallSpeed: 0, airDive: 0, lethal: "frag", tactical: "smoke", weapon: "rifle", arsenal: [], reload: -1, heal: -1, scoped: false, optic: "reddot", scopeK: 0, scopeSwayX: 0, scopeSwayY: 0, aimK: 0,
       aiming: false, stance: 0, lean: 0, air: GROUND, altitude: 0, canJump: false, vehicle: null, speed: 0,
       sliding: false, sprintLock: false, buyPrompt: false,
-      doorPrompt: null, loadout: this.loadout, stateName: "idle",
-      plates: 0, plating: -1, downed: -1, bleedFrac: 0, arenaText: "", fadeK: 0, selfRevive: -1, reviving: false, invOpen: false, team: [],
+      doorPrompt: null, cratePrompt: null, zipPrompt: null, groundWep: null, loadout: this.loadout, stateName: "idle",
+      plates: 0, plating: -1, downed: -1, bleedFrac: 0, lowHp: 0, chutePrompt: false, arenaText: "", fadeK: 0, selfRevive: -1, reviving: false, invOpen: false, team: [],
       zoneLabel: "", zoneWarn: false, outside: false, location: "", mapOpen: false, needsClick: false, dying: false, spectating: null,
       feed: [], toast: null, marker: null, sense: { left: 0, right: 0, bottom: 0 }, pop: [], results: null, menuOpen: false, sandboxGuns: this.sandboxGuns,
     });
@@ -281,11 +310,23 @@ export class Game {
       sendHit: (victim, part, x, y, z) => this.request({ k: "knifeHit", victim, part, x, y, z }),
     });
     this.knives.setPodHook((pos, owner) => this.tryPodIntercept(pos, owner, "knife"));
-    this.pickups.onStrikeBoom = (x, z) => {
+    this.pickups.onStrikeBoom = (owner, x, z) => {
       const d = Math.hypot(x - this.camera.position.x, z - this.camera.position.z);
-      const vol = clamp(1 - d / 160, 0.05, 1);
-      this.audio.airstrikeBrrrt(vol, this.panTo(x, z), d);
-      if (this.local) this.local.shake = Math.max(this.local.shake, clamp(1 - d / 32, 0, 0.9));
+      const mine = this.local !== null && owner === this.local.me.id;
+      const vol = mine ? 1 : clamp(1 - d / 260, 0.25, 1);
+      this.audio.airstrikeBrrrt(vol, this.panTo(x, z), mine ? 0 : d);
+      if (this.local) this.local.shake = Math.max(this.local.shake, clamp(1 - d / 65, 0, 0.9) * (mine ? 1 : 0.8));
+    };
+    this.pickups.onMortarWhistle = (owner, x, y, z) => {
+      const d = Math.hypot(x - this.camera.position.x, y - this.camera.position.y, z - this.camera.position.z);
+      const mine = this.local !== null && owner === this.local.me.id;
+      this.audio.mortarWhistle(mine ? 0.95 : clamp(1 - d / 320, 0.22, 1), this.panTo(x, z), mine ? 0 : d);
+    };
+    this.pickups.onMortarImpact = (owner, x, y, z) => {
+      const d = Math.hypot(x - this.camera.position.x, y - this.camera.position.y, z - this.camera.position.z);
+      const mine = this.local !== null && owner === this.local.me.id;
+      this.audio.mortarImpact(mine ? 1 : clamp(1 - d / 280, 0.3, 1), this.panTo(x, z), mine ? 0 : d);
+      if (this.local) this.local.shake = Math.max(this.local.shake, clamp(1 - d / 42, 0, 0.7));
     };
     // Tactical Contracts: 8 amber radios across the POIs + the intel uplink terminal
     for (const spot of contractRadioSpots(this.world.pois)) {
@@ -367,10 +408,12 @@ export class Game {
   }
 
   private applyQuality() {
-    const { quality } = this.store.get().settings;
-    this.pixelRatio = Math.min(window.devicePixelRatio || 1, quality === "high" ? 1.75 : 1.2);
+    const gq = this.store.get().settings.graphicsQuality;
+    const cap = gq === "high" ? 2 : gq === "medium" ? 1.5 : 1;
+    this.pixelRatio = Math.min(window.devicePixelRatio || 1, cap);
     this.renderer.setPixelRatio(this.pixelRatio);
-    this.world.setQuality(quality);
+    this.world.setQuality(gq);
+    this.effects.density = gq === "high" ? 1 : gq === "medium" ? 0.65 : 0.4;
     this.resize();
   }
 
@@ -386,7 +429,8 @@ export class Game {
     this.input.setAutoTacEnabled(settings.autoTac);
     this.voice?.setChannel(settings.voiceChannel);
     this.audio.applySettings(settings);
-    if (partial.quality) this.applyQuality();
+    if (partial.graphicsQuality) this.applyQuality();
+    if (partial.perfHud === false && this.overlay.perf) this.overlay.perf.textContent = "";
     if (partial.visual) this.applyVisualGrade();
   }
 
@@ -647,6 +691,21 @@ export class Game {
     this.renderer.toneMappingExposure = this.themeExposure * (gritty ? 0.96 : 1.06);
   }
 
+  /** Remove a device group and free its per-spawn GPU buffers (pod/crate geometries are not shared). */
+  private disposeGroup(g: THREE.Object3D) {
+    g.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      mesh.geometry.dispose();
+      const mat = mesh.material as THREE.Material | THREE.Material[];
+      for (const m of Array.isArray(mat) ? mat : [mat]) {
+        (m as THREE.MeshBasicMaterial).map?.dispose();
+        m.dispose();
+      }
+    });
+    this.scene.remove(g);
+  }
+
   private clearMatch() {
     this.actors.forEach((a) => this.scene.remove(a.soldier.root, a.chute));
     this.actors = [];
@@ -656,6 +715,14 @@ export class Game {
     this.local = null;
     this.setup = null;
     this.pickups.reset();
+    this.loadoutPickerOpen = false;
+    this.banner = null;
+    this.store.set({ loadoutPicker: false, banner: null });
+    for (const p of this.pods.values()) this.disposeGroup(p.dev.group);
+    this.pods.clear();
+    for (const c of this.munCrates.values()) this.disposeGroup(c.dev.group);
+    this.munCrates.clear();
+    this.audio.resetBeds(); // no stuck gas/fire/crate/engine loops between matches
     this.world.resetDynamics(); // fresh glass + shut doors for the next match
     this.grenades.clear();
     this.knives.clear();
@@ -785,10 +852,6 @@ export class Game {
   }
 
   private launch(setup: MatchSetup) {
-    for (const p of this.pods.values()) this.scene.remove(p.dev.group);
-    this.pods.clear();
-    for (const c of this.munCrates.values()) this.scene.remove(c.dev.group);
-    this.munCrates.clear();
     this.audio.unlock();
     // voice teams come from the setup; sync again once this.setup is assigned below
     this.clearMatch();
@@ -1121,11 +1184,12 @@ export class Game {
       this.world.setDoorState(i, flag);
     });
     const me = this.local?.me;
-    s.v.forEach(([x, z2, yaw, driver, speed, y, hp, fuel], i) => {
+    s.v.forEach(([x, z2, yaw, driver, speed, y, hp, fuel, t0, t1, t2, t3, tmask], i) => {
       const v = this.vehicles[i];
       if (!v) return;
       if (hp !== undefined) v.hp = hp;
       if (fuel !== undefined) v.fuel = fuel;
+      if (tmask !== undefined) v.setTireSync([t0 ?? 35, t1 ?? 35, t2 ?? 35, t3 ?? 35], tmask);
       const wasExploded = v.exploded;
       if (v.hp <= 0 && !wasExploded) v.explodeVisual();
       if (me && me.veh === i) {
@@ -1155,8 +1219,9 @@ export class Game {
       a.armor = d[16];
       a.helmet = d[17] === 1;
       a.kills = d[19];
-      if (d[18] !== 1) a.alive = false;
-      if (a === me) { a.gasMask = d[22] ?? a.gasMask; a.lifeState = d[18] !== 1 ? "eliminated" : d[21] === 1 ? "downed" : "alive"; return; }
+      a.alive = d[18] === 1;
+      a.invulnerable = d[28] === 1;
+      if (a === me) { a.gasMask = d[22] ?? a.gasMask; a.isFiring = d[29] === 1; a.lifeState = d[18] !== 1 ? "eliminated" : d[21] === 1 ? "downed" : "alive"; return; }
       const moved = a.air;
       a.unpackMotion(d);
       a.soldier.setAttachments(a.suppressed ? "suppressor" : "standard", "standard");
@@ -1308,7 +1373,41 @@ export class Game {
     this.store.set({ buyOpen: open, buyStation: open && idx >= 0 ? BUY_STATIONS[idx].name : "" });
   }
 
+  private setLoadoutPicker(open: boolean) {
+    this.loadoutPickerOpen = open;
+    if (open) {
+      this.input.exitLock();
+      this.audio.swap();
+    } else if (!this.store.get().touch) {
+      this.input.requestLock();
+    }
+    this.store.set({ loadoutPicker: open });
+  }
+
+  /** Picker choice: swap the local kit to a saved Custom Loadout, consume the crate. */
+  applyLoadoutSlot(i: number) {
+    const local = this.local;
+    const saved = this.loadout.customSlots[i];
+    if (!local || !saved || !this.loadoutPickerOpen) return;
+    local.applyLoadoutFull(applyCustomSlot(this.loadout, saved));
+    this.pickups.takeStreakCrate();
+    this.setLoadoutPicker(false);
+    this.pushPop(`LOADOUT EQUIPPED \u2014 ${saved.name}`, "info");
+  }
+
   /** Menu click: guests spend optimistically, the host re-validates (buyFail refunds). */
+  /** True while an enemy Counter-Radar Drone is jamming this player's radar. */
+  private enemyDroneJamming(): boolean {
+    const me = this.local?.me;
+    if (!me) return false;
+    for (const d of this.pickups.drones.values()) {
+      if (d.owner === me.id) continue;
+      const oa = this.actors[d.owner];
+      if (!oa || oa.teamId !== me.teamId) return true;
+    }
+    return false;
+  }
+
   buyItem(item: BuyItemId) {
     const local = this.local;
     if (!local || !this.buyOpen) return;
@@ -1324,7 +1423,6 @@ export class Game {
       me.cash -= price;
     }
     this.request({ k: "buy", item });
-    if (item === "redeploy") this.setBuyOpen(false);
   }
 
   /** Munitions Crate at a bullet endpoint (izquierda→right AABB around the box). */
@@ -1357,7 +1455,7 @@ export class Game {
         this.emit({ k: "podIntercept", id, x: pos.x, y: pos.y, z: pos.z, left: p.charges, kind, owner: p.owner });
       }
       if (p.charges <= 0) {
-        this.scene.remove(p.dev.group);
+        this.disposeGroup(p.dev.group);
         this.pods.delete(id);
         if (this.match && !this.client) this.emit({ k: "podEnd", id });
       }
@@ -1377,7 +1475,7 @@ export class Game {
         if (v && !v.exploded) p.dev.group.position.set(v.pos.x + p.dx, v.pos.y + 1.05, v.pos.z + p.dz);
       }
       if (this.mt - p.born > POD_LIFE) {
-        this.scene.remove(p.dev.group);
+        this.disposeGroup(p.dev.group);
         this.pods.delete(id);
         if (this.match && !this.client) this.emit({ k: "podEnd", id });
       }
@@ -1468,6 +1566,43 @@ export class Game {
         const pan = this.panTo(a.pos.x, a.pos.z);
         this.audio.shot(weapon, clamp(1 - d / 100, 0.07, 1) * 0.55, pan, d, this.world.isInside(a.pos.x, a.pos.z), a.suppressed);
         if (close && Math.random() < 0.5) this.audio.whiz(pan);
+        break;
+      }
+      case "doorState": {
+        const door = this.world.doors[e.i];
+        if (!door) break;
+        this.world.setDoorExact(e.i, e.angle, e.bashed, e.broken);
+        this.doorPredictAt.set(e.i, this.mt);
+        if (e.bashed && me && !e.broken) {
+          // a neighbour's breach — hear it from where we stand
+          const dd = Math.hypot(door.x - me.pos.x, door.z - me.pos.z);
+          if (dd < 30) {
+            const rel = wrapAngle(Math.atan2(door.x - me.pos.x, door.z - me.pos.z) - me.yaw);
+            this.audio.doorBurst(Math.sin(rel), clamp(1 - dd / 30, 0.08, 1) * 0.9);
+          }
+        }
+        break;
+      }
+      case "tirePop": {
+        const v = this.vehicles[e.v];
+        if (!v || e.w < 0 || e.w > 3) break;
+        v.popTire(Math.round(e.w));
+        const at = new THREE.Vector3(e.x, e.y, e.z);
+        this.effects.puff(at, 0x232323, 0.5, 0.7, 0.35, 0.75, 2.2);
+        this.effects.puff(at, 0x8a7a5f, 0.4, 0.55, 0.3, 0.6, 1.8);
+        this.effects.burst(at, 0x3a3a3a, 7, 2.6, 0.055);
+        if (me) {
+          const dd = at.distanceTo(me.pos);
+          if (dd < 60) {
+            const rel = wrapAngle(Math.atan2(e.x - me.pos.x, e.z - me.pos.z) - me.yaw);
+            this.audio.tirePop(clamp(1 - dd / 60, 0.08, 1), Math.sin(rel));
+          }
+        }
+        break;
+      }
+      case "hitConfirm": {
+        if (!me || e.by !== me.id || e.id === me.id) break;
+        this.mark(e.killed ? "kill" : e.headshot ? "head" : e.armorBreak ? "break" : e.armorHit ? "armor" : "hit");
         break;
       }
       case "doorHit": {
@@ -1628,6 +1763,22 @@ export class Game {
       case "lootDel":
         this.pickups.remove(e.id);
         break;
+      case "wepAdd":
+        this.pickups.addWeapon(e.id, e.w as WeaponId, e.atts, e.x, e.y, e.z, !!e.gold);
+        break;
+      case "wepDel":
+        this.pickups.removeWeapon(e.id);
+        break;
+      case "wepGrant": {
+        const ga = this.actors[e.id];
+        if (ga) ga.weapon = e.w as WeaponId;
+        if (me && e.id === me.id) {
+          this.local!.equipGroundWeapon(e.w as WeaponId, {
+            optic: e.atts[0] as OpticSlot, muzzle: e.atts[1] as MuzzleSlot, mag: e.atts[2] as MagSlot,
+          });
+        }
+        break;
+      }
       case "infilLand": {
         const a = this.actors[e.id];
         if (a && a !== me) {
@@ -1648,11 +1799,34 @@ export class Game {
         }
         if (crate) this.effects.burst(new THREE.Vector3(crate.x, crate.y + 1.1, crate.z), crate.gold ? 0xffc233 : 0x35a7ff, 18, 4, 0.16);
         if (me && e.by === me.id) {
-          this.announce("SUPPLY CRATE", crate?.gold ? "Gold cache — plates, ammo, armor and stim" : "Blue cache — plates, ammo and medkit", crate?.gold ? "gold" : "good");
+          this.announce("SUPPLY CRATE", crate?.gold ? "Gold cache — blueprint weapon, plates, cash and bonus gear" : "Blue cache — weapon, plates, ammo and cash", crate?.gold ? "gold" : "good");
         }
         if (this.respawnDeadline > 0 && me) {
           const byA = this.actors[e.by];
           if (byA && byA.teamId === me.teamId && e.by !== me.id) this.respawnDeadline = Math.max(this.mt, this.respawnDeadline - 2);
+        }
+        break;
+      }
+      case "balloonDamage": {
+        const z = this.world.zips.find((zz) => zz.kind === "balloon" && zz.balloon === e.id);
+        if (z && me) {
+          balloonCentre(z, this.zipTmp);
+          if (this.zipTmp.distanceTo(me.pos) < 90) this.effects.burst(this.zipTmp, 0xffc46b, 8, 3.5, 0.08);
+        }
+        break;
+      }
+      case "balloonDestroy": {
+        const b = this.world.balloons[e.id];
+        if (b) {
+          b.ready = false;
+          b.readyAt = e.readyAt;
+        }
+        const z = this.world.zips.find((zz) => zz.kind === "balloon" && zz.balloon === e.id);
+        if (z) {
+          balloonCentre(z, this.zipTmp);
+          this.effects.puff(this.zipTmp, 0x3a3a3a, 6, 2.2, 1.2, 0.7, 2);
+          this.balloonSmoke.set(e.id, this.mt + 2.2);
+          if (me) this.audio.zipDetach(0.7, this.panTo(z.a.x, z.a.z), this.zipTmp.distanceTo(me.pos));
         }
         break;
       }
@@ -1742,7 +1916,7 @@ export class Game {
         }
         break;
       case "airstrike": {
-        this.pickups.callAirstrike(e.id, e.x, e.z, e.yaw, e.at);
+        this.pickups.callAirstrike(e.id, e.x, e.y, e.z, e.yaw, e.at);
         if (me) {
           const fx = Math.sin(e.yaw);
           const fz = Math.cos(e.yaw);
@@ -1757,7 +1931,59 @@ export class Game {
             this.announce("AIRSPACE ALERT", "INCOMING JET STRIKE — take cover!", "warn");
           }
           const d = Math.hypot(dx, dz);
-          this.audio.jetFlyby(clamp(1 - d / 220, 0.06, 1), this.panTo(e.x, e.z), d);
+          const mine = e.id === me.id;
+          this.audio.jetFlyby(mine ? 1 : clamp(1 - d / 300, 0.3, 1), this.panTo(e.x, e.z), mine ? 0 : d);
+        }
+        break;
+      }
+      case "mortarStrike": {
+        this.pickups.callMortar(e.id, e.x, e.y, e.z, e.at);
+        if (me) {
+          const d = Math.hypot(me.pos.x - e.x, me.pos.z - e.z);
+          if (e.id === me.id) this.announce("MORTAR BARRAGE INBOUND", "18 shells on your mark", "warn");
+          else if (d < 80) this.announce("MORTAR BARRAGE INBOUND", "Take cover!", "warn");
+        }
+        break;
+      }
+      case "loadoutDrop": {
+        this.pickups.callLoadoutDrop(e.x, e.y, e.z, e.at);
+        if (me) {
+          const d = Math.hypot(me.pos.x - e.x, me.pos.z - e.z);
+          const mine = e.id === me.id;
+          this.audio.loadoutFlare(mine ? 1 : clamp(1 - d / 260, 0.25, 1), this.panTo(e.x, e.z), mine ? 0 : d);
+        }
+        break;
+      }
+      case "loadoutLanded": {
+        if (me) {
+          const d = Math.hypot(me.pos.x - e.x, me.pos.z - e.z);
+          const mine = e.id === me.id;
+          this.audio.loadoutLand(mine ? 1 : clamp(1 - d / 300, 0.3, 1), this.panTo(e.x, e.z), mine ? 0 : d);
+          if (d < 30) this.local!.shake = Math.max(this.local!.shake, clamp(1 - d / 30, 0, 0.6));
+        }
+        break;
+      }
+      case "droneLaunched": {
+        this.pickups.addDrone(e.id, e.owner, e.x, e.y, e.z, e.at);
+        break;
+      }
+      case "droneDestroyed": {
+        this.pickups.removeDrone(e.id);
+        this.scratchV.set(e.x, e.y, e.z);
+        this.effects.burst(this.scratchV, 0xff8c3a, 26, 7, 0.18);
+        this.effects.burst(this.scratchV, 0x2e2620, 16, 5, 0.15);
+        this.effects.muzzle(this.scratchV, 3.6, true);
+        if (me) {
+          const d = Math.hypot(me.pos.x - e.x, me.pos.z - e.z);
+          this.audio.boom(clamp(1 - d / 220, 0.15, 1), this.panTo(e.x, e.z));
+          if (e.by === me.id) this.pushPop("+100  DRONE DESTROYED", "elim");
+        }
+        break;
+      }
+      case "radioBanner": {
+        if (me && e.id === me.id) {
+          this.banner = { text: e.text, until: this.mt + 3.4 };
+          this.audio.radioSquelch(0.85);
         }
         break;
       }
@@ -1801,7 +2027,7 @@ export class Game {
         if (p) {
           p.charges = e.left;
           if (e.left <= 0) {
-            this.scene.remove(p.dev.group);
+            this.disposeGroup(p.dev.group);
             this.pods.delete(e.id);
           }
         }
@@ -1810,7 +2036,7 @@ export class Game {
       case "podEnd": {
         const p = this.pods.get(e.id);
         if (p) {
-          this.scene.remove(p.dev.group);
+          this.disposeGroup(p.dev.group);
           this.pods.delete(e.id);
         }
         break;
@@ -1836,7 +2062,7 @@ export class Game {
       case "crateBoom": {
         const c = this.munCrates.get(e.id);
         if (c) {
-          this.scene.remove(c.dev.group);
+          this.disposeGroup(c.dev.group);
           this.munCrates.delete(e.id);
         }
         const at = new THREE.Vector3(e.x, e.y, e.z);
@@ -1851,7 +2077,7 @@ export class Game {
       case "crateDel": {
         const c = this.munCrates.get(e.id);
         if (c) {
-          this.scene.remove(c.dev.group);
+          this.disposeGroup(c.dev.group);
           this.munCrates.delete(e.id);
         }
         break;
@@ -2158,20 +2384,26 @@ export class Game {
   }
 
   private toggleDoor(i: number, loud = false, ajar = false) {
+    const px = this.local?.me.pos.x;
+    const pz = this.local?.me.pos.z;
     if (this.client) {
       // optimistic prediction; the host's verdict arrives via snapshot/event
-      if (loud) { if (!this.world.bashDoor(i)) this.world.setDoor(i, true); }
+      if (loud) { if (!this.world.bashDoor(i, px, pz)) this.world.setDoor(i, true, px, pz); }
       else if (ajar) this.world.setDoorAjar(i, true);
-      else this.world.toggleDoor(i);
+      else this.world.toggleDoor(i, px, pz);
       this.doorPredictAt.set(i, this.mt);
       this.client.send({ t: "req", r: { k: "door", i, loud: loud || undefined, ajar: ajar || undefined } });
     } else if (loud) {
-      if (!this.world.bashDoor(i)) this.world.setDoor(i, true);
+      if (!this.world.bashDoor(i, px, pz)) this.world.setDoor(i, true, px, pz);
       this.match?.request(this.local!.me.id, { k: "door", i, loud: true });
     } else if (ajar) {
       this.world.setDoorAjar(i, true);
       this.match?.request(this.local!.me.id, { k: "door", i, ajar: true });
-    } else this.world.toggleDoor(i);
+    } else {
+      this.world.toggleDoor(i, px, pz);
+      const door = this.world.doors[i];
+      if (door) this.emit({ k: "doorState", i, angle: door.open ? door.angle : 0, bashed: false });
+    }
   }
 
   selectWeapon(id: WeaponId) {
@@ -2183,8 +2415,25 @@ export class Game {
   private frame = (now: number) => {
     this.raf = requestAnimationFrame(this.frame);
     const dt = this.advance(now);
+    const t0 = performance.now();
     this.renderer.render(this.scene, this.camera);
+    const renderMs = performance.now() - t0;
     this.adaptResolution(dt);
+    // F3 perf readout: smoothed, written 4x/s straight to the DOM node
+    this.perfMs += (renderMs - this.perfMs) * 0.08;
+    if (dt > 0) this.perfFps += (1 / dt - this.perfFps) * 0.06;
+    this.perfT += dt;
+    if (this.perfT >= 0.25) {
+      this.perfT = 0;
+      const el = this.overlay.perf;
+      if (el && this.store.get().settings.perfHud) {
+        const info = this.renderer.info;
+        el.textContent =
+          `FPS ${Math.round(this.perfFps)} · ${this.perfMs.toFixed(1)} ms render\n` +
+          `DRAW ${info.render.calls} · TRI ${Math.round(info.render.triangles / 1000)}k\n` +
+          `GEO ${info.memory.geometries} · TEX ${info.memory.textures}`;
+      }
+    }
   };
 
   private advance(now: number) {
@@ -2215,6 +2464,10 @@ export class Game {
 
   private tick(dt: number) {
     this.wall += dt;
+    // F3: toggle the performance readout
+    if (this.input.consume("perf")) {
+      this.updateSettings({ perfHud: !this.store.get().settings.perfHud });
+    }
     // voice: Y flips ALL/TEAM channel; talking = open mic or held V (push-to-talk)
     if (this.voice) {
       if (this.input.consume("voiceChannel")) this.toggleVoiceChannel();
@@ -2280,8 +2533,14 @@ export class Game {
     const setup = this.setup!;
     const local = this.local;
     if (this.input.consume("pause")) {
-      this.pause();
-      if (this.store.get().phase === "paused") return;
+      if (local && local.binoc) {
+        local.cancelBinoc(); // Esc = free binocular cancel, no pause menu
+      } else if (this.loadoutPickerOpen) {
+        this.setLoadoutPicker(false);
+      } else {
+        this.pause();
+        if (this.store.get().phase === "paused") return;
+      }
     }
     if (this.input.consume("mute")) this.updateSettings({ muted: !this.store.get().settings.muted });
     if (this.input.consume("map")) this.toggleMap();
@@ -2295,10 +2554,8 @@ export class Game {
     const buyIdx = this.nearBuyStation(2.6);
     this.buyNearIdx = buyIdx;
     if (this.buyOpen) {
-      const quick: Action[] = ["slot1", "slot2", "slot3", "slot4"];
-      for (let qi = 0; qi < 4; qi++) if (this.input.consume(quick[qi])) this.buyItem(BUY_MENU[qi].id);
-      if (this.input.consume("optic")) this.buyItem(BUY_MENU[4].id);
-      if (this.input.consume("buy")) this.buyItem(BUY_MENU[5].id);
+      const quick: Action[] = ["slot1", "slot2", "slot3", "slot4", "streak", "buy", "buy7", "buy8", "buy9"];
+      for (let qi = 0; qi < 9; qi++) if (this.input.consume(quick[qi])) this.buyItem(BUY_MENU[qi].id);
     }
     const doorWins = this.local !== null && this.local.doorTarget() >= 0;
     if (!this.buyOpen && buyIdx >= 0 && (this.input.consume("buy") || (!doorWins && this.input.consume("use")))) {
@@ -2307,6 +2564,15 @@ export class Game {
       const wide = this.nearBuyStation(3.2, this.buyStationIdx);
       if (wide !== this.buyStationIdx || (!doorWins && this.input.consume("use"))) this.setBuyOpen(false);
     }
+    // F at a landed Tactical Loadout crate opens the loadout picker overlay
+    if (this.local && !this.loadoutPickerOpen && !this.buyOpen) {
+      const ld = this.pickups.loadoutDropState;
+      const me = this.local.me;
+      if (ld && ld.landed && !me.downed && me.veh < 0 && Math.hypot(ld.x - me.pos.x, ld.y - me.pos.y, ld.z - me.pos.z) < 3.1 && this.local.doorTarget() < 0 && this.input.consume("use")) {
+        this.setLoadoutPicker(true);
+      }
+    }
+    if (this.loadoutPickerOpen && this.input.consume("use")) this.setLoadoutPicker(false);
     // F opens the airdrop when standing next to it (but a targeted door wins F)
     if (this.local && this.pickups.airdrop?.state === "landed") {
       const d = this.pickups.airdrop;
@@ -2397,6 +2663,7 @@ export class Game {
     }
 
     for (const a of this.actors) a.animate(dt, this.wall, this.camera.position);
+    this.updateZipVisuals();
     local?.updateCamera(dt, frame);
     // rebuild every vehicle's seats from actor claims, glue driven hulls to
     // their (interpolated/local) driver actor so car and driver never drift
@@ -2425,12 +2692,28 @@ export class Game {
       }
       v.sync(dt);
       this.vehicleSmoke(v, dt);
+      // driving on bare rims throws orange sparks off the flat corners
+      if (v.flatCount > 0 && !v.exploded) {
+        v.sparkAcc += dt;
+        if (v.sparkAcc > 0.07) {
+          v.sparkAcc = 0;
+          if (Math.abs(v.speed) > 2) {
+            for (let w = 0; w < 4; w++) {
+              if (!v.flat[w]) continue;
+              v.tireWorld(w, this.scratchV);
+              this.scratchV.y = v.pos.y + 0.05;
+              this.effects.burst(this.scratchV, 0xffa03c, 3, 3.2, 0.035);
+            }
+          }
+        }
+      }
     }
     // the nearest other driven vehicle gets a distance/pan engine voice;
     // a passenger hears their own hull at cabin volume instead
     if (local && local.me.veh >= 0 && local.me.seat > 0) {
       const pv = this.vehicles[local.me.veh];
       this.audio.engine(Math.min(1, pv.speed / 19), 0.45, 0, 1, 0.3, pv.kind);
+      this.audio.tireFlat(pv.flatCount > 0 ? clamp(pv.speed / 14, 0, 1) * 0.7 : 0, 0);
     } else if (local && local.me.veh < 0) {
       let bestD = 130;
       let bestV: Vehicle | null = null;
@@ -2455,7 +2738,14 @@ export class Game {
         this.farLoad += (accel - this.farLoad) * 0.25;
         this.farPrev01 = spd01;
         this.audio.engine(spd01, (1 - bestD / 130) * 0.9, Math.sin(rel), 1, this.farLoad, bestV.kind);
-      } else this.audio.engine(0, 0, 0, 1);
+        this.audio.tireFlat(
+          bestV.flatCount > 0 ? clamp(1 - bestD / 130, 0, 1) * clamp(Math.abs(bestV.speed) / 14, 0, 1) : 0,
+          Math.sin(rel),
+        );
+      } else {
+        this.audio.engine(0, 0, 0, 1);
+        this.audio.tireFlat(0);
+      }
     } else if (local) this.audio.engine(0, 0, 0, 1);
     // burning wrecks crackle and unopened crates hum, nearest first
     if (local) {
@@ -2492,8 +2782,8 @@ export class Game {
         this.flashDur = 0;
         this.audio.setMuffled(false);
       }
-      let crateD = 15;
-      let crateHit: { x: number; z: number } | null = null;
+      let crateD = 14;
+      let crateHit: { x: number; z: number; gold: boolean } | null = null;
       for (const c of this.pickups.crates) {
         if (c.open) continue;
         const d = Math.hypot(c.x - local.me.pos.x, c.z - local.me.pos.z);
@@ -2502,8 +2792,24 @@ export class Game {
           crateHit = c;
         }
       }
-      if (crateHit) this.audio.crateHum(clamp(1 - crateD / 15, 0, 1), this.panTo(crateHit.x, crateHit.z));
+      if (crateHit) this.audio.crateHum(clamp((1 - crateD / 14) * (crateHit.gold ? 1.35 : 1), 0, 1), this.panTo(crateHit.x, crateHit.z));
       else this.audio.crateHum(0);
+      // counter-radar drone hum bed (nearest drone aloft)
+      {
+        let humLevel = 0;
+        let humPan = 0;
+        const cam = this.camera.position;
+        for (const d of this.pickups.drones.values()) {
+          const dd = Math.hypot(d.group.position.x - cam.x, d.group.position.y - cam.y, d.group.position.z - cam.z);
+          if (dd >= 110) continue;
+          const lv = clamp(1 - dd / 110, 0, 1);
+          if (lv > humLevel) {
+            humLevel = lv;
+            humPan = this.panTo(d.group.position.x, d.group.position.z);
+          }
+        }
+        this.audio.droneHum(humLevel, humPan);
+      }
     }
     this.pickups.update(dt, this.mt);
     this.pickups.updateTrophies(this.vehicles);
@@ -2609,7 +2915,8 @@ export class Game {
     }
 
     const foeList = this.actors.filter((a) => a !== me && a.alive && a.team !== me.team && !(a.phantom && a.speed > 0.6));
-    const scrambled = foeList.some((a) => a.counterT > 0 && a.pos.distanceTo(me.pos) < 60);
+    const jammed = this.enemyDroneJamming();
+    const scrambled = jammed || foeList.some((a) => a.counterT > 0 && a.pos.distanceTo(me.pos) < 60);
     const uavFoes = local.uavActive
       ? foeList.map((a, i) => {
           let x = a.pos.x;
@@ -2638,6 +2945,8 @@ export class Game {
       pois: this.world.pois,
       footprints: this.world.buildingFootprints(),
       crates: this.pickups.crates.filter((c) => !c.open).map((c) => ({ x: c.x, z: c.z, gold: c.gold, open: c.open })),
+      zips: this.world.zips.filter((z) => z.kind !== "balloon").map((z) => ({ kind: z.kind === "zip" ? ("zip" as const) : ("ascender" as const), ax: z.a.x, az: z.a.z, bx: z.b.x, bz: z.b.z })),
+      balloons: this.world.zips.filter((z) => z.kind === "balloon").map((z) => ({ x: z.a.x, z: z.a.z, readyAt: this.world.balloons[z.balloon]?.ready ? -1 : (this.world.balloons[z.balloon]?.readyAt ?? -1) })),
       shots: this.shotBlips.map((b) => ({ x: b.x, z: b.z, dy: b.y - me.pos.y, a: Math.max(0, 1.4 - (this.mt - b.t)) })),
       teamsAlive: new Set(this.actors.filter((a) => a.alive).map((a) => a.teamId)).size,
       aliveCount: this.actors.filter((a) => a.alive).length,
@@ -2652,6 +2961,9 @@ export class Game {
       contractTerminal: this.contract?.kind === "intel" ? { x: this.contract.tx, z: this.contract.tz } : null,
       nextReveal: this.nextReveal,
       scrambled,
+      jammed,
+      streakIcons: this.pickups.streakMapIcons(this.mt),
+      drones: [...this.pickups.drones.values()].map((d) => ({ x: d.group.position.x, z: d.group.position.z, mine: d.owner === me.id })),
       time: this.mt,
     };
     if (o.minimap) drawMinimap(o.minimap, data, false);
@@ -2761,7 +3073,10 @@ export class Game {
       const show = mates.includes(a) && a.air !== PLANE && v.z < 1;
       el.style.display = show ? "block" : "none";
       if (!show) continue;
-      el.textContent = `▼ ${a.name} ${Math.round(dist)}m`;
+      el.textContent = a.downed
+        ? `✚ ${a.name} — DOWNED ${Math.max(0, Math.round(a.downedHp))} HP`
+        : `▼ ${a.name} ${Math.round(dist)}m`;
+      el.classList.toggle("downed-tag", a.downed);
       el.style.transform = `translate(${((v.x + 1) / 2) * w}px, ${((1 - v.y) / 2) * h}px) translate(-50%,-100%)`;
     }
   }
@@ -2895,6 +3210,54 @@ export class Game {
     this.store.set({ marker: { id: this.uid++, kind } });
   }
 
+  /** Balloon sway + destroy smoke, canopy visibility from mirrored state, spatial zip motor bed (≤35 m). */
+  private updateZipVisuals() {
+    const local = this.local;
+    const me = local?.me;
+    for (const z of this.world.zips) {
+      if (z.kind === "balloon" && z.sway) {
+        const bst = this.world.balloons[z.balloon];
+        if (bst && !bst.ready && this.mt >= bst.readyAt) bst.ready = true; // clients infer re-inflation from the host's readyAt
+        z.sway.visible = !!bst?.ready;
+        if (z.sway.visible) {
+          z.sway.rotation.x = Math.sin(this.mt * 0.23 + z.id * 2.1) * 0.024;
+          z.sway.rotation.z = Math.cos(this.mt * 0.19 + z.id * 1.3) * 0.024;
+        }
+        const until = this.balloonSmoke.get(z.balloon);
+        if (until) {
+          if (this.mt < until) {
+            balloonCentre(z, this.zipTmp);
+            this.effects.puff(this.zipTmp, 0x444444, 4.5, 1.6, 1.6, 0.55, 2.2);
+          } else this.balloonSmoke.delete(z.balloon);
+        }
+      }
+    }
+    if (me) {
+      let lv = 0;
+      let pan = 0;
+      let rate = 1;
+      for (const a of this.actors) {
+        if (!a.alive || !a.zipActive || a.zipId < 0) continue;
+        if (a === me) {
+          lv = 0.9;
+          pan = 0;
+          rate = 0.85 + (local!.zipRideSpd / 22) * 0.35;
+        } else {
+          const d = a.pos.distanceTo(me.pos);
+          if (d < 35) {
+            const l = 1 - d / 35;
+            if (l * 0.9 > lv) {
+              lv = l * 0.9;
+              pan = this.panTo(a.pos.x, a.pos.z);
+              rate = 1;
+            }
+          }
+        }
+      }
+      this.audio.zipMotor(lv, pan, rate);
+    }
+  }
+
   private pushHud() {
     this.hudTimer = 0.08;
     const local = this.local;
@@ -2914,6 +3277,8 @@ export class Game {
       teamsAlive: new Set(this.actors.filter((a) => a.alive).map((a) => a.teamId)).size,
       spectating: !me.alive && local.spectateId >= 0 ? (this.actors[local.spectateId]?.name ?? null) : null,
       health: Math.ceil(Math.max(0, me.hp)),
+      lowHp: me.alive && !me.downed && me.hp <= 35 ? clamp((35 - me.hp) / 35, 0, 1) * 0.75 + 0.25 : 0,
+      chutePrompt: me.alive && me.air === FALL && me.landedAt < 1e8 && me.pos.y - this.world.supportHeight(me.pos.x, me.pos.z, me.pos.y) > 5.5,
       armor: Math.round((Math.min(MAX_ARMOR, Math.max(0, me.armor)) / MAX_ARMOR) * 100),
       armorAbs: Math.ceil(me.armor),
       plateFlash: local.plateFlash,
@@ -2932,6 +3297,15 @@ export class Game {
       uavCharges: local.uavCharges,
       cash: Math.max(0, Math.floor(me.cash)),
       strikeHeld: local.strikeHeld,
+      streak: local.streak,
+      binocState: local.binocState,
+      banner: this.banner && this.mt < this.banner.until ? this.banner : null,
+      radarJammed: this.enemyDroneJamming(),
+      droneActive: [...this.pickups.drones.values()].some((d) => d.owner === me.id),
+      nearLoadoutCrate: (() => {
+        const ld = this.pickups.loadoutDropState;
+        return !!ld && ld.landed && Math.hypot(ld.x - me.pos.x, ld.y - me.pos.y, ld.z - me.pos.z) < 3.1;
+      })(),
       strikeCd: Math.ceil(local.strikeCdT),
       binoc: local.binoc,
       binocDist: Math.round(local.binocDist),
@@ -3016,20 +3390,30 @@ export class Game {
         const buy = this.nearBuyStation() >= 0;
         if (di >= 0) {
           const door = this.world.doors[di];
-          const core =
-            door.state === "ajar" || door.open
-              ? "F — Close door"
-              : local.me.stanceT > 0.5
-                ? "F — Peek door"
-                : local.sprintHeld
-                  ? "F — Burst door"
-                  : "F — Open door";
+          const core = door.state === "ajar" || door.open ? "[F] CLOSE DOOR" : "[F] OPEN DOOR";
           return buy ? `${core}  ·  6 — Buy Station` : core;
         }
         if (buy) return "6 — Buy Station";
         const drop = this.pickups.airdrop;
         if (drop?.state === "landed" && Math.hypot(drop.target.x - me.pos.x, drop.target.z - me.pos.z) < 2.6) return "F — Open airdrop";
         return null;
+      })(),
+      cratePrompt: local.crateTarget >= 0 && me.alive && !me.downed && me.air === GROUND && me.veh < 0 ? "[F] OPEN SUPPLY CRATE" : null,
+      zipPrompt: local.zipPrompt,
+      groundWep: (() => {
+        if (local.groundWepTarget < 0) return null;
+        const gw = this.pickups.weapons.get(local.groundWepTarget);
+        if (!gw) return null;
+        const def = WEAPONS[gw.w];
+        const CLASS_LABEL: Record<string, string> = { ar: "AR", smg: "SMG", sniper: "SNIPER", marksman: "DMR", shotgun: "SHOTGUN", lmg: "LMG", pistol: "PISTOL" };
+        const atts: string[] = [];
+        const opticName = OPTICS[ATTACHMENT_OPTIC[gw.atts[0] as OpticSlot] ?? "iron"]?.name;
+        if (opticName && opticName !== "IRON SIGHTS") atts.push(opticName);
+        if (gw.atts[1] === "suppressor") atts.push("SUPPRESSED");
+        else if (gw.atts[1] === "compensator") atts.push("COMPENSATOR");
+        if (gw.atts[2] === "extended_mag") atts.push("EXTENDED MAG");
+        else if (gw.atts[2] === "fast_hands") atts.push("FAST HANDS");
+        return { name: def.name, cls: CLASS_LABEL[def.category] ?? def.category.toUpperCase(), gold: gw.gold, atts };
       })(),
       team: this.setup.mode === "team" ? this.mates().filter((a) => !a.bot).map((a) => ({ name: a.name, hp: Math.ceil(a.hp), alive: a.alive, kills: a.kills })) : [],
       zoneLabel: this.mt > jumpWindow(this.setup.path)[1] ? this.zone.label : "",

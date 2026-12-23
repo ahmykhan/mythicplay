@@ -1,22 +1,24 @@
 import * as THREE from "three";
-import { Actor, CHUTE, FALL, GROUND, PLANE, bodyHeight, descend, eyeHeight } from "./actor";
+import { Actor, CHUTE, FALL, GROUND, PLANE, ZIP, bodyHeight, descend, eyeHeight } from "./actor";
 import { PLANE_SPEED } from "./flight";
 import { PlateAnimation } from "./plateAnim";
 import type { AudioEngine } from "./audio";
-import { MAX_ARMOR, MOVE, OPTICS, PLATE_ARMOR, WEAPONS, ATTACHMENT_OPTIC, OPTIC_ATTACHMENT, damageAt, effectiveDef, opticLegal, WEAPON_ORDER, type BuyItemId, type LevelConfig, type OpticId, type OpticSlot, type WeaponDef, type WeaponId } from "./config";
+import { MAX_ARMOR, MOVE, OPTICS, PLATE_ARMOR, WEAPONS, ATTACHMENT_OPTIC, OPTIC_ATTACHMENT, damageAt, effectiveDef, opticLegal, WEAPON_ORDER, type BuyItemId, type LevelConfig, type OpticId, type OpticSlot, type WeaponAttachments, type WeaponDef, type WeaponId } from "./config";
 import type { Effects } from "./effects";
 import { gunSkinGeometry, type OutfitDef } from "./cosmetics";
-import { box, buildOptic, createBinoculars, createBioScanner, createKnifeHandViewmodel, createStimViewmodel, gunParts, merge, MUZZLE_Z, type BioScanner, type GunPart } from "./models";
+import { box, buildOptic, createBinoculars, createBioScanner, createKnifeHandViewmodel, createSignalCanister, createStimViewmodel, gunParts, merge, MUZZLE_Z, type BioScanner, type GunPart } from "./models";
+import { AIRSPACE_CD, BINOC_RANGE, type StreakId } from "./killstreaks";
 import { FIELD_KILL_CREDIT, FIELD_RECHARGE, SILENT_STEP_DUR, type FieldKind } from "./fieldUpgrades";
 import type { Action, Input } from "./input";
 import type { LootType } from "./models";
 import { loadoutSlots, type Loadout } from "./loadout";
-import { raycastVehicles, seatOccupant, type Vehicle } from "./vehicles";
+import { raycastTires, raycastVehicles, seatOccupant, type Vehicle } from "./vehicles";
 import type { Pickups } from "./pickups";
 import { ARC_SEGMENTS, simulateArc, type Knives } from "./props";
 import type { Nade, Perk, Req } from "./types";
 import { TAU, clamp, damp, lerp, rand, wrapAngle } from "./utils";
 import { WATER_Y, type World } from "./world";
+import { ZIP_GRAB_RANGE, balloonRayHit, zipDirAt, zipNearest, zipPointAt, type ZipAnchor } from "./ziplines";
 
 const HEAL_TIME = 2.8;
 const SLIDE_CD = 2.5;
@@ -28,7 +30,7 @@ const GRAVITY = 9.8;
 
 export type PState =
   | "idle" | "walk" | "sprint" | "tacsprint" | "crouch" | "crouchwalk" | "slide" | "jump" | "fall"
-  | "mantle" | "ads" | "hipfire" | "reload" | "grenade" | "melee" | "downed" | "dead";
+  | "mantle" | "ads" | "hipfire" | "reload" | "grenade" | "melee" | "downed" | "dead" | "zip";
 
 export interface LocalDeps {
   input: Input;
@@ -187,9 +189,9 @@ function buildHandNade() {
 export class LocalPlayer {
   readonly me: Actor;
   private readonly d: LocalDeps;
-  readonly loadout: Loadout;
-  readonly perk: Perk;
-  readonly slots: WeaponId[];
+  loadout: Loadout;
+  perk: Perk;
+  slots: WeaponId[];
   private optics: Record<WeaponId, OpticId>;
   private attachments: Record<WeaponId, { optic: OpticSlot; muzzle: "standard" | "suppressor" | "compensator"; mag: "standard" | "extended_mag" | "fast_hands" }>;
   private sandboxGuns: boolean;
@@ -282,6 +284,9 @@ export class LocalPlayer {
   private throwHold: { kind: Nade; action: Action; t: number } | null = null;
   private throwHoldK = 0;
   /* Bio-Scanner (tactical device): raised/lowered tablet, battery, pulse cycle */
+  /** last auto-opened door + time (approach trigger debounce) */
+  private autoDoorIdx = -1;
+  private autoDoorAt = -10;
   private scannerVm!: BioScanner;
   private scannerTap = false;
   private scannerK = 0;
@@ -289,6 +294,9 @@ export class LocalPlayer {
   scannerBattery = 1;
   /** engine-set Munitions Crate in F range (-1 = none) */
   nearCrateId = -1;
+  /** F-key targets refreshed per frame: supply crate id / ground weapon id, -1 = none */
+  crateTarget = -1;
+  groundWepTarget = -1;
   private scannerDrawT = 0;
   private scannerPulseT = 0;
   private scannerNearest = Infinity;
@@ -315,6 +323,17 @@ export class LocalPlayer {
   strikeCdT = 0;
   binoc = false;
   binocDist = 0;
+  /** slot-5 streak held ("jet" mirrors strikeHeld); exactly one at a time */
+  streak: StreakId | null = null;
+  /** binocular lock state for the HUD reticle ("range" = far lock, amber) */
+  binocState: "none" | "range" | "locked" | "sky" = "none";
+  private binocPoint = new THREE.Vector3();
+  private prevAim = false;
+  /** loadout canister raised in hand (5 equips, LMB tosses) + toss anim timer */
+  loadoutRaised = false;
+  private canisterT = 0;
+  private fireBlockT = 0;
+  private canisterVm: THREE.Mesh | null = null;
   private binocVm: THREE.Mesh | null = null;
   private prevFire = false;
   /** self-revive injector held in view while the F-hold channels */
@@ -362,6 +381,10 @@ export class LocalPlayer {
   private adsBlockT = 0;
   private mantleT = 0;
   private mantleArc = 0.4;
+  /** active mantle duration (window pass-throughs run a snappier 0.26 s hop) */
+  private mantleDur = MANTLE_TIME;
+  /** this mantle exits through a window over a long drop: end it in freefall */
+  private mantleDrop = false;
   private readonly mantleFrom = new THREE.Vector3();
   private readonly mantleTo = new THREE.Vector3();
   private breathT = 0;
@@ -371,8 +394,32 @@ export class LocalPlayer {
   private stagger = 0;
   /** previous frame's height while airborne, for measuring touchdown sink speed */
   private fallY = Number.NaN;
+  /** smoothed camera eye height (stair-step glide) */
+  private camEyeY = 0;
+  /** height where the current uncontrolled fall began (0 = grounded/none) */
+  private fallStartY = 0;
+  /** true from plane-exit until touchdown: skydive landings never take fall damage */
+  private skyFall = false;
+  /** critical-health audio state (hysteresis: on at <=35 HP, off above 65) */
+  private lowHpOn = false;
+  private beatT = 0;
   /** seconds since the parachute was cut, during which it won't auto-reopen */
   private chuteLock = 0;
+  /** zipline/ascender/balloon interaction state */
+  zipTargetId = -1;
+  zipTargetT = 0;
+  /** HUD prompt text while a cable is in grab range or being ridden */
+  zipPrompt: string | null = null;
+  private zipNear = { t: 0, d: 0 };
+  private zipStowT = 0;
+  private zipGripK = 0;
+  private zipTilt = 0;
+  private zipTiltK = 0;
+  private zipRiseT = 0;
+  private zipAttachAt = -10;
+  private zipPrevHp = 0;
+  /** current ride speed (m/s) for audio pitch, 0 when not riding */
+  zipRideSpd = 0;
   /** 1 = third-person landing camera, 0 = first person; eases between the two on touchdown */
   private landBlend = 0;
   private wallK = 0;
@@ -396,6 +443,8 @@ export class LocalPlayer {
   private readonly armL = new THREE.Group();
   private foreR!: THREE.Group;
   private foreL!: THREE.Group;
+  private upR!: THREE.Group;
+  private upL!: THREE.Group;
   private handR!: THREE.Mesh;
   private handL!: THREE.Mesh;
   private readonly armRootR = new THREE.Vector3(0.3, -0.36, 0.05);
@@ -404,6 +453,8 @@ export class LocalPlayer {
   private readonly gripR = new THREE.Vector3();
   private readonly gripL = new THREE.Vector3();
   private readonly armDir = new THREE.Vector3();
+  private readonly armElbow = new THREE.Vector3();
+  private readonly armSeg = new THREE.Vector3();
   private armPhase = 0;
   /** 0 = left hand pumping free (tac-sprint), 1 = on the handguard */
   private leftGrip = 1;
@@ -503,6 +554,10 @@ export class LocalPlayer {
     this.binocVm = createBinoculars();
     this.binocVm.visible = false;
     this.view.add(this.binocVm);
+    this.canisterVm = createSignalCanister();
+    this.canisterVm.visible = false;
+    this.canisterVm.scale.setScalar(1.6);
+    this.view.add(this.canisterVm);
     this.scannerVm = createBioScanner(this.sleeveColor);
     this.scannerVm.view.visible = false;
     this.view.add(this.scannerVm.view);
@@ -593,19 +648,42 @@ export class LocalPlayer {
    * so the hands track the grips through bob, sway, sprint and recoil.
    */
   private buildArms() {
-    const sleeveMat = new THREE.MeshLambertMaterial({ color: this.sleeveColor });
+    // camo cloth: grey blotches multiplied over the outfit colour (breaks up the sleeve tube)
+    const camo = document.createElement("canvas");
+    camo.width = camo.height = 128;
+    const cx = camo.getContext("2d")!;
+    cx.fillStyle = "#e8e8e8";
+    cx.fillRect(0, 0, 128, 128);
+    for (let i = 0; i < 90; i++) {
+      cx.fillStyle = ["#8a8a8a", "#b4b4b4", "#666666"][i % 3];
+      cx.beginPath();
+      cx.ellipse(Math.random() * 128, Math.random() * 128, 4 + Math.random() * 12, 3 + Math.random() * 7, Math.random() * 3, 0, TAU);
+      cx.fill();
+    }
+    const camoMap = new THREE.CanvasTexture(camo);
+    camoMap.colorSpace = THREE.SRGBColorSpace;
+    const sleeveMat = new THREE.MeshLambertMaterial({ color: new THREE.Color(this.sleeveColor).multiplyScalar(1.05), map: camoMap });
     const cuffMat = new THREE.MeshLambertMaterial({ color: 0x24262a });
-    const foreGeo = new THREE.CylinderGeometry(0.05, 0.064, 1, 10);
+    const foreGeo = new THREE.CylinderGeometry(0.036, 0.052, 1, 10);
     foreGeo.translate(0, 0.5, 0);
-    const cuffGeo = new THREE.CylinderGeometry(0.054, 0.057, 0.1, 10);
+    const cuffGeo = new THREE.CylinderGeometry(0.04, 0.043, 0.1, 10);
     cuffGeo.translate(0, 0.94, 0);
+    const upGeo = new THREE.CylinderGeometry(0.052, 0.07, 1, 10);
+    upGeo.translate(0, 0.5, 0);
     const mkFore = () => {
       const g = new THREE.Group();
       g.add(new THREE.Mesh(foreGeo, sleeveMat), new THREE.Mesh(cuffGeo, cuffMat));
       return g;
     };
+    const mkUpper = () => {
+      const g = new THREE.Group();
+      g.add(new THREE.Mesh(upGeo, sleeveMat));
+      return g;
+    };
     this.foreR = mkFore();
     this.foreL = mkFore();
+    this.upR = mkUpper();
+    this.upL = mkUpper();
     const glove = this.gloveColor;
     const dark = 0x1c1c1e;
     // right hand wrapped on the pistol grip: palm, knuckle plate, finger roll,
@@ -625,7 +703,7 @@ export class LocalPlayer {
       box(0.09, 0.042, 0.16, glove, [0, -0.006, 0.012], [0.06, 0, 0]),
       box(0.1, 0.032, 0.055, dark, [-0.002, -0.018, 0.078], [0.06, 0, 0]),
       box(0.03, 0.034, 0.095, glove, [-0.042, 0.028, -0.005], [-0.1, 0, -0.25]),
-      ...[0, 1, 2, 3].map((i) => box(0.02, 0.05, 0.034, glove, [0.03, 0.028, -0.052 + i * 0.034], [-0.45, 0, 0])),
+      ...[0, 1, 2, 3].map((i) => box(0.021, 0.062, 0.036, glove, [0.03, 0.034, -0.052 + i * 0.034], [-0.45, 0, 0])),
     ];
     this.handR = new THREE.Mesh(handRGeo, new THREE.MeshLambertMaterial({ vertexColors: true }));
     this.handL = new THREE.Mesh(merge(handLParts), new THREE.MeshLambertMaterial({ vertexColors: true }));
@@ -636,26 +714,40 @@ export class LocalPlayer {
     strap.position.set(-0.002, -0.004, 0.082);
     strap.rotation.x = 0.06;
     const face = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.021, 0.021, 0.012, 14),
-      new THREE.MeshBasicMaterial({ color: 0x35e0ff }),
+      new THREE.CylinderGeometry(0.012, 0.012, 0.01, 14),
+      new THREE.MeshBasicMaterial({ color: 0x1d5f6b }),
     );
     face.rotation.x = Math.PI / 2 - 0.25;
     face.position.set(-0.002, 0.016, 0.092);
     this.handL.add(strap, face);
-    this.armR.add(this.foreR, this.handR);
-    this.armL.add(this.foreL, this.handL);
+    this.armR.add(this.upR, this.foreR, this.handR);
+    this.armL.add(this.upL, this.foreL, this.handL);
     this.armR.visible = this.armL.visible = false;
   }
 
-  /** Place a hand at a camera-space point and stretch its forearm back to the root. */
-  private posHand(hand: THREE.Object3D, fore: THREE.Group, root: THREE.Vector3, x: number, y: number, z: number, erx: number, ery: number, erz: number) {
+  /** Place a hand at a camera-space point with a two-bone arm: the elbow
+   *  drops below the root->hand line (relaxing straight as the hand reaches
+   *  for the gun), so reload/inspect/sprint poses read as bent arms. */
+  private posHand(hand: THREE.Object3D, fore: THREE.Group, upper: THREE.Group, root: THREE.Vector3, x: number, y: number, z: number, erx: number, ery: number, erz: number) {
     hand.position.set(x, y, z);
     hand.rotation.set(erx, ery, erz);
-    const dir = this.armDir.set(x - root.x, y - root.y, z - root.z);
-    const len = Math.max(0.06, dir.length());
-    fore.position.copy(root);
-    fore.quaternion.setFromUnitVectors(UP_Y, dir.divideScalar(len));
-    fore.scale.set(1, len, 1);
+    const toHand = this.armDir.set(x - root.x, y - root.y, z - root.z);
+    const len = Math.max(0.06, toHand.length());
+    const reach = clamp(len / 0.62, 0, 1);
+    const bend = 0.13 * (1 - reach * reach);
+    const elbow = this.armElbow.set(
+      root.x + toHand.x * 0.42 + Math.sign(root.x) * 0.02,
+      root.y + toHand.y * 0.42 - bend,
+      root.z + toHand.z * 0.42 + 0.035,
+    );
+    upper.position.copy(root);
+    const upLen = Math.max(0.05, this.armSeg.set(elbow.x - root.x, elbow.y - root.y, elbow.z - root.z).length());
+    upper.quaternion.setFromUnitVectors(UP_Y, this.armSeg.divideScalar(upLen));
+    upper.scale.set(1, upLen, 1);
+    fore.position.copy(elbow);
+    const foreLen = Math.max(0.05, this.armSeg.set(x - elbow.x, y - elbow.y, z - elbow.z).length());
+    fore.quaternion.setFromUnitVectors(UP_Y, this.armSeg.divideScalar(foreLen));
+    fore.scale.set(1, foreLen, 1);
   }
 
 
@@ -680,7 +772,10 @@ export class LocalPlayer {
         if (!mesh.isMesh) return;
         mesh.geometry.dispose();
         const mat = mesh.material as THREE.Material | THREE.Material[];
-        (Array.isArray(mat) ? mat : [mat]).forEach((m) => m.dispose());
+        (Array.isArray(mat) ? mat : [mat]).forEach((m) => {
+          (m as THREE.MeshBasicMaterial).map?.dispose(); // frees the scanner OLED CanvasTexture etc.
+          m.dispose();
+        });
       });
     }
     this.view.traverse((o) => {
@@ -689,7 +784,10 @@ export class LocalPlayer {
       // the view gun's geometry comes from the shared cache in models.ts — never dispose it
       if (mesh !== this.viewBody) mesh.geometry.dispose();
       const mat = mesh.material as THREE.Material | THREE.Material[];
-      (Array.isArray(mat) ? mat : [mat]).forEach((m) => m.dispose());
+      (Array.isArray(mat) ? mat : [mat]).forEach((m) => {
+        (m as THREE.MeshBasicMaterial).map?.dispose();
+        m.dispose();
+      });
     });
   }
 
@@ -748,10 +846,151 @@ export class LocalPlayer {
       this.me.gasMask = 12; // auto-equip with a fresh 12s filter
       return "GAS MASK EQUIPPED";
     }
+    if (loot === "selfrevive") {
+      this.me.hasSelfRevive = true;
+      return "SELF-REVIVE KIT";
+    }
+    if (loot === "strike") {
+      this.strikeHeld = 1;
+      this.streak = "jet";
+      return "PRECISION JET STRIKE [5]";
+    }
+    if (loot === "mortar") {
+      this.streak = "mortar";
+      return "CLUSTER MORTAR [5]";
+    }
+    if (loot === "drone") {
+      this.streak = "drone";
+      return "COUNTER-RADAR DRONE [5]";
+    }
+    if (loot === "loadout") {
+      this.streak = "loadout";
+      return "TACTICAL LOADOUT DROP [5]";
+    }
     if (loot === "armor") return "+50 ARMOR VEST";
     if (loot === "helmet") return "LEVEL 3 HELMET";
     for (const id of WEAPON_ORDER) this.reserve[id] = Math.min(WEAPONS[id].maxReserve, this.reserve[id] + WEAPONS[id].ammoPickup);
     return "+ AMMO";
+  }
+
+  /** Ground-weapon swap landed (host verdict): the picked gun takes the active
+   *  slot with its attachments; the old gun is already lying on the floor. */
+  equipGroundWeapon(w: WeaponId, atts: WeaponAttachments) {
+    const att = { ...atts };
+    if (!opticLegal(WEAPONS[w], att.optic)) att.optic = "reflex";
+    this.attachments[w] = att;
+    this.optics[w] = ATTACHMENT_OPTIC[att.optic];
+    const idx = Math.max(0, this.slots.indexOf(this.me.weapon));
+    this.slots[idx] = w;
+    if (this.mag[w] <= 0) this.mag[w] = this.effDef(w).mag;
+    this.me.weapon = w;
+    this.switchT = 0.24;
+    this.switchDur = this.switchT;
+    this.reloadT = 0;
+    this.aimT = 0;
+    this.applyViewWeapon(w);
+    this.syncAttachmentState(w);
+    this.d.audio.swap();
+  }
+
+  /** Lower the designator binoculars for free: weapon + FOV restored, no charge spent. */
+  cancelBinoc() {
+    if (!this.binoc) return;
+    this.binoc = false;
+    this.binocState = "none";
+    this.prevAim = false;
+    this.d.pickups?.clearDesignators();
+    this.d.audio.swap();
+  }
+
+  /** Cycle this weapon's fitting through the Gunsmith optics legal for its class. */
+  private cycleOptic() {
+    const me = this.me;
+    const legal: OpticSlot[] = (["iron", "reflex", "optic2x", "scope4x", "sniper8x"] as OpticSlot[]).filter((o) => opticLegal(WEAPONS[me.weapon], o));
+    const cur = this.attachments[me.weapon].optic;
+    const nextSlot = legal[(legal.indexOf(cur) + 1) % legal.length];
+    this.attachments[me.weapon] = { ...this.attachments[me.weapon], optic: nextSlot };
+    this.optics[me.weapon] = ATTACHMENT_OPTIC[nextSlot];
+    this.applyViewWeapon(me.weapon);
+    this.syncAttachmentState(me.weapon);
+    this.d.audio.swap();
+    this.d.say(OPTICS[ATTACHMENT_OPTIC[nextSlot]].name, "optic fitted", "info");
+  }
+
+  /** Toss the red signal canister to the aimed ground/rooftop point (host drops the crate). */
+  private tossCanister() {
+    const me = this.me;
+    this.aimBasis();
+    const eye = this.v1.set(me.pos.x, me.pos.y + eyeHeight(me.stanceT), me.pos.z);
+    const hit = this.d.world.raycastHit(eye, this.forward, 48, 0, true);
+    let tx = eye.x + this.forward.x * 18;
+    let tz = eye.z + this.forward.z * 18;
+    let ty = this.d.world.getHeight(tx, tz);
+    if (hit) {
+      tx = eye.x + this.forward.x * hit.t;
+      ty = eye.y + this.forward.y * hit.t;
+      tz = eye.z + this.forward.z * hit.t;
+    }
+    const dx = tx - me.pos.x, dz = tz - me.pos.z;
+    const dh = Math.hypot(dx, dz);
+    if (dh > 45) {
+      tx = me.pos.x + (dx / dh) * 45;
+      tz = me.pos.z + (dz / dh) * 45;
+    }
+    this.d.req({ k: "loadoutCall", x: tx, y: ty, z: tz });
+    this.streak = null;
+    this.loadoutRaised = false;
+    this.canisterT = 0.45;
+    this.fireBlockT = 0.3;
+    this.d.audio.swap();
+    this.d.say("LOADOUT MARKED", "Crate inbound", "info");
+  }
+
+  /**
+   * Mid-match full kit swap from a saved Custom Loadout (Loadout Drop picker):
+   * both weapons with full Gunsmith fits, 3 perks and full ammunition.
+   */
+  applyLoadoutFull(next: Loadout) {
+    const me = this.me;
+    this.binoc = false;
+    this.binocState = "none";
+    this.loadoutRaised = false;
+    this.d.pickups?.clearDesignators();
+    this.loadout = next;
+    this.field = next.field;
+    this.perk = next.perk;
+    this.slots = loadoutSlots(next, false);
+    for (const id of WEAPON_ORDER) {
+      const att = { ...next.attachments[id] };
+      if (!opticLegal(WEAPONS[id], att.optic)) att.optic = "reflex";
+      this.attachments[id] = att;
+      this.optics[id] = ATTACHMENT_OPTIC[att.optic];
+      this.reserve[id] = WEAPONS[id].maxReserve;
+      this.mag[id] = this.effDef(id).mag;
+    }
+    me.weapon = next.primary;
+    this.frags = 0;
+    this.smokes = 0;
+    this.molotovs = 0;
+    this.flashes = 0;
+    this.knives = 0;
+    const grantNade = (kind: Nade, base: number) => {
+      if (kind === "frag") this.frags += base;
+      else if (kind === "smoke") this.smokes += base;
+      else if (kind === "molotov") this.molotovs += base;
+      else if (kind === "knife") this.knives = Math.min(2, this.knives + base);
+      else this.flashes += base;
+    };
+    grantNade(next.lethal, 2);
+    if (next.tactical !== "scanner") grantNade(next.tactical, 1);
+    this.reloadT = 0;
+    this.throwT = 0;
+    this.switchT = 0.24;
+    this.switchDur = this.switchT;
+    this.aimT = 0;
+    this.applyViewWeapon(me.weapon);
+    this.syncAttachmentState(me.weapon);
+    this.d.audio.swap();
   }
 
   refill() {
@@ -774,7 +1013,11 @@ export class LocalPlayer {
   setDuelLoadout(weapon: WeaponId, nade: "frag" | "flash") {
     const me = this.me;
     this.binoc = false;
+    this.binocState = "none";
+    this.loadoutRaised = false;
+    this.streak = null;
     this.strikeHeld = 0;
+    this.d.pickups?.clearDesignators();
     this.slots[0] = weapon;
     me.weapon = weapon;
     this.mag[weapon] = this.effDef(weapon).mag;
@@ -848,9 +1091,10 @@ export class LocalPlayer {
       case "uav":
         this.uavCharges = Math.min(3, this.uavCharges + 1);
         return "+1 UAV CHARGE";
-      case "counter":
-        this.counterT = 20;
-        return "COUNTER-UAV ONLINE";
+      case "counterdrone":
+        this.streak = "drone";
+        this.counterT = 0;
+        return "COUNTER-RADAR DRONE \u2014 PRESS 5";
       case "refill": {
         for (const id of this.slots) {
           this.reserve[id] = this.effDef(id).maxReserve;
@@ -865,11 +1109,14 @@ export class LocalPlayer {
       }
       case "airstrike":
         this.strikeHeld = 1;
-        return "JET STRIKE EQUIPPED — PRESS 5";
-      case "redeploy":
-        return "SQUADMATE REDEPLOYING";
-      case "fieldup":
-        return "FIELD UPGRADE ACQUIRED";
+        this.streak = "jet";
+        return "JET STRIKE EQUIPPED \u2014 PRESS 5";
+      case "mortar":
+        this.streak = "mortar";
+        return "MORTAR BARRAGE \u2014 PRESS 5";
+      case "loadout":
+        this.streak = "loadout";
+        return "LOADOUT DROP \u2014 PRESS 5";
     }
   }
 
@@ -895,6 +1142,7 @@ export class LocalPlayer {
     const { input } = this.d;
     const me = this.me;
     this.t += dt;
+    this.updateSurvivalFeel(dt);
     if (!me.downed) this.selfReviveT = 0;
     this.updatePing();
     this.updateLook(dt, f);
@@ -924,9 +1172,17 @@ export class LocalPlayer {
         this.airVel.x = sy * PLANE_SPEED * 0.85;
         this.airVel.z = cy * PLANE_SPEED * 0.85;
         me.air = FALL;
+        this.fallStartY = me.pos.y;
+        this.skyFall = true;
         this.ejectRollT = 0.35;
       }
       this.state = "fall";
+      return;
+    }
+    if (me.air !== ZIP) this.updateZipTarget(); // prompt/target freshness in every other state
+    if (me.air === ZIP) {
+      this.updateZipRide(dt, f);
+      this.state = "zip";
       return;
     }
     if (me.air === FALL || me.air === CHUTE) {
@@ -985,10 +1241,221 @@ export class LocalPlayer {
     this.pitch = clamp(this.pitch, this.me.air === GROUND ? -1.1 : -1.35, this.me.stance === 2 ? 0.6 : 0.95);
   }
 
+  /** Nearest grabbable cable within ZIP_GRAB_RANGE of the feet curve. */
+  private updateZipTarget() {
+    const me = this.me;
+    this.zipTargetId = -1;
+    if (!me.alive || me.downed || me.veh >= 0 || me.air === ZIP || me.air === PLANE) {
+      this.zipPrompt = null;
+      return;
+    }
+    let best = ZIP_GRAB_RANGE;
+    let bid = -1;
+    let bt = 0;
+    for (const z of this.d.world.zips) {
+      if (z.kind === "balloon" && !this.d.world.balloons[z.balloon]?.ready) continue;
+      zipNearest(z, me.pos.x, me.pos.y, me.pos.z, this.zipNear);
+      if (this.zipNear.d < best) {
+        best = this.zipNear.d;
+        bid = z.id;
+        bt = this.zipNear.t;
+      }
+    }
+    if (bid >= 0) {
+      this.zipTargetId = bid;
+      this.zipTargetT = bt;
+      const z = this.d.world.zips[bid];
+      this.zipPrompt = z.kind === "ascender" ? "[F] USE ASCENDER" : z.kind === "zip" ? "[F] RIDE ZIPLINE" : "[F] REDEPLOY BALLOON";
+    } else this.zipPrompt = null;
+  }
+
+  /** Snap onto a cable at curve parameter t0 (jump-then-F grabs work mid-air). */
+  private attachZip(z: ZipAnchor, t0: number) {
+    const me = this.me;
+    me.air = ZIP;
+    me.zipId = z.id;
+    me.zipT = clamp(t0, 0.02, 0.98);
+    me.zipDir = z.kind === "ascender" ? 1 : t0 < 0.5 ? 1 : -1;
+    me.zipActive = true;
+    zipPointAt(z, me.zipT, this.v1);
+    me.pos.copy(this.v1);
+    me.speed = me.zipDir > 0 ? z.speed : z.downSpeed;
+    me.yaw = this.yaw;
+    this.grounded = false;
+    this.vy = 0;
+    this.velX = 0;
+    this.velZ = 0;
+    this.fallStartY = 0;
+    this.skyFall = false;
+    this.mantleT = 0;
+    this.slideT = 0;
+    this.zipStowT = 0.14; // gun stows for a beat while the glove clamps on
+    this.zipAttachAt = this.t;
+    this.zipPrevHp = me.hp;
+    this.zipRideSpd = me.speed;
+    this.d.audio.zipAttach(1, 0, 0);
+    this.d.effects.burst(this.v2.set(me.pos.x, me.pos.y + 1.9, me.pos.z), 0x9aa4ac, 5, 1.3, 0.05);
+  }
+
+  /** Leave the cable. pop=true is the deliberate Space launch (rise + weapon snap-up). */
+  private detachZip(pop: boolean, keepMomentum = false) {
+    const me = this.me;
+    if (me.air !== ZIP) return;
+    let keepX = 0;
+    let keepZ = 0;
+    if (keepMomentum && me.zipId >= 0) {
+      const z = this.d.world.zips[me.zipId];
+      if (z) {
+        zipDirAt(z, me.zipT, this.v2);
+        const sp = (me.zipDir > 0 ? z.speed : z.downSpeed) * 0.55 * me.zipDir;
+        keepX = this.v2.x * sp;
+        keepZ = this.v2.z * sp;
+      }
+    }
+    me.air = FALL;
+    me.zipActive = false;
+    me.zipId = -1;
+    me.zipT = 0;
+    me.zipDir = 0;
+    this.zipPrompt = null;
+    this.zipRideSpd = 0;
+    this.zipGripK = 0;
+    this.chuteLock = 0.9; // no canopy snap for a beat after a pop-off
+    this.fallY = me.pos.y;
+    this.fallStartY = me.pos.y;
+    this.airVel.x = keepX;
+    this.airVel.z = keepZ;
+    this.zipRiseT = 0;
+    if (pop) {
+      this.zipRiseT = 0.55;
+      this.raiseT = Math.min(this.raiseT, 0.2); // weapon snaps back in ~0.18 s
+      this.airVel.x = Math.sin(this.yaw) * 2.5;
+      this.airVel.z = Math.cos(this.yaw) * 2.5;
+      this.d.audio.zipDetach(0.9, 0, 0);
+    }
+  }
+
+  /** Reached a cable end: ascender tops auto-vault the parapet; other ends stand or spill into a glide. */
+  private zipArrive(z: ZipAnchor, end: 0 | 1) {
+    const me = this.me;
+    const world = this.d.world;
+    this.zipRideSpd = 0;
+    zipPointAt(z, end, this.v1);
+    if (z.kind === "ascender" && end === 1) {
+      me.air = GROUND;
+      me.zipActive = false;
+      me.zipId = -1;
+      me.zipT = 0;
+      me.zipDir = 0;
+      this.zipPrompt = null;
+      this.mantleFrom.copy(me.pos);
+      this.mantleTo.copy(z.surfB); // +1.3 m inward, over the parapet
+      this.mantleArc = 1.3;
+      this.mantleDur = 0.26;
+      this.mantleT = 0.26;
+      this.mantleDrop = false;
+      this.grounded = false;
+      this.vy = 0;
+      this.velX = 0;
+      this.velZ = 0;
+      this.raiseT = Math.min(this.raiseT, 0.15);
+      this.zipGripK = 0;
+      this.d.audio.zipDetach(0.9, 0, 0);
+      return;
+    }
+    if (z.kind === "balloon" && end === 1) {
+      // top of the cable: launched into freefall (Space = chute, weapon out)
+      this.detachZip(true, true);
+      this.zipRiseT = 0.4;
+      return;
+    }
+    const ground = Math.max(world.supportHeight(this.v1.x, this.v1.z, this.v1.y + 0.5), WATER_Y - 1.15);
+    if (this.v1.y - ground < 1.4) {
+      me.air = GROUND;
+      me.zipActive = false;
+      me.zipId = -1;
+      me.zipT = 0;
+      me.zipDir = 0;
+      this.zipPrompt = null;
+      me.pos.set(this.v1.x, ground, this.v1.z);
+      this.grounded = true;
+      this.vy = 0;
+      this.velX = 0;
+      this.velZ = 0;
+      this.raiseT = Math.min(this.raiseT, 0.3);
+    } else {
+      this.detachZip(false, true);
+    }
+  }
+
+  /** Riding a cable (air === ZIP): locked to the curve, free look, gun out after the stow beat. */
+  private updateZipRide(dt: number, f: LocalFrame) {
+    const me = this.me;
+    const world = this.d.world;
+    const z = world.zips[me.zipId];
+    this.prevBodyPos.copy(me.pos);
+    this.zipStowT = Math.max(0, this.zipStowT - dt);
+    this.raiseT = damp(this.raiseT, 1, 12, dt);
+    if (!z || !me.alive || me.downed || me.veh >= 0) {
+      this.detachZip(false);
+      return;
+    }
+    if (z.kind === "balloon" && !world.balloons[z.balloon]?.ready) {
+      this.detachZip(false); // canopy shot away under you
+      return;
+    }
+    // shot off the cable: a fresh wound knocks the rider loose (brief attach grace)
+    if (me.hp < this.zipPrevHp - 0.5 && this.t - this.zipAttachAt > 0.25) {
+      this.detachZip(false);
+      return;
+    }
+    this.zipPrevHp = me.hp;
+    if (z.kind === "ascender" && me.zipDir > 0 && me.zipT > 0.9 && this.d.input.consume("use") && !f.blocked) me.zipDir = -1; // rappel down
+    if (this.d.input.consume("jump") && !f.blocked) {
+      this.detachZip(true); // Space pops off anywhere along the line
+      return;
+    }
+    const speed = me.zipDir > 0 ? z.speed : z.downSpeed;
+    this.zipRideSpd = speed;
+    me.zipT += (me.zipDir * speed * dt) / z.len;
+    if (me.zipT >= 1) {
+      this.zipArrive(z, 1);
+      return;
+    }
+    if (me.zipT <= 0) {
+      this.zipArrive(z, 0);
+      return;
+    }
+    zipPointAt(z, me.zipT, this.v1);
+    me.pos.set(this.v1.x, this.v1.y + Math.sin(this.t * 43 + me.zipId * 1.7) * 0.012, this.v1.z); // cable vibration hum
+    me.yaw = this.yaw;
+    me.pitch = this.pitch;
+    me.speed = speed;
+    me.zipActive = true;
+    this.grounded = false;
+    // camera lean: pendulum sway against the travel direction + look offset
+    zipDirAt(z, me.zipT, this.v2);
+    const travelYaw = Math.atan2(this.v2.x * me.zipDir, this.v2.z * me.zipDir);
+    this.zipTiltK = clamp(wrapAngle(this.yaw - travelYaw) * 0.1, -0.13, 0.13) + Math.sin(this.t * 2.1 + me.zipId) * 0.012;
+    this.zipPrompt = z.kind === "ascender" && me.zipDir > 0 && me.zipT > 0.9 ? "[F] RAPPEL DOWN · [Space] DETACH" : "[Space] DETACH";
+    this.updateWeapons(dt, f);
+  }
+
   private updateSkydive(dt: number, f: LocalFrame) {
     const me = this.me;
     this.prevBodyPos.copy(me.pos);
     this.d.input.sprintLocked = false;
+    if (this.zipRiseT > 0) {
+      // pop-off launch: a brief upward arc before the sink takes over
+      this.zipRiseT -= dt;
+      me.pos.y += 5.8 * Math.max(0, this.zipRiseT / 0.55) * dt;
+    }
+    // mid-air cable grab (jump-then-F onto an ascender/zipline/balloon line)
+    this.updateZipTarget();
+    if (this.d.input.consume("use") && !f.blocked && this.zipTargetId >= 0) {
+      this.attachZip(this.d.world.zips[this.zipTargetId], this.zipTargetT);
+      return;
+    }
     const move = f.blocked ? { x: 0, y: 0 } : this.d.input.move();
     const fx = Math.sin(this.yaw);
     const fz = Math.cos(this.yaw);
@@ -1003,6 +1470,7 @@ export class LocalPlayer {
     if (this.d.input.consume("crouch") && !f.blocked && me.air === CHUTE) {
       // C cuts the chute away and freefalls; Space reopens (Battle-royale-style)
       me.air = FALL;
+      this.fallStartY = me.pos.y;
       this.chuteLock = 0.9;
       this.d.audio.chuteCut();
     }
@@ -1026,6 +1494,17 @@ export class LocalPlayer {
       this.d.audio.chuteOpen();
     }
     if (landed) {
+      // uncontrolled freefall above ~9 m bites on touchdown (host applies it);
+      // parachute landings never reach here (wasFalling) and skydives are exempt
+      if (wasFalling && this.fallStartY > 0 && !this.skyFall) {
+        const fallH = this.fallStartY - me.pos.y;
+        if (fallH > 9) {
+          this.d.req({ k: "fallDmg", dmg: Math.min(150, Math.round((fallH - 9) * 9)) });
+          this.shake = Math.max(this.shake, clamp((fallH - 9) / 14, 0.3, 0.85));
+        }
+      }
+      this.fallStartY = 0;
+      this.skyFall = false;
       me.landedAt = f.mt;
       this.fallY = Number.NaN;
       this.airVel.x = 0;
@@ -1041,6 +1520,40 @@ export class LocalPlayer {
       this.d.audio.landHeavy();
       this.d.req({ k: "land" }); // host-authoritative infilLand fan-out (optimistic local FX above)
       this.d.input.consume("jump");
+    }
+    // freefall gunplay: the weapon is back in hand the moment the canopy is
+    // gone (cut, or never deployed) — under canopy it stays stowed overhead
+    if (me.air === FALL) this.updateWeapons(dt, f);
+  }
+
+  /** Critical-health tension: <=40 HP brings in ragged breathing, <25 HP a
+   *  heartbeat, plus a world muffle; climbing back above 55 HP earns one long
+   *  relieved exhale and clear audio again. Stops on death/knock (level 0). */
+  private updateSurvivalFeel(dt: number) {
+    const me = this.me;
+    if (!this.lowHpOn && me.alive && !me.downed && me.hp <= 40) {
+      this.lowHpOn = true;
+      this.d.audio.setLowHp(true);
+    } else if (this.lowHpOn && (!me.alive || me.downed)) {
+      this.lowHpOn = false;
+      this.d.audio.setLowHp(false);
+    } else if (this.lowHpOn && me.hp > 55) {
+      this.lowHpOn = false;
+      this.d.audio.setLowHp(false);
+      this.d.audio.breathRecover();
+    }
+    const lvl = this.lowHpOn && me.alive && !me.downed ? clamp((40 - me.hp) / 40, 0, 1) : 0;
+    this.d.audio.lowHpBreath(this.lowHpOn ? 0.45 + lvl * 0.55 : 0);
+    // under 25 HP: heartbeat joins the breathing, faster and louder as HP falls
+    if (me.alive && !me.downed && me.hp < 25) {
+      this.beatT -= dt;
+      if (this.beatT <= 0) {
+        const k = clamp((25 - me.hp) / 25, 0, 1);
+        this.beatT = 0.95 - 0.4 * k;
+        this.d.audio.heartbeat(0.5 + 0.5 * k);
+      }
+    } else {
+      this.beatT = 0;
     }
   }
 
@@ -1162,6 +1675,7 @@ export class LocalPlayer {
       this.prevVehSpeed = spdNow;
       audio.engine(Math.min(1, v.speed / 19), 1, 0, 0, Math.max(0, move.y), v.kind);
       audio.screech(v.driftAmt, 1, 0, 0);
+      audio.tireFlat(v.flatCount > 0 ? Math.min(1, v.speed / 14) * 0.95 : 0, 0);
     } else {
       const sd = v.spec.seats[me.seat];
       if (input.consume("crouch")) this.leanToggle = !this.leanToggle;
@@ -1286,6 +1800,7 @@ export class LocalPlayer {
     if (wasDriver) {
       this.d.audio.engine(0, 0);
       this.d.audio.screech(0, 0);
+      this.d.audio.tireFlat(0);
     }
     this.d.audio.carDoor();
     if (this.plateT >= 0) {
@@ -1304,6 +1819,7 @@ export class LocalPlayer {
   knockback(x: number, y: number, z: number) {
     const me = this.me;
     if (!me.alive || me.veh >= 0) return;
+    if (me.air === ZIP) this.detachZip(false); // blasts shake riders off the line
     this.velX += x;
     this.velZ += z;
     if (y > 0) this.vy = Math.max(this.vy, y);
@@ -1324,6 +1840,7 @@ export class LocalPlayer {
     const reviving = me.hasSelfRevive && !f.blocked && input.useHeld();
     this.reviveVis = reviving;
     this.d.audio.setSelfRevive(reviving);
+    me.reviveProg = reviving ? clamp(this.selfReviveT / 4, 0, 1) : 0;
     if (reviving) {
       this.selfReviveT += dt;
       if (this.selfReviveT >= 4) {
@@ -1347,9 +1864,9 @@ export class LocalPlayer {
     const fx = Math.sin(this.yaw);
     const fz = Math.cos(this.yaw);
     if (moving > 0.05) {
-      world.moveCircle(me.pos, (fx * move.y - fz * move.x) * 2.2 * dt, (fz * move.y + fx * move.x) * 2.2 * dt, 0.45, 0.7);
+      world.moveCircle(me.pos, (fx * move.y - fz * move.x) * 2.1 * dt, (fz * move.y + fx * move.x) * 2.1 * dt, 0.45, 0.7);
     }
-    me.speed = moving > 0.05 ? 2.2 : 0;
+    me.speed = moving > 0.05 ? 2.1 : 0;
     me.mx = moving > 0.05 ? move.x / moving : 0;
     me.mz = moving > 0.05 ? move.y / moving : 1;
     me.yaw = this.yaw;
@@ -1359,13 +1876,60 @@ export class LocalPlayer {
     me.reload = -1;
   }
 
-  /** Door you're looking at (3.4 m) or standing next to (3 m), or -1. */
+  /** Interactable door: within 2.6 m of its centre and inside the view cone
+   *  (forward · to-door > 0.35). Centre-distance based, so the leaf's own
+   *  collider can never block the [F] prompt or press. */
+  /** Refresh F-key targets: unopened supply crates within 2.4 m (any facing)
+   *  and the ground weapon under the crosshair within 3.4 m. */
+  private updateInteractTargets() {
+    this.crateTarget = -1;
+    this.groundWepTarget = -1;
+    const me = this.me;
+    const pk = this.d.pickups;
+    if (!pk || !me.alive || me.downed || me.veh >= 0 || me.air !== GROUND) return;
+    let bd = 2.4 * 2.4;
+    for (const c of pk.crates) {
+      if (c.open) continue;
+      if (Math.abs(c.y - me.pos.y) > 2.2) continue;
+      const dx = c.x - me.pos.x;
+      const dz = c.z - me.pos.z;
+      const dd = dx * dx + dz * dz;
+      if (dd < bd) { bd = dd; this.crateTarget = c.id; }
+    }
+    this.aimBasis();
+    bd = 3.4 * 3.4;
+    for (const gw of pk.weapons.values()) {
+      if (Math.abs(gw.y - me.pos.y) > 2.0) continue;
+      const dx = gw.x - me.pos.x;
+      const dz = gw.z - me.pos.z;
+      const dd = dx * dx + dz * dz;
+      if (dd >= bd) continue;
+      const len = Math.sqrt(dd);
+      if (len > 0.05 && (this.forward.x * dx + this.forward.z * dz) / len <= 0.78) continue;
+      bd = dd;
+      this.groundWepTarget = gw.id;
+    }
+  }
+
   doorTarget() {
     const me = this.me;
     this.aimBasis();
-    const eye = this.v1.set(me.pos.x, me.pos.y + eyeHeight(me.stanceT), me.pos.z);
-    const aimed = this.d.world.aimDoor(eye, this.forward, 3.4);
-    return aimed >= 0 ? aimed : this.d.world.nearDoor(me.pos.x, me.pos.z, 3.0);
+    let best = -1;
+    let bd = 2.6 * 2.6;
+    const doors = this.d.world.doors;
+    for (let i = 0; i < doors.length; i++) {
+      const d = doors[i];
+      if (d.state === "broken") continue;
+      const dx = d.x - me.pos.x;
+      const dz = d.z - me.pos.z;
+      const dd = dx * dx + dz * dz;
+      if (dd >= bd) continue;
+      const len = Math.sqrt(dd);
+      if (len > 0.05 && (this.forward.x * dx + this.forward.z * dz) / len <= 0.35) continue;
+      bd = dd;
+      best = i;
+    }
+    return best;
   }
 
   /** sprint/tac-sprint held right now (F on a shut door becomes a burst) */
@@ -1374,11 +1938,14 @@ export class LocalPlayer {
   }
 
   /** Jump toward a low wall and pull yourself up onto it. */
-  private tryMantle() {
+  private tryMantle(sprint = false) {
     const me = this.me;
     // facade ladder: mantle straight up the wall and over the parapet
-    const lad = this.d.world.ladderAt(me.pos.x, me.pos.z, me.pos.y);
+    // (a sprint-vault never grabs ladders — it is for sills and cover)
+    const lad = sprint ? null : this.d.world.ladderAt(me.pos.x, me.pos.z, me.pos.y);
     if (lad) {
+      this.mantleDur = MANTLE_TIME;
+      this.mantleDrop = false;
       this.mantleFrom.copy(me.pos);
       this.mantleTo.set(lad.x - lad.nx * 0.95, lad.y1, lad.z - lad.nz * 0.95);
       this.mantleArc = 1.25;
@@ -1407,9 +1974,19 @@ export class LocalPlayer {
     const lx = me.pos.x + fx * reach;
     const lz = me.pos.z + fz * reach;
     if (this.d.world.getHeight(lx, lz) > hitTop + 0.3) return false;
+    // a window pane at the hit point means a window vault (0.26 s hop through
+    // the opening, out to a balcony or a long drop), not a ledge-top mantle
+    // onto the sill — even when the far side has open headroom
+    const hx = me.pos.x + fx * hitT;
+    const hz = me.pos.z + fz * hitT;
+    const isWindow = this.d.world.glass.some(
+      (p) => Math.abs(p.x - hx) < 1.0 && Math.abs(p.z - hz) < 1.0 && Math.abs(p.y - p.h / 2 - hitTop) < 0.4,
+    );
     this.mantleFrom.copy(me.pos);
-    if (this.d.world.hasHeadroom(lx, lz, hitTop)) {
+    if (!isWindow && this.d.world.hasHeadroom(lx, lz, hitTop)) {
       // land on top of the ledge
+      this.mantleDur = MANTLE_TIME;
+      this.mantleDrop = false;
       this.mantleArc = 0.4;
       this.mantleTo.set(lx, hitTop, lz);
     } else {
@@ -1419,10 +1996,20 @@ export class LocalPlayer {
       const inZ = me.pos.z + fz * (hitT + 1.25);
       const sup = this.d.world.supportHeight(inX, inZ, hitTop);
       if (sup > hitTop + 0.05 || !this.d.world.hasHeadroom(inX, inZ, sup)) return false;
-      this.mantleArc = 0.9; // feet rise to sill height so the body passes through the opening
-      this.mantleTo.set(inX, sup, inZ);
+      this.mantleDur = 0.26; // window vault: a snappy 0.26 s hop through the opening
+      if (hitTop - sup > 1.2) {
+        // long drop on the far side (2nd-floor window): vault out over the
+        // sill and end the hop in freefall — chute-ready the next instant
+        this.mantleArc = 0.55;
+        this.mantleTo.set(me.pos.x + fx * (hitT + 0.95), hitTop, me.pos.z + fz * (hitT + 0.95));
+        this.mantleDrop = true;
+      } else {
+        this.mantleArc = 0.9; // feet rise to sill height so the body passes through the opening
+        this.mantleTo.set(inX, sup, inZ);
+        this.mantleDrop = false;
+      }
     }
-    this.mantleT = MANTLE_TIME;
+    this.mantleT = this.mantleDur;
     this.inspectT = 0;
     this.vy = 0;
     this.grounded = false;
@@ -1537,13 +2124,23 @@ export class LocalPlayer {
     // mantle animation locks movement
     if (this.mantleT > 0) {
       this.mantleT -= dt;
-      const k = smooth(clamp(1 - Math.max(0, this.mantleT) / MANTLE_TIME, 0, 1));
+      const k = smooth(clamp(1 - Math.max(0, this.mantleT) / this.mantleDur, 0, 1));
       me.pos.lerpVectors(this.mantleFrom, this.mantleTo, k);
       me.pos.y += Math.sin(k * Math.PI) * this.mantleArc; // arc over the sill instead of clipping through it
       me.speed = 0;
       if (this.mantleT <= 0) {
-        this.grounded = true;
-        this.vy = 0;
+        if (this.mantleDrop) {
+          // window exit over a long drop: release into freefall (Space = chute)
+          this.mantleDrop = false;
+          this.grounded = false;
+          this.vy = -0.5;
+          me.air = FALL;
+          this.fallStartY = me.pos.y;
+        } else {
+          this.grounded = true;
+          this.vy = 0;
+        }
+        this.mantleDur = MANTLE_TIME;
       }
       this.checkBodyGlass(this.prevBodyPos, dt); // vaulting through a closed window still shatters it
       return;
@@ -1553,7 +2150,10 @@ export class LocalPlayer {
     // through a slide, or press C mid-air at speed -> dolphin dive.
     if (crouchPressed) {
       if (this.slideT > 0 && this.diveT <= 0) {
-        this.dolphinDive();
+        // C mid-slide: crisp cancel back into the sprint (holding C still dives)
+        this.slideT = 0;
+        this.slideCd = 0.4;
+        me.stance = 0;
       } else if (!this.grounded && this.diveT <= 0 && me.speed > 7) {
         this.dolphinDive();
       } else if (this.slideT <= 0 && this.slideCd <= 0 && this.grounded && me.speed > 6.2 && me.stance === 0) {
@@ -1677,10 +2277,14 @@ export class LocalPlayer {
       if (!this.tryMantle()) {
         this.vy = MOVE.jumpVel;
         this.grounded = false;
+        this.fallStartY = me.pos.y;
       }
     } else if (jump && !this.grounded && this.vy > -3 && this.mantleT <= 0) {
       // grab a ledge mid-jump instead of sailing past it
       this.tryMantle();
+    } else if (!jump && this.grounded && this.mantleT <= 0 && this.sprintHeld && this.stagger < 0.3 && Math.hypot(this.velX, this.velZ) > 5.5) {
+      // sprinting straight at a window sill or low cover vaults clean through
+      this.tryMantle(true);
     }
     this.vy -= (this.vy > 0 ? MOVE.gravityUp : MOVE.gravityDown) * dt; // heavier fall than rise
     me.pos.y += this.vy * dt;
@@ -1709,7 +2313,20 @@ export class LocalPlayer {
       me.pos.y = ground;
       this.vy = 0;
       this.grounded = true;
+      this.fallStartY = 0;
     } else this.grounded = false;
+
+    // walked/jumped off a tall edge: once clear of the takeoff point this is
+    // a real freefall — chute rules + fall damage take over (updateSkydive)
+    if (!this.grounded && me.air === GROUND && this.vy < -2) {
+      if (this.fallStartY <= 0) this.fallStartY = me.pos.y;
+      if (this.fallStartY - me.pos.y > 1.4) {
+        me.air = FALL;
+        this.airVel.x = this.velX;
+        this.airVel.z = this.velZ;
+        this.fallY = me.pos.y;
+      }
+    }
 
     if (this.grounded && me.speed > 1 && me.stance < 2 && this.slideT <= 0) {
       this.step += me.speed * dt;
@@ -1722,6 +2339,9 @@ export class LocalPlayer {
       }
     }
 
+    // interaction targets: supply crates by proximity, ground weapons by aim
+    this.updateInteractTargets();
+    this.updateZipTarget();
     vehicles.forEach((v, i) => {
       if (!v.exploded && v.pos.distanceTo(me.pos) < 3.4 && this.openSeatFor(v, i) >= 0) this.nearVehicle = i;
     });
@@ -1730,28 +2350,49 @@ export class LocalPlayer {
       // a lean-peek (held E while ADS) from climbing in by accident.
       this.tryEnterVehicle();
     }
-    if (input.consume("use") && !f.blocked && this.nearCrateId >= 0) {
-      this.d.req({ k: "crateUse", id: this.nearCrateId }); // Munitions Crate refill (host grants once)
-    }
     if (input.consume("use") && !f.blocked) {
-      const di = this.doorTarget();
-      if (di >= 0) {
-        const door = world.doors[di];
-        if (door.state === "closed" && me.stanceT > 0.5) {
-          // crouch-peek: ease the leaf ajar instead of swinging it wide
-          this.d.door(di, false, true);
-          audio.doorCreak(0.7, 0, door.steel);
-        } else if (door.state === "closed" && (this.sprinting || this.tacSprint)) {
-          // deliberate breach: F at a sprint bursts the shut door loud
-          this.d.door(di, true);
-          audio.doorBurst();
-          this.shake = Math.max(this.shake, 0.2); // breach punch
-          const cp = this.v1.set(door.x, me.pos.y + 1.2, door.z);
-          this.d.effects.burst(cp, door.steel ? 0x8a959e : 0x8a6a48, 8, 2.2, 0.06);
-          this.d.effects.splinters(cp, this.v2.set(Math.sin(this.yaw), 0.25, Math.cos(this.yaw)).normalize(), door.steel);
-        } else {
+      if (this.zipTargetId >= 0) {
+        this.attachZip(world.zips[this.zipTargetId], this.zipTargetT);
+      } else if (this.nearCrateId >= 0) {
+        this.d.req({ k: "crateUse", id: this.nearCrateId }); // Munitions Crate refill (host grants once)
+      } else if (this.groundWepTarget >= 0) {
+        const att = this.attachments[me.weapon];
+        this.d.req({ k: "swapWep", id: this.groundWepTarget, atts: [att.optic, att.muzzle, att.mag] });
+      } else if (this.crateTarget >= 0) {
+        this.d.req({ k: "openCrate", id: this.crateTarget }); // host validates the range, then fountains the loot
+      } else {
+        const di = this.doorTarget();
+        if (di >= 0) {
+          const door = world.doors[di];
           this.d.door(di);
           audio.doorCreak(door.open ? 0.5 : 0.85, 0, door.steel);
+        }
+      }
+    }
+    // Sprint door-bash: at speed (> 5.5 m/s — sprint, tac-sprint or slide),
+    // a shut door within 1.25 m in your path bursts wide with no slowdown
+    // and no F press; walked-up doors stay manual ([F]).
+    if (me.veh < 0 && me.alive && me.air === GROUND && !me.downed) {
+      const spd = Math.hypot(this.velX, this.velZ);
+      if (spd > 5.5) {
+        const di = world.nearDoor(me.pos.x, me.pos.z, 1.25);
+        if (di >= 0 && (di !== this.autoDoorIdx || this.t - this.autoDoorAt > 0.8)) {
+          const door = world.doors[di];
+          if (door.state === "closed") {
+            const dx = door.x - me.pos.x;
+            const dz = door.z - me.pos.z;
+            const len = Math.hypot(dx, dz) || 1;
+            if ((this.velX * dx + this.velZ * dz) / (len * spd) > 0.3) {
+              this.autoDoorIdx = di;
+              this.autoDoorAt = this.t;
+              this.d.door(di, true);
+              audio.doorBurst();
+              this.shake = Math.max(this.shake, 0.16); // shoulder punch
+              const cp = this.v1.set(door.x, me.pos.y + 1.2, door.z);
+              this.d.effects.burst(cp, door.steel ? 0x8a959e : 0x8a6a48, 8, 2.2, 0.06);
+              this.d.effects.splinters(cp, this.v2.set(Math.sin(this.yaw), 0.25, Math.cos(this.yaw)).normalize(), door.steel);
+            }
+          }
         }
       }
     }
@@ -1842,31 +2483,69 @@ export class LocalPlayer {
     this.meleeT = Math.max(0, this.meleeT - dt);
     this.meleeRoll = damp(this.meleeRoll, 0, 9, dt);
     this.strikeCdT = Math.max(0, this.strikeCdT - dt);
+    this.canisterT = Math.max(0, this.canisterT - dt);
+    this.fireBlockT = Math.max(0, this.fireBlockT - dt);
     if (!me.downed) this.d.audio.setSelfRevive(false);
+    const firingNow = input.firing();
+    const fireEdge = firingNow && !this.prevFire;
+    this.prevFire = firingNow;
+    const designating = this.streak === "jet" || this.streak === "mortar";
     if (this.binoc) {
       this.aimT = 0;
-      if (this.switchT > 0 || this.throwT > 0 || f.blocked || me.veh >= 0 || this.strikeHeld <= 0) {
-        this.binoc = false;
+      if (this.switchT > 0 || this.throwT > 0 || f.blocked || me.veh >= 0 || !designating || this.strikeCdT > 0) {
+        this.cancelBinoc();
       } else {
         this.aimBasis();
         const eye = this.v1.set(me.pos.x, me.pos.y + eyeHeight(me.stanceT), me.pos.z);
-        const hit = this.d.world.raycastHit(eye, this.forward, 220);
-        this.binocDist = hit ? hit.t : 220;
-        const firingNow = input.firing();
-        if (firingNow && !this.prevFire) {
-          // LMB designator lock: furthest point = 220 m down the ray
-          const t = this.binocDist;
-          const px = eye.x + this.forward.x * t;
-          const pz = eye.z + this.forward.z * t;
-          this.d.req({ k: "strikeCall", x: px, z: pz, yaw: this.yaw });
-          this.strikeHeld = 0;
-          this.strikeCdT = 12;
-          this.binoc = false;
-          this.d.audio.swap();
-          this.d.say("STRIKE DESIGNATED", "Twin jets inbound — 2.4s", "warn");
+        // solid-surface rangefind: terrain + structures only (bullet-flagged
+        // colliders skipped: glass, triggers, foliage, cables never block)
+        const hit = this.d.world.raycastHit(eye, this.forward, BINOC_RANGE, 0, true);
+        if (hit) {
+          const t = hit.t;
+          this.binocPoint.set(eye.x + this.forward.x * t, eye.y + this.forward.y * t, eye.z + this.forward.z * t);
+          this.binocDist = Math.round(t);
+          this.binocState = t > 235 ? "range" : "locked";
+          if (this.streak === "jet") {
+            this.d.pickups?.showJetDesignator(this.binocPoint.x, this.binocPoint.y, this.binocPoint.z, this.yaw);
+          } else {
+            this.d.pickups?.showMortarDesignator(this.binocPoint.x, this.binocPoint.y, this.binocPoint.z);
+          }
+        } else {
+          this.binocDist = BINOC_RANGE;
+          this.binocState = "sky";
+          this.d.pickups?.clearDesignators();
         }
-        this.prevFire = firingNow;
+        // LMB locks the exact surface point; nothing fires into the sky
+        if (fireEdge && this.binocState !== "sky") {
+          const pt = this.binocPoint;
+          if (this.streak === "jet") {
+            this.d.req({ k: "strikeCall", x: pt.x, y: pt.y, z: pt.z, yaw: this.yaw });
+            this.streak = null;
+            this.strikeHeld = 0;
+            this.strikeCdT = AIRSPACE_CD;
+            this.d.say("JET STRIKE DESIGNATED", "Twin jets inbound", "warn");
+          } else if (this.streak === "mortar") {
+            this.d.req({ k: "mortarCall", x: pt.x, y: pt.y, z: pt.z });
+            this.streak = null;
+            this.strikeCdT = AIRSPACE_CD;
+            this.d.say("MORTAR MARKED", "Barrage inbound", "warn");
+          }
+          this.binoc = false;
+          this.binocState = "none";
+          this.d.pickups?.clearDesignators();
+          this.d.audio.swap();
+        }
+        // RMB cancels the designator for free (weapon + FOV restored)
+        const aimingNow = input.aiming();
+        if (aimingNow && !this.prevAim) this.cancelBinoc();
+        this.prevAim = aimingNow;
       }
+    }
+    if (this.loadoutRaised) {
+      this.aimT = 0;
+      if (fireEdge) this.tossCanister();
+      this.loadoutRaised = this.streak === "loadout" && this.loadoutRaised && !f.blocked && me.veh < 0 && !me.downed;
+      if (this.streak !== "loadout") this.loadoutRaised = false;
     }
     if (this.knives < 2 && this.d.knives && !f.blocked && me.veh < 0 && this.grounded) {
       if (this.d.knives.tryRecover(me.pos.x, me.pos.y + 0.5, me.pos.z)) {
@@ -1925,21 +2604,29 @@ export class LocalPlayer {
     if (input.consume("reload")) this.startReload();
     if (input.consume("inspect") && !f.blocked) this.startInspect();
     if (input.consume("ping") && !f.blocked) this.placePing();
-    const opticTap = input.consume("optic") && !f.blocked;
-    if (opticTap && this.strikeHeld > 0 && this.aimT < 0.3) {
-      this.binoc = !this.binoc;
-      this.d.audio.swap();
-    } else if (opticTap) {
-      // cycle this weapon's fitting through the Gunsmith optics legal for its class
-      const legal: OpticSlot[] = (["iron", "reflex", "optic2x", "scope4x", "sniper8x"] as OpticSlot[]).filter((o) => opticLegal(WEAPONS[me.weapon], o));
-      const cur = this.attachments[me.weapon].optic;
-      const nextSlot = legal[(legal.indexOf(cur) + 1) % legal.length];
-      this.attachments[me.weapon] = { ...this.attachments[me.weapon], optic: nextSlot };
-      this.optics[me.weapon] = ATTACHMENT_OPTIC[nextSlot];
-      this.applyViewWeapon(me.weapon);
-      this.syncAttachmentState(me.weapon);
-      audio.swap();
-      this.d.say(OPTICS[ATTACHMENT_OPTIC[nextSlot]].name, "optic fitted", "info");
+    const streakTap = input.consume("streak") && !f.blocked;
+    if (streakTap) {
+      if (this.binoc) {
+        this.cancelBinoc(); // 5 again = cancel the designator (free)
+      } else if (this.streak === "jet" || this.streak === "mortar") {
+        if (this.strikeCdT > 0) {
+          this.d.say("AIRSPACE COOLDOWN", `${Math.ceil(this.strikeCdT)}s`, "warn");
+        } else if (this.aimT < 0.3) {
+          this.binoc = true;
+          this.binocState = "range";
+          this.d.audio.swap();
+        }
+      } else if (this.streak === "loadout") {
+        this.loadoutRaised = !this.loadoutRaised;
+        if (this.loadoutRaised) this.d.audio.swap();
+      } else if (this.streak === "drone") {
+        this.d.req({ k: "droneLaunch" });
+        this.streak = null;
+        this.d.audio.swap();
+        this.d.say("COUNTER-RADAR DEPLOYED", "Jammer airborne", "info");
+      } else {
+        this.cycleOptic(); // slot 5 empty: 5 keeps its legacy optic-cycling job
+      }
     }
     this.updateThrowInput(dt, f);
     if (input.consume("melee") && !f.blocked) this.melee();
@@ -1956,7 +2643,7 @@ export class LocalPlayer {
       input.sprintLocked = false;
     }
     if (def.fireMode === "burst3" && !input.firing()) this.burstLeft = 3;
-    this.firing = !f.blocked && !this.binoc && wantsFire && this.sprintOut <= 0 && this.raiseT > 0.7 && this.mantleT <= 0;
+    this.firing = !f.blocked && !this.binoc && !this.loadoutRaised && this.fireBlockT <= 0 && wantsFire && this.sprintOut <= 0 && this.raiseT > 0.7 && this.mantleT <= 0 && this.zipStowT <= 0;
     if (this.firing) {
       this.heal = -1;
       this.stopPlating();
@@ -2188,13 +2875,23 @@ export class LocalPlayer {
       }
       return;
     }
+    // a melee swing pops a tire outright (40 dmg > 35 hp)
+    const th = raycastTires(this.d.vehicles, eye, this.forward, 2.7, me.veh);
+    if (th) {
+      this.d.marker("hit");
+      this.d.req({ k: "tireHit", v: th.i, w: th.w, dmg: 40, x: th.point.x, y: th.point.y, z: th.point.z });
+      this.d.effects.puff(th.point, 0x2b2b2b, 0.35, 0.55, 0.35, 0.7, 1.8);
+      this.d.audio.meleeHit(0.85, 0, 0);
+      this.meleeRoll = dir * 0.06;
+      return;
+    }
     const di = this.doorTarget();
     if (di >= 0) {
       const door = this.d.world.doors[di];
-      if (!door.steel && door.state === "closed") {
+      if (door.state === "closed") {
         this.v2.set(door.x, me.pos.y + 1.1, door.z);
         this.d.req({
-          k: "doorHit", i: di, dmg: 65,
+          k: "doorHit", i: di, dmg: Math.ceil(door.maxHp / 2) + 1,
           x: this.v2.x, y: this.v2.y, z: this.v2.z,
           dx: this.forward.x, dy: this.forward.y, dz: this.forward.z, lock: true,
         });
@@ -2655,6 +3352,7 @@ export class LocalPlayer {
     const muzzle = this.viewMuzzle.getWorldPosition(new THREE.Vector3());
     const struck = new Map<Actor, { damage: number; head: boolean; pos: THREE.Vector3 }>();
     const vehDmg = new Map<number, { dmg: number; point: THREE.Vector3 }>();
+    const tireDmg = new Map<number, { dmg: number; point: THREE.Vector3; v: number; w: number }>();
     const doorDmg = new Map<number, { dmg: number; x: number; y: number; z: number; dx: number; dy: number; dz: number; lock: boolean }>();
     const ends: [number, number, number][] = [];
     const dir = new THREE.Vector3();
@@ -2735,9 +3433,20 @@ export class LocalPlayer {
             this.d.req({ k: "glass", i: paneIdx, u, v, heavy, dir: [dir.x, dir.y, dir.z] });
           }
         }
-        // vehicle hulls eat bullets outright (the cabin is cover) — the
-        // leaned-out passenger's head past the inset hitbox stays targetable
+        // tires are checked BEFORE the chassis box: a wheel hit pops rubber,
+        // not hull — vehicle hulls still eat bullets outright (cabin cover)
+        const th = raycastTires(this.d.vehicles, origin, dir, best, me.veh);
         const vh = raycastVehicles(this.d.vehicles, origin, dir, best, me.veh);
+        if (th && th.t < best && (!vh || th.t <= vh.t)) {
+          end.copy(origin).addScaledVector(dir, th.t);
+          const tdist = th.point.distanceTo(me.pos);
+          const key = th.i * 4 + th.w;
+          const prevT = tireDmg.get(key);
+          tireDmg.set(key, { dmg: (prevT?.dmg ?? 0) + damageAt(def, tdist) * mult * glassMult, point: th.point, v: th.i, w: th.w });
+          effects.puff(th.point, 0x2b2b2b, 0.3, 0.5, 0.35, 0.7, 1.8);
+          effects.burst(th.point, 0x555049, 4, 2.2, 0.045);
+          break;
+        }
         if (vh && vh.t < best) {
           end.copy(origin).addScaledVector(dir, vh.t);
           const vdist = vh.point.distanceTo(me.pos);
@@ -2807,10 +3516,46 @@ export class LocalPlayer {
         }
       }
     }
+    // shots connecting with a redeploy balloon canopy (host owns its HP)
+    {
+      const eye = this.d.camera.position;
+      const wallT = world.raycast(eye, this.forward, def.range, 0, true);
+      for (const z of world.zips) {
+        if (z.kind !== "balloon" || !world.balloons[z.balloon]?.ready) continue;
+        const t = balloonRayHit(z, eye.x, eye.y, eye.z, this.forward.x, this.forward.y, this.forward.z, def.range);
+        if (t >= 0 && t < wallT) {
+          this.d.req({ k: "balloonHit", id: z.balloon, dmg: damageAt(def, t) });
+          effects.burst(this.v1.copy(eye).addScaledVector(this.forward, t), 0xffc46b, 6, 3, 0.06);
+          this.d.marker("hit");
+          break;
+        }
+      }
+    }
+    // shots connecting with a Counter-Radar Drone (host owns its HP)
+    if (this.d.pickups && this.d.pickups.drones.size > 0) {
+      const eye = this.d.camera.position;
+      const wallT = world.raycast(eye, this.forward, def.range, 0, true);
+      for (const d of this.d.pickups.drones.values()) {
+        const dx = d.group.position.x - eye.x, dy = d.group.position.y - eye.y, dz = d.group.position.z - eye.z;
+        const t = dx * this.forward.x + dy * this.forward.y + dz * this.forward.z;
+        if (t <= 0 || t >= wallT) continue;
+        const px = eye.x + this.forward.x * t, py = eye.y + this.forward.y * t, pz = eye.z + this.forward.z * t;
+        if (Math.hypot(px - d.group.position.x, py - d.group.position.y, pz - d.group.position.z) > 1.9) continue;
+        const dd = Math.hypot(dx, dy, dz);
+        this.d.req({ k: "droneHit", id: d.id, dmg: damageAt(def, dd) });
+        effects.burst(this.v1.copy(d.group.position), 0xffc46b, 7, 3.2, 0.06);
+        this.d.marker("hit");
+        break;
+      }
+    }
     if (struck.size) this.d.stats.hits++;
     for (const [vi, hit] of vehDmg) {
       if (hit.dmg > 0) this.d.marker("veh");
       this.d.req({ k: "vehHit", v: vi, dmg: hit.dmg, x: hit.point.x, y: hit.point.y, z: hit.point.z });
+    }
+    for (const [, hit] of tireDmg) {
+      if (hit.dmg > 0) this.d.marker("hit");
+      this.d.req({ k: "tireHit", v: hit.v, w: hit.w, dmg: hit.dmg, x: hit.point.x, y: hit.point.y, z: hit.point.z });
     }
     for (const [di, hit] of doorDmg) {
       const res = world.damageDoor(di, hit.dmg, hit.lock);
@@ -3105,13 +3850,13 @@ export class LocalPlayer {
     const onFoot = me.alive && me.air === GROUND && me.veh < 0 && !me.downed;
     const passenger = me.veh >= 0 && me.seat > 0;
     const atvRear = passenger && this.d.vehicles[me.veh]?.kind === "atv"; // exposed rack gunner may ADS
-    const wantsAim = (onFoot || atvRear) && !f.blocked && input.aiming() && this.switchT <= 0 && this.sprintOut <= 0 && this.adsBlockT <= 0 && this.mantleT <= 0; // ADS allowed mid-reload; firing stays gated
+    const wantsAim = (onFoot || atvRear || (me.alive && (me.air === FALL || me.air === ZIP) && me.veh < 0)) && !f.blocked && input.aiming() && this.switchT <= 0 && this.sprintOut <= 0 && this.adsBlockT <= 0 && this.mantleT <= 0; // ADS allowed mid-reload; firing stays gated
     // heavier weapons take longer to bring up to the eye
     this.aimT = damp(this.aimT, wantsAim ? 1 : 0, 2.6 / def.adsTime, dt);
     // bolt-action: cycling the bolt drops the scope briefly (chamber kick), then it re-raises
     if (def.fireMode === "bolt" && this.boltT > this.boltDur * 0.35) this.aimT = damp(this.aimT, 0, 11, dt);
     const scoped = onFoot && this.scoped;
-    const eyeAim = me.alive && me.air === GROUND && me.veh < 0;
+    const eyeAim = me.alive && (me.air === GROUND || me.air === FALL || me.air === ZIP) && me.veh < 0; // freefall + cable rides keep first-person gunplay
     // third person only while dropping in; ease back to first person after touchdown
     this.landBlend = damp(this.landBlend, eyeAim ? 0 : 1, eyeAim ? 11 : 7, dt);
     // stage-1 cargo-bay cinematic owns the camera while it runs
@@ -3130,13 +3875,17 @@ export class LocalPlayer {
     me.poseTac = this.tacSprint;
     me.posePlating = this.plateT >= 0 && me.veh < 0;
     me.plateProg = me.posePlating ? this.plateAnim.progress : -1;
-    const pivot = this.v1.set(me.pos.x, me.pos.y + (me.downed ? 0.62 : eyeHeight(me.stanceT)) - this.slideK * 0.3, me.pos.z);
+    const pivot = this.v1.set(me.pos.x, me.pos.y + (me.downed ? 0.58 : eyeHeight(me.stanceT)) - this.slideK * 0.32, me.pos.z);
     // subtle procedural head-bob while moving on foot (fades out in ADS)
     if (onFoot && this.grounded) {
       const bk = clamp(me.speed / 8, 0, 1) * (1 - this.aimT * 0.75);
       pivot.y += Math.sin(this.walkCycle * 2) * 0.02 * bk;
       pivot.addScaledVector(this.right, Math.cos(this.walkCycle) * 0.012 * bk);
     }
+    // stair-step glide: the eye eases over tread snaps instead of stepping
+    if (Math.abs(pivot.y - this.camEyeY) > 3) this.camEyeY = pivot.y;
+    else this.camEyeY = damp(this.camEyeY, pivot.y, 16, dt);
+    pivot.y = this.camEyeY;
     const cam = camera.position;
     let reach = 10;
 
@@ -3252,10 +4001,11 @@ export class LocalPlayer {
         // spring-settled recoil weight + directional strafe tilt (±1.1°)
         this.camPitchKick = damp(this.camPitchKick, 0, 11, dt);
         this.camRollKick = damp(this.camRollKick, 0, 12, dt);
+        this.zipTilt = damp(this.zipTilt, me.air === ZIP ? this.zipTiltK : 0, 6, dt); // cable-ride pendulum lean
         const strafe = onFoot && this.grounded && !f.blocked ? this.d.input.move().x : 0;
         this.strafeTilt = damp(this.strafeTilt, -strafe * 0.0192, 8, dt);
         camera.rotateX(this.plateAnim.cameraPitchKick - this.diveK * 0.4 + this.camPitchKick); // chest-shove nod + dolphin-dive arc
-        camera.rotateZ(this.plateAnim.cameraRollKick + this.camRollKick + this.strafeTilt);
+        camera.rotateZ(this.plateAnim.cameraRollKick + this.camRollKick + this.strafeTilt + this.zipTilt);
       }
       if (this.ejectRollT > 0) {
         // 0.35 s roll-stabilize as you clear the ramp
@@ -3269,7 +4019,7 @@ export class LocalPlayer {
         const jk = clamp(this.chuteJoltT / 0.3, 0, 1);
         camera.rotateX(0.22 * jk * jk);
       }
-      if (onFoot) camera.rotateZ(-lean * 0.085 - this.strafeK * 0.026 + this.slideK * 0.055 * this.slideRollDir + this.meleeRoll);
+      if (onFoot) camera.rotateZ(-lean * 0.085 - this.strafeK * 0.026 + this.slideK * 0.0785 * this.slideRollDir + this.meleeRoll);
       // scoped breathing sway; hold Shift to hold your breath
       if (scoped) {
         this.breathCd = Math.max(0, this.breathCd - dt);
@@ -3290,9 +4040,9 @@ export class LocalPlayer {
 
     const base = this.baseFov();
     let fov = lerp(base, this.optic.fov, this.aimT); // absolute ADS FOV from the fitted optic
-    // locomotion FOV kicks: sprint +5, tac-sprint +11, slide +15 (ADS takes over via aimT)
+    // locomotion FOV kicks: sprint +5, tac-sprint +6, slide +15 (ADS takes over via aimT)
     if (me.alive && me.air === GROUND) {
-      const kick = this.slideT > 0 ? 15 : this.tacSprint ? 11 : this.sprinting ? 5 : 0;
+      const kick = this.slideT > 0 ? 15 : this.tacSprint ? 6 : this.sprinting ? 5 : 0;
       fov += (kick + (this.stimT > 0 ? 6 : 0)) * (1 - this.aimT); // stim cyan FOV surge
       if (this.silentT > 0) fov += 5 * (1 - this.aimT); // SILENT STEP speed-FOV kick
     }
@@ -3338,6 +4088,7 @@ export class LocalPlayer {
     this.tacK = damp(this.tacK, this.tacSprint ? 1 : 0, 10, dt);
     this.landDip = damp(this.landDip, 0, 7, dt);
     this.landDip2 = damp(this.landDip2, this.landDip, 16, dt); // wrist settle lags the gun dip
+    this.zipGripK = damp(this.zipGripK, me.air === ZIP ? 1 : 0, 14, dt); // glove snaps onto the pulley handle
     if (!this.view.visible) { this.armR.visible = this.armL.visible = false; return; }
     this.armR.visible = !this.binoc;
     this.armL.visible = !this.binoc && this.scannerK < 0.4; // the tablet's own glove replaces the left arm
@@ -3384,15 +4135,15 @@ export class LocalPlayer {
     let ry = 0;
     let rz = 0;
     // sprint: weapon lowered, can't fire until the raise finishes
-    py -= lower * 0.16;
-    rx += lower * 0.55;
-    ry += lower * 0.3;
-    rz += lower * 0.22;
-    // tactical sprint: high-ready — centered, muzzle raised ~40°, rhythmic bob
+    py -= lower * 0.12;
+    rx += lower * 0.38;
+    ry += lower * 0.49; // standard sprint: ~28° yaw across the chest
+    rz += lower * 0.12;
+    // tactical sprint: high-ready — barrel up ~52°, rotated inward, rhythmic bob
     px = lerp(px, px * 0.3, this.tacK);
     py += this.tacK * 0.05 + Math.sin(this.walkCycle * 2) * 0.014 * this.tacK;
-    rx -= this.tacK * 0.77;
-    ry -= this.tacK * 0.18;
+    rx -= this.tacK * 1.29; // net ~52° muzzle-up over the sprint dip
+    ry -= this.tacK * 0.42;
     rz -= this.tacK * 0.22;
     // archetype reload pose: cant/roll/dip per reloadStyle (front mag, rear bullpup, belt box, bolt clip, grip mag, tube rock)
     if (this.reloadT > 0) {
@@ -3437,6 +4188,13 @@ export class LocalPlayer {
     // wall pullback so the gun never clips into cover
     pz += this.wallK * 0.15;
     py -= this.wallK * 0.03;
+    // cable ride: the gun dips stowed for a beat on attach, then rides one-handed
+    if (this.zipStowT > 0) {
+      const stow = clamp(this.zipStowT / 0.14, 0, 1);
+      py -= stow * 0.13;
+      rx += stow * 0.34;
+      px -= stow * 0.05;
+    }
     // walk bob, look sway, recoil kick, melee punch, slide roll, landing dip
     // in ADS the gun settles hard onto the anchor: bob/breathing nearly off,
     // recoil kick + look sway dampened 55% so the eyepiece never slams the near plane
@@ -3445,6 +4203,10 @@ export class LocalPlayer {
     px += Math.cos(this.walkCycle) * 0.008 * speedK * stillK - this.meleeK * 0.12;
     py += Math.sin(this.walkCycle * 2) * 0.012 * speedK * stillK - this.meleeK * 0.05 - this.landDip * 0.06 * (1 - ads * 0.7);
     py += Math.sin(this.armPhase) * 0.0032 * (1 - speedK) * stillK; // idle breathing
+    // figure-8 idle sway + a light upward float while the jump crests
+    py += Math.sin(this.t * 1.35) * 0.0022 * stillK * (1 - speedK);
+    px += Math.cos(this.t * 1.35) * 0.0016 * stillK * (1 - speedK);
+    if (!this.grounded) py += clamp(this.vy, 0, 7) * 0.005 * stillK;
     pz += this.viewKick * 0.3 * kickK - this.meleeK * 0.25; // per-shot Z kickback (~55mm on the rifle)
     rx += (this.swayY + this.viewKick * 0.07) * kickK + this.meleeK * 0.5 + this.landDip * 0.1 * (1 - ads * 0.7);
     ry += this.swayX * kickK + this.meleeK * 0.4;
@@ -3525,10 +4287,20 @@ export class LocalPlayer {
     if (this.handNade) this.handNade.visible = this.throwHold !== null || this.throwT > 0.25;
     if (this.binocVm) {
       this.binocVm.visible = this.binoc;
-      this.viewGun.visible = !this.binoc;
+      this.viewGun.visible = !this.binoc && !this.loadoutRaised;
       if (this.binoc) {
         this.binocVm.position.set(this.swayX * 0.02, -0.045 + this.swayY * 0.012, -0.4);
         this.binocVm.rotation.set(this.swayY * 0.05, this.swayX * 0.06, 0);
+      }
+    }
+    if (this.canisterVm) {
+      const showC = this.loadoutRaised || this.canisterT > 0;
+      this.canisterVm.visible = showC;
+      if (showC) {
+        const u = this.canisterT > 0 ? 1 - this.canisterT / 0.45 : 0;
+        const arc = Math.sin(clamp(u, 0, 1) * Math.PI);
+        this.canisterVm.position.set(0.26 + this.swayX * 0.015, -0.22 + arc * 0.15 + this.swayY * 0.01, -0.48 - arc * 0.2);
+        this.canisterVm.rotation.set(-0.4 + arc * 1.6, 0.15, -0.2);
       }
     }
     if (this.handKnife) {
@@ -3554,16 +4326,22 @@ export class LocalPlayer {
     const drop = Math.abs(Math.cos(this.armPhase));
     const bobAmp = 0.004 + 0.015 * moving01;
     const settle = this.landDip * 0.5 + Math.max(0, this.landDip - this.landDip2) * 0.6;
-    this.posHand(this.handR, this.foreR, this.armRootR,
+    this.posHand(this.handR, this.foreR, this.upR, this.armRootR,
       gripR.x + swing * 0.005 * moving01 + this.swayX * 0.014,
       gripR.y - drop * bobAmp * 0.6 - settle * 0.05 + this.swayY * 0.01,
       gripR.z,
       rx * 0.8 - this.viewKick * 0.3, ry * 0.85, rz * 0.85 + swing * 0.05 * moving01);
     const free = 1 - this.leftGrip;
-    this.posHand(this.handL, this.foreL, this.armRootL,
-      lerp(hx, -0.26 + Math.cos(this.armPhase) * 0.045, free),
-      lerp(hy - drop * bobAmp * 0.6 - settle * 0.05, -0.34 + Math.max(0, swing) * 0.09, free),
-      lerp(hz, -0.26, free),
+    let hlx = lerp(hx, -0.26 + Math.cos(this.armPhase) * 0.045, free);
+    let hly = lerp(hy - drop * bobAmp * 0.6 - settle * 0.05, -0.34 + Math.max(0, swing) * 0.09, free);
+    let hlz = lerp(hz, -0.26, free);
+    if (this.zipGripK > 0.01) {
+      // left glove clamped over the motorized pulley handle, high and centred
+      hlx = lerp(hlx, -0.04, this.zipGripK);
+      hly = lerp(hly, 0.3, this.zipGripK);
+      hlz = lerp(hlz, -0.24, this.zipGripK);
+    }
+    this.posHand(this.handL, this.foreL, this.upL, this.armRootL, hlx, hly, hlz,
       rx * 0.85 - this.viewKick * 0.22 + free * 0.5, ry * 0.85, rz * 0.85 - swing * 0.06 * moving01);
   }
 

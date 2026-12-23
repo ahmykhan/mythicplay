@@ -272,6 +272,15 @@ export const WEAPON_ORDER: WeaponId[] = [
  */
 /* ------------------------------------------------------- gunsmith lite */
 
+/** Legendary-crate blueprint weapons: pre-kitted with 3 attachments each. */
+export const BLUEPRINTS: { w: WeaponId; optic: OpticSlot; muzzle: MuzzleSlot; mag: MagSlot }[] = [
+  { w: "vx45", optic: "reflex", muzzle: "suppressor", mag: "extended_mag" }, // Suppressed VX-45
+  { w: "st77", optic: "optic2x", muzzle: "compensator", mag: "extended_mag" }, // ST-77 2x
+  { w: "hdr50", optic: "sniper8x", muzzle: "suppressor", mag: "fast_hands" }, // HDR-50
+  { w: "ak762", optic: "reflex", muzzle: "compensator", mag: "extended_mag" }, // AK-762
+  { w: "pk249", optic: "scope4x", muzzle: "suppressor", mag: "extended_mag" }, // PK-249
+];
+
 export type OpticSlot = "iron" | "reflex" | "optic2x" | "scope4x" | "sniper8x";
 export type MuzzleSlot = "standard" | "suppressor" | "compensator";
 export type MagSlot = "standard" | "extended_mag" | "fast_hands";
@@ -456,30 +465,30 @@ export const MOVE = {
 
 /* ------------------------------------------------------------ Buy Stations */
 
-export type BuyItemId = "plate" | "refill" | "gasmask" | "airstrike" | "uav" | "selfrevive" | "counter" | "redeploy" | "fieldup";
+export type BuyItemId = "plate" | "refill" | "gasmask" | "counterdrone" | "airstrike" | "mortar" | "uav" | "selfrevive" | "loadout";
 
 export const BUY_PRICES: Record<BuyItemId, number> = {
   plate: 1500,
   refill: 2000,
   gasmask: 3000,
   selfrevive: 4000,
+  loadout: 6000,
   uav: 4000,
-  counter: 3500,
+  counterdrone: 3000,
   airstrike: 3500,
-  redeploy: 4000,
-  fieldup: 2000,
+  mortar: 3500,
 };
 
 export const BUY_MENU: { id: BuyItemId; label: string; desc: string }[] = [
   { id: "plate", label: "Armor Plate Bundle (×3)", desc: "refills plates to max (press 4)" },
   { id: "refill", label: "Munitions Refill", desc: "max ammo + lethals/tacticals restocked" },
   { id: "gasmask", label: "Gas Mask", desc: "fresh 12s filter, auto-equips in gas" },
+  { id: "counterdrone", label: "Counter-Radar Drone", desc: "35 s jammer drone - rivals go dark (press 5)" },
   { id: "airstrike", label: "Precision Jet Strike", desc: "equip twin-jet strike — press 5 + LMB to lock" },
+  { id: "mortar", label: "Cluster Mortar Barrage", desc: "18 shells in a 16 m zone (press 5)" },
   { id: "uav", label: "Recon UAV", desc: "charge — U to launch (3 stacked = Advanced)" },
-  { id: "selfrevive", label: "Self-Revive Kit", desc: "hold F while downed" },
-  { id: "counter", label: "Counter-UAV", desc: "scrambles enemy minimaps nearby" },
-  { id: "redeploy", label: "Squadmate Redeploy", desc: "Duos — send a dead mate back in" },
-  { id: "fieldup", label: "Field Upgrade", desc: "random upgrade, fully charged (X)" },
+  { id: "selfrevive", label: "Self-Revive Kit", desc: "Get up once on your own" },
+  { id: "loadout", label: "Tactical Loadout Drop", desc: "Full kit drop - any saved loadout (press 5)" },
 ];
 
 /** Fixed Buy Station kiosks (roadside offsets from their POI centres). */

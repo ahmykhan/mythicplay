@@ -5,6 +5,7 @@ import { BOT_VARIANTS } from "./cosmetics";
 import { createParachute, type SoldierKind } from "./models";
 import { Soldier } from "./soldier";
 import type { ActorSeed } from "./types";
+import type { StreakId } from "./killstreaks";
 import { clamp, damp, lerp } from "./utils";
 import { PLAY_RADIUS, WATER_Y, type World } from "./world";
 
@@ -15,6 +16,7 @@ export const GROUND = 0;
 export const PLANE = 1;
 export const FALL = 2;
 export const CHUTE = 3;
+export const ZIP = 4;
 export const CHUTE_HEIGHT = 40;
 
 export const eyeHeight = (stance: number) => (stance <= 1 ? lerp(1.66, 1.2, stance) : lerp(1.2, 0.5, stance - 1));
@@ -73,6 +75,11 @@ export class Actor {
   lean = 0;
   leanT = 0;
   air = PLANE;
+  /** zipline/ascender/balloon ride (air === ZIP): anchor id into world.zips, 0..1 progress, travel dir (+1/-1) */
+  zipId = -1;
+  zipT = 0;
+  zipDir = 0;
+  zipActive = false;
   speed = 0;
   mx = 0;
   mz = 1;
@@ -101,6 +108,10 @@ export class Actor {
   /** gas-mask filter seconds remaining (0 = no mask); host decrements it in the zone */
   gasMask = 0;
   alive = true;
+  /** still riding the transport (air === PLANE): damage + targeting gates read this */
+  invulnerable = false;
+  /** muzzle activity within the last 0.2 s (synced explicitly in snapshots) */
+  isFiring = false;
   /** team modes: knocked down but still in the fight */
   downed = false;
   downedOnce = false;
@@ -110,13 +121,26 @@ export class Actor {
   bleedoutTimer = 0;
   wantDrop = 0;
   bleed = 0;
+  /** bleed-out clock total the current bleed counts down from (18 s kit / 45 s team / 5 s bot) */
+  bleedMax = 18;
+  /** synced display state: 100..0 downed HP and 0..1 revive-channel progress */
+  downedHp = 0;
+  reviveProg = 0;
   revive = 0;
   kills = 0;
   /** ground-cash wallet (host-owned; mirrored to guests in the snapshot) */
   cash = 0;
   /** Precision Jet Strike equipped (bought, not yet called) + airspace cooldown stamp */
   strikeHeld = false;
+  /** slot-5 killstreak held (jet/mortar/loadout/drone) - exactly one at a time */
+  streak: StreakId | null = null;
   strikeReadyAt = 0;
+  /** Active retail counter-drone (id 0 = none): orbit centre + launch time */
+  droneId = 0;
+  droneCx = 0;
+  droneCy = 0;
+  droneCz = 0;
+  droneAt = 0;
   /** 1v1 Detention Arena second chance already spent */
   arenaUsed = false;
   /** 3-slot perk ids ("" = none; host mirrors these into damage/loot logic) */
@@ -213,6 +237,10 @@ export class Actor {
   }
 
   animate(dt: number, time: number, camera: THREE.Vector3) {
+    // infil safety derives from air state every frame: touchdown (incl.
+    // quick-drop ground spawns) can never leave a fighter stuck invulnerable
+    this.invulnerable = this.air === PLANE;
+    this.isFiring = time - this.lastShot < 0.2;
     this.stanceT = damp(this.stanceT, this.stance, 9, dt);
     this.leanT = damp(this.leanT, this.lean, 12, dt);
     const s = this.soldier;
@@ -221,7 +249,7 @@ export class Actor {
       this.shownWeapon = this.weapon;
       s.setWeapon(this.weapon);
     }
-    this.trail.visible = this.alive && this.air === FALL;
+    this.trail.visible = this.alive && (this.air === FALL || this.air === ZIP);
     if (this.trail.visible) {
       this.trail.position.set(this.pos.x, this.pos.y + 0.5, this.pos.z);
       this.trail.rotation.set(0, this.yaw, 0);
@@ -255,13 +283,14 @@ export class Actor {
       stance: this.stanceT,
       lean: this.leanT,
       pitch: this.pitch,
-      air: driving && this.poseDrive ? "drive" : driving ? "ground" : this.air === FALL ? "fall" : this.air === CHUTE ? "chute" : "ground",
+      air: driving && this.poseDrive ? "drive" : driving ? "ground" : this.air === ZIP ? "zip" : this.air === FALL ? "fall" : this.air === CHUTE ? "chute" : "ground",
       aiming: this.aiming,
       reload: this.reload,
       sprint: this.speed > 6 && !this.aiming && this.air === GROUND && !driving,
       slide: this.poseSlide,
       tac: this.poseTac,
       plating: this.posePlating,
+      downed: this.downed,
     });
     root.rotation.y = this.yaw;
   }
@@ -277,6 +306,11 @@ export class Actor {
       this.veh >= 0 ? this.seat : -1,
       Math.round(this.cash), Math.round(this.counterT), this.suppressed ? 1 : 0,
       this.phantom ? 1 : 0,
+      this.air === PLANE ? 1 : 0,
+      time - this.lastShot < 0.2 ? 1 : 0,
+      this.downed ? Math.round(clamp(this.bleed / Math.max(1, this.bleedMax), 0, 1) * 100) : 0,
+      this.downed ? Math.round(clamp(this.reviveProg, 0, 1) * 100) / 100 : 0,
+      this.zipActive ? 1 : 0, this.zipId, r(this.zipT), this.zipDir,
     ];
   }
 
@@ -295,6 +329,14 @@ export class Actor {
     this.aiming = d[12] === 1;
     this.suppressed = d[26] === 1;
     this.phantom = d[27] === 1;
+    this.invulnerable = d[28] === 1;
+    this.isFiring = d[29] === 1;
+    this.downedHp = d[30] ?? 0;
+    this.reviveProg = d[31] ?? 0;
+    this.zipActive = d[32] === 1;
+    this.zipId = d[33] ?? -1;
+    this.zipT = d[34] ?? 0;
+    this.zipDir = d[35] ?? 0;
     this.reload = d[13];
     this.veh = d[14];
     this.seat = d[23] ?? -1;

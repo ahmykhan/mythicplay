@@ -120,7 +120,22 @@ function SettingsPanel({ game, hud }: { game: Game; hud: HudState }) {
       <Toggle label="Shift-lock sprint" value={s.sprintLock} on="ON" off="OFF" onChange={(v) => game.updateSettings({ sprintLock: v })} />
       <Toggle label="Auto tactical sprint" value={s.autoTac} on="ON" off="OFF" onChange={(v) => game.updateSettings({ autoTac: v })} />
       <Toggle label="Open microphone" value={s.openMic} on="ON" off="OFF" onChange={(v) => game.updateSettings({ openMic: v })} />
-      <Toggle label="Graphics" value={s.quality === "high"} on="HIGH" off="LOW" onChange={(v) => game.updateSettings({ quality: v ? "high" : "low" })} />
+      <div className="flex items-center justify-between gap-4">
+        <span className="font-bold">Graphics quality</span>
+        <div className="flex overflow-hidden rounded-sm border border-white/25 text-sm font-bold">
+          {(["high", "medium", "low"] as const).map((q) => (
+            <button
+              key={q}
+              type="button"
+              onClick={() => game.updateSettings({ graphicsQuality: q })}
+              className={cn("w-20 py-1 uppercase", s.graphicsQuality === q ? "bg-pubg text-neutral-900" : "bg-black/40 text-white/70")}
+            >
+              {q}
+            </button>
+          ))}
+        </div>
+      </div>
+      <Toggle label="Performance HUD (F3)" value={s.perfHud} on="ON" off="OFF" onChange={(v) => game.updateSettings({ perfHud: v })} />
       <Toggle label="BR format (local)" value={s.brMode === "duos"} on="DUOS" off="SOLOS" onChange={(v) => game.updateSettings({ brMode: v ? "duos" : "solos" })} />
       <Toggle label="Resurgence (12s early redeploy)" value={s.resurgence} on="ON" off="OFF" onChange={(v) => game.updateSettings({ resurgence: v })} />
       <Toggle label="Sixth Sense Alerts" value={s.sixthSense} on="ON" off="OFF" onChange={(v) => game.updateSettings({ sixthSense: v })} />

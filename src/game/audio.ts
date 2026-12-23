@@ -79,6 +79,9 @@ const ALL_SLOTS = [
   "cash_pickup", "buy_confirm", "contract_accept", "contract_complete", "jet_flyby", "airstrike_brrrt",
   "arena_buzzer", "arena_win", "redeploy_alert", "self_revive_loop", "alert_sense",
   "scanner_sweep", "scanner_ping", "silent_step_on", "pod_deploy", "pod_intercept", "crate_deploy",
+  "tire_pop", "tire_flat_loop", "mortar_whistle", "mortar_impact", "loadout_flare", "loadout_land",
+  "drone_hum_loop", "radio_squelch",
+  "low_hp_breath_loop", "breath_recover", "slide_gravel", "zip_attach", "zip_detach", "zip_motor_loop",
 ];
 /** Loaded first so combat audio is ready immediately after unlock. */
 const PRIORITY_SLOTS = [
@@ -86,14 +89,18 @@ const PRIORITY_SLOTS = [
   "hit_flesh", "hit_armor", "armor_break", "hit_headshot", "kill_confirm", "squad_wipe",
   "bolt_click", "footstep_concrete", "footstep_dirt", "explosion_close", "explosion_far",
 ];
-const LOOP_SLOTS = new Set(["suv_idle", "suv_rev", "atv_loop", "tire_skid", "fire_loop", "crate_hum", "plane_interior_loop", "plane_exterior_loop", "skydive_wind_loop", "chute_flutter_loop", "self_revive_loop"]);
+const LOOP_SLOTS = new Set(["suv_idle", "suv_rev", "atv_loop", "tire_skid", "tire_flat_loop", "low_hp_breath_loop", "fire_loop", "crate_hum", "plane_interior_loop", "plane_exterior_loop", "skydive_wind_loop", "chute_flutter_loop", "self_revive_loop", "zip_motor_loop", "drone_hum_loop"]);
 const COMBAT_SLOTS = new Set([
   "gun_ar", "gun_ump", "gun_smg", "gun_shotgun", "gun_sniper", "gun_pistol", "gun_suppressed",
   "hit_flesh", "hit_armor", "armor_break", "hit_headshot", "kill_confirm", "squad_wipe",
-  "explosion_close", "explosion_far", "car_crash",
+  "explosion_close", "explosion_far", "car_crash", "tire_pop",
   "knife_throw", "knife_impact_flesh", "knife_impact_hard", "melee_swing", "melee_hit",
 ]);
 const MAX_COMBAT_VOICES = 24;
+/** Slots exempt from the combat-voice cull (streak signatures must always land). */
+const PRIORITY_AUDIO_SLOTS = new Set([
+  "jet_flyby", "airstrike_brrrt", "explosion_close", "mortar_whistle", "mortar_impact", "loadout_land", "radio_squelch",
+]);
 
 interface Burst {
   dur: number;
@@ -162,7 +169,9 @@ const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
 export class AudioEngine {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null; // user master gain
-  private muffle: BiquadFilterNode | null = null; // flashbang lowpass riding the whole mix
+  private muffle: BiquadFilterNode | null = null; // shared lowpass riding the whole mix
+  private muffleFlash = false;
+  private lowHpMuffle = false;
   private busIn: GainNode | null = null; // everything sums here, pre-master
   private sfxBus: GainNode | null = null;
   private vehBus: GainNode | null = null;
@@ -184,7 +193,7 @@ export class AudioEngine {
   private engFar: EngineVoice | null = null;
   private gasGain: GainNode | null = null;
   private gasLevel = 0;
-  private beds = new Map<string, { gain: GainNode; pan: StereoPannerNode; level: number; panVal: number; max: number }>();
+  private beds = new Map<string, { gain: GainNode; pan: StereoPannerNode; level: number; panVal: number; max: number; src: AudioBufferSourceNode; rate: number }>();
   private windGain: GainNode | null = null;
   private windFilter: BiquadFilterNode | null = null;
   private windLevel = 0;
@@ -391,7 +400,8 @@ export class AudioEngine {
     if (!dest) return false;
     const dist = o.dist ?? 0;
     const combat = o.combat ?? COMBAT_SLOTS.has(slot);
-    if (combat) {
+    const priority = PRIORITY_AUDIO_SLOTS.has(slot);
+    if (combat && !priority) {
       if (this.combatVoices.size >= MAX_COMBAT_VOICES) {
         // cull the farthest bot voice first; local (dist 0) voices win
         let farSrc: AudioBufferSourceNode | null = null;
@@ -458,7 +468,7 @@ export class AudioEngine {
       wg.connect(conv);
     }
     src.start(t);
-    if (combat) {
+    if (combat && !priority) {
       this.combatVoices.set(src, { dist });
       src.onended = () => this.combatVoices.delete(src);
     }
@@ -662,7 +672,9 @@ export class AudioEngine {
 
   /** fabric whoosh as a slide launches */
   slide() {
-    this.burst({ dur: 0.3, gain: 0.3, freq: 500, sweep: 1500, type: "bandpass", q: 1.5 });
+    if (!this.play("slide_gravel", 0.9, 0, {})) {
+      this.burst({ dur: 0.3, gain: 0.3, freq: 500, sweep: 1500, type: "bandpass", q: 1.5 });
+    }
   }
 
   /**
@@ -738,8 +750,20 @@ export class AudioEngine {
 
   /** Temporary master lowpass muffle while flashbanged (rides the whole mix, recovers smoothly). */
   setMuffled(on: boolean) {
+    this.muffleFlash = on; // flashbang whiteout wins over everything
+    this.applyMuffle();
+  }
+
+  /** Critical-health tunnel hearing: distant world muffles to ~2.6 kHz. */
+  setLowHp(on: boolean) {
+    this.lowHpMuffle = on;
+    this.applyMuffle();
+  }
+
+  private applyMuffle() {
     if (!this.ctx || !this.muffle) return;
-    this.muffle.frequency.setTargetAtTime(on ? 620 : 18000, this.ctx.currentTime, on ? 0.03 : 0.5);
+    const f = this.muffleFlash ? 620 : this.lowHpMuffle ? 2600 : 18000;
+    this.muffle.frequency.setTargetAtTime(f, this.ctx.currentTime, this.muffleFlash ? 0.03 : 0.35);
   }
 
   reloadDone() {
@@ -854,7 +878,7 @@ export class AudioEngine {
   }
 
   /** Shared persistent-loop plumbing: one looping source per named bed, gain/pan-smoothed. */
-  private loopBed(slot: string, level: number, pan: number, key: string, max = 0.5) {
+  private loopBed(slot: string, level: number, pan: number, key: string, max = 0.5, rate = 1) {
     if (!this.ctx || !this.sfxBus) return;
     const buf = this.samples.get(slot);
     if (!buf) return;
@@ -871,10 +895,14 @@ export class AudioEngine {
       gain.connect(p);
       p.connect(this.sfxBus);
       src.start();
-      bed = { gain, pan: p, level: 0, panVal: 99, max };
+      bed = { gain, pan: p, level: 0, panVal: 99, max, src, rate };
       this.beds.set(key, bed);
     }
     bed.max = max;
+    if (Math.abs(rate - bed.rate) > 0.02) {
+      bed.src.playbackRate.setTargetAtTime(rate, ctx.currentTime, 0.15);
+      bed.rate = rate;
+    }
     const p = Math.max(-1, Math.min(1, pan));
     const lv = clamp01(level) * max;
     if (Math.abs(lv - bed.level) < 0.008 && Math.abs(p - bed.panVal) < 0.03) return;
@@ -882,6 +910,29 @@ export class AudioEngine {
     bed.pan.pan.setTargetAtTime(p, ctx.currentTime, 0.2);
     bed.level = lv;
     bed.panVal = p;
+  }
+
+  /** Match teardown: silence every persistent bed + vehicle loop (no stuck hiss/hum in menus). */
+  resetBeds() {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    for (const bed of this.beds.values()) {
+      bed.gain.gain.setTargetAtTime(0, t, 0.08);
+      bed.level = 0;
+    }
+    this.muffleFlash = false;
+    this.lowHpMuffle = false;
+    this.applyMuffle();
+    if (this.gasGain) {
+      this.gasGain.gain.setTargetAtTime(0, t, 0.08);
+      this.gasLevel = 0;
+    }
+    if (this.windGain) {
+      this.windGain.gain.setTargetAtTime(0, t, 0.08);
+      this.windLevel = 0;
+    }
+    if (this.engOwn) this.stopEngineLoops(this.engOwn);
+    if (this.engFar) this.stopEngineLoops(this.engFar);
   }
 
   /** Crackling fire bed (nearest burning vehicle wreck), level 0..1. */
@@ -892,6 +943,61 @@ export class AudioEngine {
   /** Supply-crate hum bed (nearest unopened crate), level 0..1. */
   crateHum(level: number, pan = 0) {
     this.loopBed("crate_hum", level, pan, "crate", 0.35);
+  }
+
+  /** Zipline/ascender/balloon motor bed: level 0..1, playback rate tracks ride speed. */
+  zipMotor(level: number, pan = 0, rate = 1) {
+    this.loopBed("zip_motor_loop", level, pan, "zipMotor", 0.55, rate);
+  }
+
+  /** Falling mortar shell scream (vol/pan/dist from the shell). */
+  mortarWhistle(vol = 1, pan = 0, dist = 0) {
+    if (!this.play("mortar_whistle", vol, pan, { dist })) {
+      this.burst({ dur: 0.7, gain: 0.3 * vol, freq: 2600, sweep: 700, type: "bandpass", q: 6, pan });
+    }
+  }
+
+  /** Mortar shell concussion (vol/pan/dist from the impact). */
+  mortarImpact(vol = 1, pan = 0, dist = 0) {
+    if (!this.play("mortar_impact", vol, pan, { dist })) {
+      this.burst({ dur: 0.7, gain: 0.55 * vol, freq: 150, type: "lowpass", pan });
+    }
+  }
+
+  /** Loadout canister pop + smoke hiss (vol/pan/dist from the marker). */
+  loadoutFlare(vol = 1, pan = 0, dist = 0) {
+    if (!this.play("loadout_flare", vol, pan, { dist })) {
+      this.burst({ dur: 0.9, gain: 0.14 * vol, freq: 3200, type: "highpass", pan });
+    }
+  }
+
+  /** Armored crate slam (vol/pan/dist from the touchdown). */
+  loadoutLand(vol = 1, pan = 0, dist = 0) {
+    if (!this.play("loadout_land", vol, pan, { dist })) {
+      this.burst({ dur: 0.45, gain: 0.6 * vol, freq: 160, type: "lowpass", pan });
+    }
+  }
+
+  /** Headset static click-burst that prefaces streak radio banners. */
+  radioSquelch(vol = 0.8) {
+    if (!this.play("radio_squelch", vol, 0, {})) {
+      this.burst({ dur: 0.18, gain: 0.25 * vol, freq: 2800, type: "bandpass", q: 1.2 });
+    }
+  }
+
+  /** Counter-radar drone twin-rotor hum bed (level 0..1, spatial pan). */
+  droneHum(level: number, pan = 0) {
+    this.loopBed("drone_hum_loop", level, pan, "droneHum", 0.4);
+  }
+
+  /** Carabiner clack on cable attach (vol by proximity, audible ≤35 m). */
+  zipAttach(vol = 1, pan = 0, dist = 0) {
+    this.play("zip_attach", vol, pan, { dist });
+  }
+
+  /** Harness snap + air burst on detach. */
+  zipDetach(vol = 1, pan = 0, dist = 0) {
+    this.play("zip_detach", vol, pan, { dist });
   }
 
   /* ------------------------------------------------------- infil beds */
@@ -1043,6 +1149,24 @@ export class AudioEngine {
     }
   }
 
+  /** Critical-health breathing bed: ragged breaths over a deep heartbeat. */
+  lowHpBreath(level: number) {
+    this.loopBed("low_hp_breath_loop", level, 0, "lowhp", 0.8);
+  }
+
+  /** Synthetic heartbeat: lub-dub thump pair for critical health (<25 HP). */
+  heartbeat(vol = 1) {
+    this.tone({ freq: 66, to: 40, dur: 0.14, gain: 0.5 * vol });
+    this.tone({ freq: 58, to: 36, dur: 0.12, gain: 0.34 * vol, delay: 0.19 });
+  }
+
+  /** Relieved exhale when health climbs back above the danger line. */
+  breathRecover() {
+    if (!this.play("breath_recover", 0.9, 0, {})) {
+      this.burst({ dur: 0.4, gain: 0.18, freq: 700, sweep: 220, type: "bandpass", q: 1 });
+    }
+  }
+
   /** Self-revive syringe hold loop (hiss + heartbeat bed), on/off. */
   setSelfRevive(on: boolean) {
     this.loopBed("self_revive_loop", on ? 1 : 0, 0, "revive", 0.55);
@@ -1142,8 +1266,8 @@ export class AudioEngine {
   /* ---------------------------------------------------------------- doors */
 
   /** Sprint-burst door: wood crack + latch snap. */
-  doorBurst(pan = 0) {
-    if (!this.play("door_bash", 0.9, pan, { combat: true })) {
+  doorBurst(pan = 0, vol = 0.9) {
+    if (!this.play("door_bash", vol, pan, { combat: true })) {
       this.burst({ dur: 0.16, gain: 0.45, freq: 900, sweep: 220, pan });
       this.burst({ dur: 0.05, gain: 0.25, freq: 2800, type: "highpass", delay: 0.02, pan });
     }
@@ -1154,6 +1278,19 @@ export class AudioEngine {
     if (!this.play("door_open", vol * 0.55, pan, { rate: steel ? 1.06 : 0.94 })) {
       this.burst({ dur: 0.34, gain: 0.09 * vol, freq: steel ? 900 : 480, sweep: steel ? 1500 : 300, type: "bandpass", q: 7, pan });
     }
+  }
+
+  /** Tire blowout: sharp crack + rushing air. */
+  tirePop(vol = 1, pan = 0) {
+    if (!this.play("tire_pop", vol, pan, { combat: true })) {
+      this.burst({ dur: 0.08, gain: 0.4 * vol, freq: 2600, type: "highpass", pan });
+      this.burst({ dur: 0.28, gain: 0.25 * vol, freq: 1100, sweep: 250, type: "bandpass", q: 1, pan });
+    }
+  }
+
+  /** Driving on a flat: rubber-flop + rim-scrape loop; level follows speed. */
+  tireFlat(level: number, pan = 0) {
+    this.loopBed("tire_flat_loop", level, pan, "tireflat", 0.45);
   }
 
   /** Bullet/explosion strike on a door: woody thock-crack or hollow steel clang. */
@@ -1258,7 +1395,7 @@ export class AudioEngine {
   }
 
   private stopEngineLoops(v: EngineVoice) {
-    for (const which of ["idle", "rev", "atv"] as const) {
+    for (const which of ["idle", "rev", "atv", "skid"] as const) {
       const sv = v[which];
       if (sv) {
         try {

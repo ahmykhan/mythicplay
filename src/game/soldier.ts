@@ -13,7 +13,7 @@ export interface Pose {
   stance: number;
   lean: number;
   pitch: number;
-  air: "ground" | "plane" | "fall" | "chute" | "drive";
+  air: "ground" | "plane" | "fall" | "chute" | "drive" | "zip";
   aiming: boolean;
   /** reload progress 0..1, or -1 */
   reload: number;
@@ -26,6 +26,8 @@ export interface Pose {
   /** inserting an armor plate: free hand pats the chest plate */
   plating?: boolean;
   plateProg?: number;
+  /** knocked: low knees-and-hands crawl, weapon down */
+  downed?: boolean;
 }
 
 const UPPER = 0.3;
@@ -390,9 +392,11 @@ export class Soldier {
     const ground = o.air === "ground";
     const fall = o.air === "fall";
     const chute = o.air === "chute";
+    const zip = o.air === "zip";
     const drive = o.air === "drive";
     const prone = ground ? clamp(o.stance - 1, 0, 1) : 0;
     const crouch = ground ? clamp(o.stance, 0, 1) - prone : 0;
+    const crawl = o.downed ? 1 : 0;
     this.amp = damp(this.amp, ground ? clamp(o.speed / 4.6, 0, 1.2) : 0, 10, dt);
     this.run = damp(this.run, ground && o.speed > 5.8 && !o.aiming ? 1 : 0, 9, dt);
     this.phase += dt * (prone > 0.5 ? o.speed * 5 : o.speed > 0.2 ? 3 + o.speed * 1.35 : 1.4);
@@ -419,18 +423,23 @@ export class Soldier {
     // hips + spine
     let hipY = lerp(0.83 - this.amp * 0.07, 0.55, crouch) + bob;
     hipY = lerp(hipY, 0.2, prone);
+    hipY = lerp(hipY, 0.38, crawl); // downed: knees under, hips half-raised
     if (ground) hipY = lerp(hipY, 0.55, this.slideK);
     if (drive) hipY = 0.92;
     if (fall || chute) hipY = 0.84;
+    if (zip) hipY = 0.8;
     let spineX = -o.pitch * 0.55 + crouch * 0.28 + this.run * 0.22 + (o.mz > 0.5 ? this.amp * 0.06 : 0);
     spineX = lerp(spineX, -0.52, this.slideK) + this.tacK * 0.18; // slide leans back, tac-sprint drives forward
     spineX = lerp(spineX, Math.PI / 2 - 0.04, prone);
+    spineX = lerp(spineX, 0.95, crawl); // torso half-raised, weight on the arms
     if (fall) spineX = 1.35;
     if (chute) spineX = 0.05;
+    if (zip) spineX = 0.22;
     if (drive) spineX = -0.08;
     this.spine.position.set(0, hipY, -crouch * 0.08);
     this.spine.rotation.set(spineX, Math.sin(this.phase) * 0.09 * this.amp * (1 - prone), o.lean * 0.34 * (1 - prone) - o.mx * 0.09 * this.amp * (1 - prone) + this.slideK * 0.28 + Math.sin(this.phase * 2.2) * 0.01 * (1 - this.amp) * (1 - prone));
     this.neck.rotation.x = lerp(-o.pitch * 0.35 - crouch * 0.2, -1.35, prone) - (fall ? 1.1 : 0) + this.plateK * 0.3;
+    this.neck.rotation.x = lerp(this.neck.rotation.x, -0.55, crawl); // head up, scanning for cover
     this.neck.rotation.z = -o.lean * 0.12;
     // bullet-impact flinch rides the torso/head away from the shot vector
     if (fk > 0) {
@@ -441,7 +450,7 @@ export class Soldier {
     }
 
     // weapon
-    const armed = ground || (drive && o.aiming); // leaned-out passengers hold their gun up
+    const armed = (ground || fall || chute || (drive && o.aiming)) && !o.downed; // leaned-out passengers hold their gun up; knocked = weapon down
     this.gunHolder.visible = armed;
     const aim = o.aiming ? 1 : 0;
     const dip = o.reload >= 0 ? Math.sin(Math.min(1, o.reload) * Math.PI) : 0;
@@ -466,6 +475,12 @@ export class Soldier {
     // idle breathing through the weapon arm
     g.position.y += Math.sin(this.phase * 2.2) * 0.008 * (1 - this.amp) * (1 - this.slideK);
 
+    // skydive + parachute: gun held up in the right hand
+    if (fall || chute) {
+      g.position.set(-0.55, chute ? 0.72 : 0.6, 0.2);
+      g.rotation.set(-spineX - 0.7, -0.6, 0);
+    }
+
     // arms
     const gripZ = GRIP_Z[this.weapon];
     for (let side = 0; side < 2; side++) {
@@ -473,7 +488,12 @@ export class Soldier {
       this.shoulder.set(0.3 * s, 0.57, 0);
       this.pole.set(s, -0.7, -0.4);
       if (prone > 0.5) this.pole.set(s, -0.2, 1);
-      if (armed) {
+      if (crawl > 0) {
+        // downed crawl: one hand planted bracing, the other dragging forward
+        if (s > 0) this.hand.set(0.3, 0.04, 0.52 + Math.sin(this.phase * 2) * 0.16 * this.amp);
+        else this.hand.set(-0.36, 0.05, 0.08 + Math.sin(this.phase * 2 + Math.PI) * 0.05 * this.amp);
+        this.pole.set(s, -0.5, -0.4);
+      } else if (armed && !(s > 0 && (fall || chute))) { // left hand stays free in the air
         if (s < 0) this.hand.set(0, -0.08, -0.1);
         else this.hand.set(0.02, -0.04, gripZ);
         this.hand.applyEuler(g.rotation).add(g.position);
@@ -488,6 +508,10 @@ export class Soldier {
       } else if (chute) {
         this.hand.set(0.3 * s, 1.08, 0.08);
         this.pole.set(s, 0, -0.2);
+      } else if (zip) {
+        // both gloves up on the pulley handle, elbows bent, legs trailing
+        this.hand.set(0.13 * s, 1.3, 0.04);
+        this.pole.set(s, 0.35, -0.25);
       } else {
         this.hand.set(0.17 * s, 0.34, 0.5);
       }
@@ -513,6 +537,12 @@ export class Soldier {
         this.foot.lerp(vA, prone);
         this.pole.lerp(vB.set(s, 0.1, 0), prone);
       }
+      if (crawl > 0) {
+        // knees tucked under the hips, shins dragging — a crawl, not a plank
+        vA.set(0.22 * s, 0.07, -0.62 + swing * 0.1 * this.amp);
+        this.foot.lerp(vA, crawl);
+        this.pole.lerp(vB.set(0.3 * s, -0.4, 0.8), crawl);
+      }
       if (this.slideK > 0.01) {
         // lead leg straight out front, trail leg tucked underneath
         if (s > 0) vA.set(0.18 * s, 0.1, 0.78);
@@ -523,6 +553,9 @@ export class Soldier {
       if (fall) {
         this.foot.set(0.32 * s, 0.95 + swing * 0.02, -0.82);
         this.pole.set(0.2 * s, -1, 0);
+      } else if (zip) {
+        this.foot.set(0.17 * s, 0.34, -0.22 + swing * 0.015);
+        this.pole.set(0.18 * s, -0.3, 1);
       } else if (chute) {
         this.foot.set(0.15 * s, 0.08 + (s > 0 ? 0.05 : 0), 0.1 + Math.sin(this.phase + s) * 0.05);
       } else if (drive) {

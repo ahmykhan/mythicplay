@@ -60,6 +60,9 @@ export type Ev =
   | { k: "grant"; id: number; loot: LootType; amt?: number }
   | { k: "lootAdd"; items: [number, LootType, number, number, (boolean | undefined)?, (number | undefined)?][] }
   | { k: "lootDel"; id: number }
+  | { k: "wepAdd"; id: number; w: string; atts: [string, string, string]; x: number; y: number; z: number; gold?: boolean }
+  | { k: "wepDel"; id: number }
+  | { k: "wepGrant"; id: number; w: string; atts: [string, string, string] }
   | { k: "crateOpen"; id: number; by: number }
   | { k: "infilLand"; id: number }
   | { k: "airdrop"; x: number; z: number; a: number }
@@ -75,7 +78,13 @@ export type Ev =
   | { k: "knock"; id: number; x: number; y: number; z: number }
   | { k: "buyGrant"; id: number; item: BuyItemId }
   | { k: "buyFail"; id: number; item: BuyItemId; reason: string }
-  | { k: "airstrike"; id: number; x: number; z: number; yaw: number; at: number }
+  | { k: "airstrike"; id: number; x: number; y: number; z: number; yaw: number; at: number }
+  | { k: "mortarStrike"; id: number; x: number; y: number; z: number; at: number }
+  | { k: "loadoutDrop"; id: number; x: number; y: number; z: number; at: number }
+  | { k: "loadoutLanded"; id: number; x: number; y: number; z: number }
+  | { k: "droneLaunched"; id: number; owner: number; x: number; y: number; z: number; at: number }
+  | { k: "droneDestroyed"; id: number; x: number; y: number; z: number; by: number }
+  | { k: "radioBanner"; id: number; text: string }
   | { k: "flare"; x: number; y: number; z: number; yel?: boolean }
   | { k: "contractPaid"; id: number; amt: number; plates: number }
   | { k: "arenaStart"; id: number; bot: number; idx: number; weapon: WeaponId; nade: "frag" | "flash"; x: number; z: number; yaw: number; at: number }
@@ -93,7 +102,12 @@ export type Ev =
   | { k: "trophy"; id: number; owner: number; x: number; y: number; z: number; veh: number }
   | { k: "trophyHit"; id: number; left: number }
   | { k: "respawn"; id: number; x: number; y: number; z: number }
-  | { k: "doorHit"; i: number; x: number; y: number; z: number; dx: number; dy: number; dz: number; frac: number; broke: boolean; lock: boolean };
+  | { k: "doorHit"; i: number; x: number; y: number; z: number; dx: number; dy: number; dz: number; frac: number; broke: boolean; lock: boolean }
+  | { k: "doorState"; i: number; angle: number; bashed: boolean; broken?: boolean }
+  | { k: "tirePop"; v: number; w: number; x: number; y: number; z: number }
+  | { k: "hitConfirm"; by: number; id: number; armorHit: boolean; armorBreak: boolean; headshot: boolean; killed: boolean }
+  | { k: "balloonDamage"; id: number; dmg: number }
+  | { k: "balloonDestroy"; id: number; readyAt: number };
 
 /** Requests a player sends to the host. */
 export type Req =
@@ -113,10 +127,19 @@ export type Req =
   | { k: "crateUse"; id: number }
   | { k: "mend" }
   | { k: "buy"; item: BuyItemId; x?: number; z?: number; yaw?: number }
-  | { k: "strikeCall"; x: number; z: number; yaw: number }
+  | { k: "strikeCall"; x: number; y: number; z: number; yaw: number }
+  | { k: "mortarCall"; x: number; y: number; z: number }
+  | { k: "loadoutCall"; x: number; y: number; z: number }
+  | { k: "droneLaunch" }
+  | { k: "droneHit"; id: number; dmg: number }
   | { k: "contractPay"; amt: number; plates: number }
   | { k: "contractFlare"; x: number; y: number; z: number }
-  | { k: "trophy"; x: number; y: number; z: number; veh: number };
+  | { k: "trophy"; x: number; y: number; z: number; veh: number }
+  | { k: "tireHit"; v: number; w: number; dmg: number; x: number; y: number; z: number }
+  | { k: "fallDmg"; dmg: number }
+  | { k: "openCrate"; id: number }
+  | { k: "swapWep"; id: number; atts: [string, string, string] }
+  | { k: "balloonHit"; id: number; dmg: number };
 
 export interface Snapshot {
   mt: number;

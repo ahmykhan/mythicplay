@@ -2,6 +2,7 @@ import * as THREE from "three";
 import type { Theme } from "./config";
 import { box, merge, paint } from "./models";
 import * as Tex from "./textures";
+import { buildZiplines, type BalloonState, type ZipAnchor } from "./ziplines";
 import { TAU, clamp, damp, fbm, hash2, lerp, mulberry32, pick, smoothstep } from "./utils";
 
 export const HALF = 300;
@@ -50,8 +51,8 @@ export interface WallOp {
 }
 /** Exterior/interior doorway: 1.6m wide, 2.45m tall, from the floor up. */
 const doorOp = (at: number, y: number, steel = false): WallOp => ({ at, w: 1.6, y0: y, y1: y + 2.45, steel });
-/** Standard window: sill 1.05m, head 2.25m, 1.8m wide. */
-const winOp = (at: number, y: number): WallOp => ({ at, w: 1.8, y0: y + 1.05, y1: y + 2.25 });
+/** Long horizontal framed window: 2.6m wide, sill 0.95m, head 2.30m (1.35m tall), vaultable. */
+const winOp = (at: number, y: number): WallOp => ({ at, w: 1.4, y0: y + 0.75, y1: y + 2.45 });
 
 export type DoorState = "closed" | "ajar" | "open" | "broken";
 
@@ -96,7 +97,9 @@ export interface Ladder {
   nx: number; nz: number;
 }
 
-const DOOR_OPEN_ANG = 1.85;
+const DOOR_OPEN_ANG = 1.658; // 95°: full F-press swing
+const DOOR_BASH_ANG = 2.007; // 115°: sprint-bash fling
+const DOOR_COLLIDER_OFF = 0.4363; // 25°: a leaf stops blocking past this swing
 const DOOR_WOOD_HP = 110;
 const DOOR_STEEL_HP = 240;
 const doorMat = new THREE.MeshLambertMaterial({ vertexColors: true });
@@ -177,6 +180,8 @@ export type GlassStage = "intact" | "cracked" | "broken";
 /** A breakable glass pane set into a window opening. `axis` is the wall run direction. */
 export interface GlassPane {
   x: number; y: number; z: number; w: number; h: number; axis: "x" | "z";
+  /** thickness of the wall the pane is set into */
+  thick: number;
   /** intact → cracked (spiderweb, still blocks at 85%) → broken (jagged teeth rim only) */
   stage: GlassStage;
   mat: THREE.MeshBasicMaterial;
@@ -211,6 +216,8 @@ export interface LootCrateSpot {
   y: number;
   z: number;
   gold: boolean;
+  /** facing yaw (0/+z, PI/-z, +/-PI/2 sides): the lid hinge sits opposite, loot arcs toward it */
+  yaw: number;
 }
 
 type Side = "N" | "S" | "E" | "W";
@@ -305,6 +312,10 @@ const tmpColor = new THREE.Color();
 export class World {
   readonly group = new THREE.Group();
   readonly colliders: Collider[] = [];
+  /** traversal anchors (ascenders/ziplines/balloons) built after the POI structures */
+  zips: ZipAnchor[] = [];
+  /** live balloon HP/redeploy state, indexed by balloon ordinal (host-owned, mirrored to clients) */
+  balloons: BalloonState[] = [];
   readonly doors: Door[] = [];
   /** breakable window panes: no movement collider (body/bullet/throwable checks shatter them) */
   readonly glass: GlassPane[] = [];
@@ -365,6 +376,7 @@ export class World {
     this.buildHeights();
     this.buildTerrain();
     this.buildStructures();
+    this.zips = buildZiplines(this);
     this.flushStructures();
     this.buildVegetation();
     this.buildMask();
@@ -599,7 +611,7 @@ export class World {
   }
 
   /** Register a window pane: translucent plane in the opening, tracked for breakage. */
-  private addGlass(cx: number, cy: number, cz: number, w: number, h: number, along: "x" | "z") {
+  private addGlass(cx: number, cy: number, cz: number, w: number, h: number, along: "x" | "z", thick = 0.3) {
     // per-pane material so stages can swap textures independently
     const mat = new THREE.MeshBasicMaterial({ map: this.glassIntactTex, color: 0xbfd9e2, transparent: true, opacity: 0.28, side: THREE.DoubleSide, depthWrite: false });
     const mesh = new THREE.Mesh(this.glassGeo, mat);
@@ -611,12 +623,14 @@ export class World {
     // mullion cross welded to the pane so it breaks with the glass instead of
     // floating in the opening (geometry in unit-plane space; the pane's
     // scale stretches it to the real opening size)
-    const cross = new THREE.Mesh(
-      merge([box(0.07 / w, 1, 0.06, 0x2c2c30, [0, 0, 0]), box(1, 0.06 / h, 0.06, 0x2c2c30, [0, 0, 0])]),
-      mullionMat,
-    );
+    const crossParts = [box(0.07 / w, 1, 0.06, 0x2c2c30, [0, 0, 0]), box(1, 0.06 / h, 0.06, 0x2c2c30, [0, 0, 0])];
+    if (w > 2.0) {
+      // long panoramic panes are divided by extra thin steel mullions
+      crossParts.push(box(0.055 / w, 1, 0.06, 0x2c2c30, [-0.25, 0, 0]), box(0.055 / w, 1, 0.06, 0x2c2c30, [0.25, 0, 0]));
+    }
+    const cross = new THREE.Mesh(merge(crossParts), mullionMat);
     mesh.add(cross);
-    this.glass.push({ x: cx, y: cy, z: cz, w, h, axis: along, stage: "intact", mat, mesh, cross });
+    this.glass.push({ x: cx, y: cy, z: cz, w, h, axis: along, thick, stage: "intact", mat, mesh, cross });
   }
 
   /**
@@ -634,18 +648,34 @@ export class World {
       if (along === "x") this.block(mat, cx + mid, my, cz, b - a, yb - ya, thick, color);
       else this.block(mat, cx, my, cz + mid, thick, yb - ya, b - a, color);
     };
-    let cur = -length / 2;
+    // Solid pieces via elementary x-columns: split the run at every opening
+    // edge, then fill each column's y-complement. Correct for stacked
+    // openings (two floors on one wall) and x-overlapping openings, where
+    // naive sill/header spans would fill the neighbouring opening.
+    const edges = new Set<number>([-length / 2, length / 2]);
     for (const o of ops) {
-      const a = o.at - o.w / 2;
-      const b = o.at + o.w / 2;
-      piece(cur, a, yB, yT);
-      piece(a, b, yB, o.y0); // sill
-      piece(a, b, o.y1, yT); // header
+      edges.add(clamp(o.at - o.w / 2, -length / 2, length / 2));
+      edges.add(clamp(o.at + o.w / 2, -length / 2, length / 2));
+    }
+    const cols = [...edges].sort((a, b) => a - b);
+    for (let ci = 0; ci + 1 < cols.length; ci++) {
+      const a = cols[ci], b = cols[ci + 1];
+      if (b - a < 0.02) continue;
+      const mid = (a + b) / 2;
+      const covering = ops.filter((o) => mid >= o.at - o.w / 2 && mid <= o.at + o.w / 2).sort((x, y) => x.y0 - y.y0);
+      let curY = yB;
+      for (const o of covering) {
+        if (o.y0 > curY) piece(a, b, curY, Math.min(o.y0, yT));
+        curY = Math.max(curY, o.y1);
+      }
+      if (curY < yT) piece(a, b, curY, yT);
+    }
+    for (const o of ops) {
       // window openings (raised sill) get a breakable pane; doorways get a hinged leaf
       if (o.y0 > yB + 0.5 && o.y1 - o.y0 > 0.5) {
         const midY = (o.y0 + o.y1) / 2;
-        if (along === "x") this.addGlass(cx + o.at, midY, cz, o.w, o.y1 - o.y0, "x");
-        else this.addGlass(cx, midY, cz + o.at, o.w, o.y1 - o.y0, "z");
+        if (along === "x") this.addGlass(cx + o.at, midY, cz, o.w, o.y1 - o.y0, "x", thick);
+        else this.addGlass(cx, midY, cz + o.at, o.w, o.y1 - o.y0, "z", thick);
         // dressed opening: protruding sill ledge + header lintel (mullion cross rides on the pane)
         if (along === "x") {
           this.block("concrete", cx + o.at, o.y0 - 0.04, cz, o.w + 0.2, 0.08, thick + 0.18, 0x9a958a, false);
@@ -661,9 +691,7 @@ export class World {
           along, o.w, o.y0, o.y1, inDir, !!o.steel, !!o.double, thick,
         );
       }
-      cur = b;
     }
-    piece(cur, length / 2, yB, yT);
   }
 
   /** Four-sided building shell with flush outer faces; S/N walls span the full width. */
@@ -818,12 +846,26 @@ export class World {
   }
 
   /** Glowing supply crate: static body + collider here, animated lid/beacon in Pickups. */
-  private lootCrate(x: number, z: number, gold = false, floorY?: number) {
-    const y = floorY ?? this.getHeight(x, z);
-    this.lootCrates.push({ x, y, z, gold });
-    this.block("metal", x, y + 0.5, z, 1.25, 1.0, 1.25, gold ? 0x8a6420 : 0x245f8f);
-    this.block("metal", x, y + 0.16, z, 1.34, 0.16, 1.34, gold ? 0xd9a441 : 0x3f8fc4, false);
-    this.footprints.push({ x, z, w: 1.35, d: 1.35, color: gold ? 0xffc233 : 0x35a7ff, house: false });
+  private lootCrate(x: number, z: number, gold?: boolean, floorY?: number, yaw = 0) {
+    const gy0 = this.getHeight(x, z);
+    const y = floorY ?? Math.max(gy0, this.supportHeight(x, z, gy0 + 1.5));
+    if (gold === undefined) {
+      // unmarked placements roll their tier (~20% legendary); coordinate-seeded
+      // so every peer builds the identical crate map
+      const rng = mulberry32((((x * 73856093) | 0) ^ ((z * 19349663) | 0) ^ 0x51ab7) >>> 0);
+      gold = rng() < 0.07;
+    }
+    this.lootCrates.push({ x, y, z, gold, yaw });
+    const side = Math.abs(Math.sin(yaw)) > 0.5; // long axis runs along z when facing +/-x
+    const w = side ? 0.95 : 1.5;
+    const d = side ? 1.5 : 0.95;
+    this.block("metal", x, y + 0.39, z, w, 0.78, d, gold ? 0x8a6420 : 0x2b4a67);
+    this.block("metal", x, y + 0.83, z, w + 0.08, 0.1, d + 0.08, gold ? 0xd9a441 : 0x3f8fc4, false);
+    // corner bumpers (merged trim; the body collider above stays the hitbox)
+    const bc = gold ? 0x4a360f : 0x1f2a36;
+    for (const sx of [-1, 1]) for (const sz of [-1, 1])
+      this.block("metal", x + sx * (w / 2 - 0.02), y + 0.42, z + sz * (d / 2 - 0.02), 0.16, 0.84, 0.16, bc, false);
+    this.footprints.push({ x, z, w: w + 0.15, d: d + 0.15, color: gold ? 0xffc233 : 0x35a7ff, house: false });
   }
 
   /** Low crouch-peek ruined wall with matching collider and minimap footprint. */
@@ -859,6 +901,13 @@ export class World {
       z + dOutZ * (dOutZ ? d / 2 + 0.2 : dAlong - 0.45) + (dOutX ? dAlong - 0.45 : 0),
       base + 0.15, top - 0.35,
     );
+    // bigger sheds get a side-wall supply crate in the back corner
+    if (w >= 4.5 && d >= 4.2) {
+      const bx2 = door === "E" ? x - w / 2 + 1.05 : door === "W" ? x + w / 2 - 1.05 : x + w * 0.22;
+      const bz2 = door === "S" ? z + d / 2 - 1.05 : door === "N" ? z - d / 2 + 1.05 : z - d * 0.18;
+      const yaw2 = door === "E" ? Math.PI / 2 : door === "W" ? -Math.PI / 2 : door === "S" ? Math.PI : 0;
+      this.lootCrate(bx2, bz2, undefined, floor, yaw2);
+    }
     this.footprints.push({ x, z, w, d, color: roof, house: true });
   }
 
@@ -989,6 +1038,9 @@ export class World {
     const H = 3.2;
     const T = 0.3;
     const trim = 0x6b4a2c;
+    const rear: Side = door === "S" ? "N" : door === "N" ? "S" : door === "E" ? "W" : "E";
+    const rearHalf = rear === "S" || rear === "N" ? w / 2 + T / 2 : d / 2 - T / 2;
+    const hasRear = rearHalf >= 2.6; // wide enough for a back door opposite the entrance
     // concrete plinth skirt: 0.12m proud of the walls all round, grime-catching
     this.block("concrete", cx, base + 0.02, cz, w + 0.24, 0.55, d + 0.24, 0x7d7668, false);
 
@@ -1001,24 +1053,25 @@ export class World {
 
     for (const s of ["S", "N", "W", "E"] as Side[]) {
       const half = s === "S" || s === "N" ? w / 2 + T / 2 : d / 2 - T / 2;
-      if (s === door) {
+      if (s === door || (hasRear && s === rear)) {
         piece(s, -half, -1.15, 0, H, mat, wall, T, true);
         piece(s, 1.15, half, 0, H, mat, wall, T, true);
         piece(s, -1.15, 1.15, 2.4, H, mat, wall, T, true);
       } else if (half >= 2.2) {
-        piece(s, -half, -0.85, 0, H, mat, wall, T, true);
-        piece(s, 0.85, half, 0, H, mat, wall, T, true);
-        piece(s, -0.85, 0.85, 0, 1.0, mat, wall, T, true);
-        piece(s, -0.85, 0.85, 2.2, H, mat, wall, T, true);
-        piece(s, -0.95, 0.95, 0.98, 1.07, "wood", trim, T + 0.14, false);
-        piece(s, -0.95, 0.95, 2.18, 2.27, "wood", trim, T + 0.08, false);
-        piece(s, -0.9, -0.82, 1.0, 2.2, "wood", trim, T + 0.06, false);
-        piece(s, 0.82, 0.9, 1.0, 2.2, "wood", trim, T + 0.06, false);
-        // breakable pane filling the window (sill 1.0 -> head 2.2, base-relative)
-        if (s === "S") this.addGlass(cx, base + 1.6, cz - d / 2, 1.7, 1.2, "x");
-        else if (s === "N") this.addGlass(cx, base + 1.6, cz + d / 2, 1.7, 1.2, "x");
-        else if (s === "W") this.addGlass(cx - w / 2, base + 1.6, cz, 1.7, 1.2, "z");
-        else this.addGlass(cx + w / 2, base + 1.6, cz, 1.7, 1.2, "z");
+        // long horizontal framed window (sill 0.95 -> head 2.3, vaultable)
+        const wh = half >= 3.3 ? 1.7 : half >= 2.45 ? 1.25 : 0.85;
+        piece(s, -half, -wh, 0, H, mat, wall, T, true);
+        piece(s, wh, half, 0, H, mat, wall, T, true);
+        piece(s, -wh, wh, 0, 0.95, mat, wall, T, true);
+        piece(s, -wh, wh, 2.3, H, mat, wall, T, true);
+        piece(s, -wh - 0.1, wh + 0.1, 0.93, 1.02, "wood", trim, T + 0.14, false);
+        piece(s, -wh - 0.1, wh + 0.1, 2.28, 2.37, "wood", trim, T + 0.08, false);
+        piece(s, -wh - 0.05, -wh + 0.03, 0.95, 2.3, "wood", trim, T + 0.06, false);
+        piece(s, wh - 0.03, wh + 0.05, 0.95, 2.3, "wood", trim, T + 0.06, false);
+        if (s === "S") this.addGlass(cx, base + 1.625, cz - d / 2, wh * 2, 1.35, "x");
+        else if (s === "N") this.addGlass(cx, base + 1.625, cz + d / 2, wh * 2, 1.35, "x");
+        else if (s === "W") this.addGlass(cx - w / 2, base + 1.625, cz, wh * 2, 1.35, "z");
+        else this.addGlass(cx + w / 2, base + 1.625, cz, wh * 2, 1.35, "z");
       } else {
         piece(s, -half, half, 0, H, mat, wall, T, true);
       }
@@ -1061,6 +1114,21 @@ export class World {
     else if (door === "N") this.spawnDoorOpening(cx, cz + d / 2, "x", 2.3, base, base + 2.4, -1, doorSteel, true, T);
     else if (door === "W") this.spawnDoorOpening(cx - w / 2, cz, "z", 2.3, base, base + 2.4, 1, doorSteel, true, T);
     else this.spawnDoorOpening(cx + w / 2, cz, "z", 2.3, base, base + 2.4, -1, doorSteel, true, T);
+    if (hasRear) {
+      if (rear === "S") this.spawnDoorOpening(cx, cz - d / 2, "x", 2.3, base, base + 2.4, 1, doorSteel, true, T);
+      else if (rear === "N") this.spawnDoorOpening(cx, cz + d / 2, "x", 2.3, base, base + 2.4, -1, doorSteel, true, T);
+      else if (rear === "W") this.spawnDoorOpening(cx - w / 2, cz, "z", 2.3, base, base + 2.4, 1, doorSteel, true, T);
+      else this.spawnDoorOpening(cx + w / 2, cz, "z", 2.3, base, base + 2.4, -1, doorSteel, true, T);
+    }
+    // interior dividing wall with a hallway door on larger houses: the front
+    // room takes the entrance, the back room holds the rear door + furniture
+    if ((door === "S" || door === "N" ? d : w) >= 6.5) {
+      // offset toward the rear wall so the ends meet the side walls beside
+      // their windows, not across the centres
+      const toward = door === "S" ? 1 : door === "N" ? -1 : door === "W" ? 1 : -1;
+      if (door === "S" || door === "N") this.wallRun(cx, cz + toward * d * 0.16, base, base + H, "x", w - 2 * T, 0.15, "plaster", 0xd8d0c0, [doorOp(w * 0.22, base)]);
+      else this.wallRun(cx + toward * w * 0.16, cz, base, base + H, "z", d - 2 * T, 0.15, "plaster", 0xd8d0c0, [doorOp(d * 0.22, base)]);
+    }
 
     // ---- entrance dressing: cornice band, corner boards, drainpipes, step,
     // ---- awning, street number, electrical box (all merged static trim)
@@ -1139,8 +1207,13 @@ export class World {
       const backDist = (doorAlongX ? d / 2 : w / 2) - T / 2 - 0.32;
       const at = (alongOff: number, dist: number): [number, number] =>
         doorAlongX ? [cx + alongOff, cz - outZ * dist] : [cx - outX * dist, cz + alongOff];
-      const [lx, lz] = at(-alongHalf * 0.45, backDist);
-      this.block("metal", lx, base + 0.95, lz, doorAlongX ? 0.95 : 0.5, 1.9, doorAlongX ? 0.5 : 0.95, 0x5a6068);
+      // crate parking spot along the back wall: clear of the back wall face,
+      // the side wall, and (where it fits) the locker beside it
+      const crateOff = Math.max(-alongHalf * 0.45 - 1.35, -(alongHalf - 1.37));
+      if (alongHalf > 4.0) {
+        const [lx, lz] = at(Math.max(-alongHalf * 0.45, crateOff + 1.35), backDist);
+        this.block("metal", lx, base + 0.95, lz, doorAlongX ? 0.95 : 0.5, 1.9, doorAlongX ? 0.5 : 0.95, 0x5a6068);
+      }
       if (alongHalf > 3.1) {
         const [shx, shz] = at(0, backDist + 0.05);
         this.block("wood", shx, base + 0.75, shz, doorAlongX ? 1.4 : 0.45, 1.5, doorAlongX ? 0.45 : 1.4, 0x8a6a48);
@@ -1150,6 +1223,11 @@ export class World {
         this.block("wood", tx, base + 0.77, tz, doorAlongX ? 1.7 : 0.85, 0.07, doorAlongX ? 0.85 : 1.7, 0xa87f52);
         for (const ox of [-0.7, 0.7]) for (const oz of [-0.3, 0.3])
           this.block("wood", tx + (doorAlongX ? ox : oz), base + 0.37, tz + (doorAlongX ? oz : ox), 0.07, 0.74, 0.07, 0x74563a, false);
+      }
+      // side-wall supply crate parked against the back wall, facing the room
+      if (alongHalf > 3.1) {
+        const [crx, crz] = at(crateOff, backDist - 0.36);
+        this.lootCrate(crx, crz, undefined, base, Math.atan2(outX, outZ));
       }
     }
     // chimney stack + TV aerial on the ridge
@@ -1366,6 +1444,24 @@ export class World {
     }
     this.slab(cx, cz, roofTop, W - 0.2, D - 0.2, "roof", 0x6e6a62, holes);
     this.parapet(cx, cz, roofTop, W, D, 1.1, "brick", 0xb98a6c);
+    // foundation plinth, cornice ledge, corner drainpipes, entrance stencil
+    this.block("concrete", cx, base + 0.05, cz, W + 0.56, 0.55, D + 0.56, 0x7d7668, false);
+    const corYS = roofTop - 0.43;
+    this.block("concrete", cx, corYS, cz - D / 2 - 0.06, W + 0.44, 0.2, 0.5, 0x6b5a48, false);
+    this.block("concrete", cx, corYS, cz + D / 2 + 0.06, W + 0.44, 0.2, 0.5, 0x6b5a48, false);
+    this.block("concrete", cx - W / 2 - 0.06, corYS, cz, 0.5, 0.2, D + 0.44, 0x6b5a48, false);
+    this.block("concrete", cx + W / 2 + 0.06, corYS, cz, 0.5, 0.2, D + 0.44, 0x6b5a48, false);
+    for (const sx of [-1, 1]) for (const sz of [-1, 1])
+      this.drainpipe(cx + sx * (W / 2 + 0.24), cz + sz * (D / 2 + 0.24), base + 0.15, roofTop - 0.45);
+    {
+      const plate = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.9, 0.5),
+        new THREE.MeshLambertMaterial({ map: Tex.stencilTexture("A1"), transparent: true, alphaTest: 0.08 }),
+      );
+      plate.position.set(cx + 2.6, fy(0) + 1.85, cz - D / 2 - 0.2);
+      plate.rotation.y = Math.PI;
+      this.group.add(plate);
+    }
     // dual dog-leg stairwells in the SW / NE end rooms: two side-by-side lanes
     this.buildStairs(cx - 20.3, cz - 13.3, 1.9, "x", 1, fy(0), fy(1), "concrete", 0x9a958a);
     this.buildStairs(cx - 15.37, cz - 11.2, 1.9, "x", -1, fy(1), roofTop, "concrete", 0x9a958a);
@@ -1398,6 +1494,7 @@ export class World {
       { x0: cx - 4.8, x1: cx - 3.2, z0: cz - 6.7, z1: cz - 5.3 },
       { x0: cx - 8.8, x1: cx - 7.2, z0: cz + 5.2, z1: cz + 6.8 },
       { x0: cx + 9.2, x1: cx + 10.8, z0: cz - 8.8, z1: cz - 7.2 },
+      { x0: cx - 13.2, x1: cx - 10.8, z0: cz + D / 2 - 2.1, z1: cz + D / 2 + 0.2 },
     ]);
     // external ladder up the west wall to the roof
     this.ladder(cx - W / 2, cz + 9, base - 0.15, roofTop, -1, 0);
@@ -1437,6 +1534,10 @@ export class World {
     this.coverWall(cx, cz + 23, "x", 10, 1.15, "brick", 0xb98a6c);
     this.coverWall(cx + 43, cz - 5, "z", 8, 1.25, "concrete", 0xa8a294);
     this.crateStack(cx - 24, cz - 24);
+    this.lootCrate(cx + 2.8, cz - D / 2 + 1.1, undefined, fy(0), 0); // lobby south wall
+    this.lootCrate(cx - W / 2 + 1.1, cz - 6, undefined, fy(0), Math.PI / 2); // west classroom
+    this.lootCrate(cx + W / 2 - 1.1, cz + 8, undefined, fy(1), -Math.PI / 2); // east classroom, floor 1
+    this.lootCrate(cx - 12, cz + D / 2 - 1.1, undefined, roofTop, Math.PI); // roof parapet
     this.lootCrate(cx - 30, cz + 8);
     this.lootCrate(gx + 1, gz + 4, true, fy(0));
     // larger classroom wings so the Academy rivals Downtown on foot and on the minimap
@@ -1452,18 +1553,28 @@ export class World {
     const partX = -W / 2 + 7.2; // stairwell partition (local x)
     const span = W - 7.2 - T;
     const unitC = [0, 1, 2].map((u) => partX + (span * (u + 0.5)) / 3);
-    const hole = { x0: -W / 2 + 0.65, x1: -W / 2 + 6.0, z0: -D / 2 + 0.3, z1: -D / 2 + 4.3 };
+    const hole = { x0: -W / 2 + 0.32, x1: -W / 2 + 6.25, z0: -D / 2 + 0.3, z1: -D / 2 + 4.3 };
     const run = 3.4 * 1.45;
     this.slab(cx, cz, fy(0), W + 0.5, D + 0.5, "concrete", 0x8f8a7e);
+    // foundation plinth skirt, overhanging cornice ledge, corner drainpipes
+    this.block("concrete", cx, base + 0.08, cz, W + 0.56, 0.55, D + 0.56, 0x7d7668, false);
+    const corY = fy(floors) - 0.18;
+    this.block("concrete", cx, corY, cz - D / 2 - 0.06, W + 0.44, 0.2, 0.5, 0x6b5a48, false);
+    this.block("concrete", cx, corY, cz + D / 2 + 0.06, W + 0.44, 0.2, 0.5, 0x6b5a48, false);
+    this.block("concrete", cx - W / 2 - 0.06, corY, cz, 0.5, 0.2, D + 0.44, 0x6b5a48, false);
+    this.block("concrete", cx + W / 2 + 0.06, corY, cz, 0.5, 0.2, D + 0.44, 0x6b5a48, false);
+    for (const sx of [-1, 1]) for (const sz of [-1, 1])
+      this.drainpipe(cx + sx * (W / 2 + 0.24), cz + sz * (D / 2 + 0.24), base + 0.15, fy(floors) - 0.45);
     for (let i = 0; i < floors; i++) {
       const yB = fy(i);
       const yT = yB + 3.4;
-      const narrow = (at: number): WallOp => ({ at, w: 0.9, y0: yB + 1.05, y1: yB + 2.25 });
+      const s3 = span / 3; // unit frontage along the facade
       const facadeOps: WallOp[] = [];
       for (const uc of unitC) {
-        if (i === 0) facadeOps.push(doorOp(uc, yB, true));
-        else facadeOps.push({ at: uc, w: 1.5, y0: yB, y1: yB + 2.25, steel: true });
-        facadeOps.push(narrow(uc - span / 6 - 0.35), narrow(uc + span / 6 + 0.35));
+        // wide street-facing long window left of centre, entry/balcony door right
+        facadeOps.push({ at: uc - s3 * 0.16, w: clamp(s3 * 0.56, 2.0, 3.4), y0: yB + 0.95, y1: yB + 2.3 });
+        if (i === 0) facadeOps.push(doorOp(uc + s3 * 0.34, yB, true));
+        else facadeOps.push({ at: uc + s3 * 0.34, w: 1.1, y0: yB, y1: yB + 2.3, steel: true });
       }
       const backOps = unitC.map((uc) => winOp(uc, yB));
       const endOps = (side: Side): WallOp[] => {
@@ -1475,6 +1586,26 @@ export class World {
         ? { N: facadeOps, S: backOps, E: endOps("E"), W: endOps("W") }
         : { S: facadeOps, N: backOps, E: endOps("E"), W: endOps("W") };
       this.outerWalls(cx, cz, yB, yT, W, D, T, mat, tint, sides);
+      if (i === 0) {
+        // recessed lobby dress: canopy slab, posts and step over each street door
+        for (const uc of unitC) {
+          const dcx = cx + uc + s3 * 0.34;
+          const fz = cz + sign * (D / 2);
+          this.block("concrete", dcx, yB + 2.62, fz + sign * 0.62, 2.6, 0.16, 1.35, 0x8f8a7e);
+          for (const px of [-1.15, 1.15]) this.block("steel", dcx + px, yB + 1.3, fz + sign * 1.18, 0.14, 2.6, 0.14, 0x707b84);
+          this.block("concrete", dcx, yB + 0.05, fz + sign * 0.55, 2.4, 0.1, 1.1, 0x9a958a);
+        }
+      }
+      // painted floor number beside the stairwell door
+      {
+        const plate = new THREE.Mesh(
+          new THREE.PlaneGeometry(0.62, 0.34),
+          new THREE.MeshLambertMaterial({ map: Tex.stencilTexture(`0${i + 1}`), transparent: true, alphaTest: 0.08 }),
+        );
+        plate.position.set(cx + partX + 0.16, yB + 1.78, cz + 1.35);
+        plate.rotation.y = Math.PI / 2;
+        this.group.add(plate);
+      }
       // interior: stairwell partition, corridor walls, unit cross walls
       this.wallRun(cx + partX, cz, yB, yT, "z", D - 2 * T, 0.15, "plaster", 0xd8d0c0, [doorOp(0, yB), doorOp(-D / 2 + 1.05, yB), doorOp(-D / 2 + 3.15, yB)]);
       const corrLen = cx + W / 2 - T - (cx + partX);
@@ -1493,6 +1624,12 @@ export class World {
       }
       if (i === 0) for (const uc of unitC) this.dropLoot(cx + uc, yB, cz + sign * 2.6);
       else if (i % 2 === 0) for (const uc of unitC) this.dropLoot(cx + uc, yB, cz - sign * 2.8);
+      if (i === 0) {
+        this.lootCrate(cx - W / 2 + 1.7, cz + D * 0.16, undefined, yB, Math.PI / 2); // stairwell corner
+        this.lootCrate(cx + unitC[1] + s3 * 0.34 - 1.6, cz + sign * (D / 2 - T - 0.62), undefined, yB, sign > 0 ? Math.PI : 0);
+      } else {
+        this.lootCrate(cx + unitC[i % 3] - s3 * 0.3 + 0.35, cz - sign * (D / 2 - T - 0.62), undefined, yB, sign > 0 ? 0 : Math.PI);
+      }
       // balconies on the street facade (floors 1+)
       if (i >= 1) {
         for (const uc of unitC) {
@@ -1515,6 +1652,18 @@ export class World {
     }
     const roofY = fy(floors) + 0.25;
     this.parapet(cx, cz, roofY, W, D, 1.1, mat, tint);
+    // stair-head access shack: cheeks + cap over the dog-leg hole, open roof-side
+    {
+      const shH = 2.3;
+      const shCz = cz + (hole.z0 + hole.z1) / 2;
+      const shW = hole.x1 - hole.x0 + 0.5;
+      const shD = hole.z1 - hole.z0 + 0.5;
+      this.block(mat, cx + hole.x0 - 0.1, roofY + shH / 2, shCz, 0.2, shH, shD, tint);
+      this.block(mat, cx + hole.x1 + 0.1, roofY + shH / 2, shCz, 0.2, shH, shD, tint);
+      this.block(mat, cx + (hole.x0 + hole.x1) / 2, roofY + shH / 2, cz + hole.z0 - 0.1, shW, shH, 0.2, tint);
+      this.block("concrete", cx + (hole.x0 + hole.x1) / 2, roofY + shH + 0.07, shCz, shW + 0.3, 0.14, shD + 0.3, 0x6e6a62);
+      this.lootCrate(cx + hole.x1 + 0.95, shCz, undefined, roofY, Math.PI / 2);
+    }
     this.block("metal", cx + W * 0.22, roofY + 0.5, cz - D * 0.2, 2.4, 1.0, 1.8, 0x77828b);
     this.block("concrete", cx - W * 0.2, roofY + 0.35, cz + D * 0.25, 1.8, 0.7, 1.5, 0x9a958a);
     this.roofProps(cx, cz, roofY, W, D, tint, [
@@ -1538,13 +1687,75 @@ export class World {
     const holeW = 2.3;
     const holeD = Math.min(d - 0.8, 6.0);
     this.slab(cx, cz, fy(0), w + 0.5, d + 0.5, "concrete", 0x9a958a);
+    // foundation plinth, cornice ledge, facade drainpipes (merged trim)
+    this.block("concrete", cx, base + 0.02, cz, w + 0.56, 0.55, d + 0.56, 0x7d7668, false);
+    const corY2 = fy(2) - 0.15;
+    this.block("concrete", cx, corY2, cz - d / 2 - 0.05, w + 0.4, 0.18, 0.46, 0x6b5a48, false);
+    this.block("concrete", cx, corY2, cz + d / 2 + 0.05, w + 0.4, 0.18, 0.46, 0x6b5a48, false);
+    this.block("concrete", cx - w / 2 - 0.05, corY2, cz, 0.46, 0.18, d + 0.4, 0x6b5a48, false);
+    this.block("concrete", cx + w / 2 + 0.05, corY2, cz, 0.46, 0.18, d + 0.4, 0x6b5a48, false);
+    for (const sx of [-1, 1]) this.drainpipe(cx + sx * (w / 2 + 0.22), cz + faceSign * (d / 2 + 0.22), base + 0.15, fy(2) - 0.4);
+    // front porch: deck, corner posts and a flat cap over the facade door
+    {
+      const pz = cz + faceSign * (d / 2 + 0.8);
+      this.block("concrete", cx, fy(0) + 0.06, pz, 3.6, 0.12, 1.7, 0xa8a294);
+      for (const px of [-1.6, 1.6]) this.block("wood", cx + px, fy(0) + 1.35, pz + faceSign * 0.72, 0.15, 2.7, 0.15, 0x6b4a2c);
+      this.block("roof", cx, fy(0) + 2.78, pz, 3.9, 0.12, 1.9, 0x6e6a62);
+    }
+    // window + door trim frames and the front step (flush on the walls, visual only)
+    {
+      const fz = cz + faceSign * (d / 2);
+      const bz2 = cz - faceSign * (d / 2);
+      const trim = 0x8f8676;
+      const winFrame = (wx: number, wz: number, yB: number, alongX: boolean) => {
+        const y0 = yB + 0.75, y1 = yB + 2.45, midY = (y0 + y1) / 2, hgt = y1 - y0 + 0.18;
+        if (alongX) {
+          this.block("concrete", wx, y0 - 0.04, wz, 1.72, 0.09, 0.44, trim, false); // sill
+          this.block("concrete", wx, y1 + 0.05, wz, 1.72, 0.12, 0.44, trim, false); // lintel
+          this.block("concrete", wx - 0.75, midY, wz, 0.1, hgt, 0.44, trim, false);
+          this.block("concrete", wx + 0.75, midY, wz, 0.1, hgt, 0.44, trim, false);
+        } else {
+          this.block("concrete", wx, y0 - 0.04, wz, 0.44, 0.09, 1.72, trim, false);
+          this.block("concrete", wx, y1 + 0.05, wz, 0.44, 0.12, 1.72, trim, false);
+          this.block("concrete", wx, midY, wz - 0.75, 0.44, hgt, 0.1, trim, false);
+          this.block("concrete", wx, midY, wz + 0.75, 0.44, hgt, 0.1, trim, false);
+        }
+      };
+      const doorFrame = (dx: number, dz: number, yB: number, head: number, alongX: boolean) => {
+        if (alongX) {
+          this.block("wood", dx - 0.86, yB + head / 2, dz, 0.12, head, 0.4, 0x6b4a2c, false);
+          this.block("wood", dx + 0.86, yB + head / 2, dz, 0.12, head, 0.4, 0x6b4a2c, false);
+          this.block("wood", dx, yB + head + 0.06, dz, 1.88, 0.14, 0.4, 0x6b4a2c, false);
+        } else {
+          this.block("wood", dx, yB + head / 2, dz - 0.86, 0.4, head, 0.12, 0x6b4a2c, false);
+          this.block("wood", dx, yB + head / 2, dz + 0.86, 0.4, head, 0.12, 0x6b4a2c, false);
+          this.block("wood", dx, yB + head + 0.06, dz, 0.4, 0.14, 1.88, 0x6b4a2c, false);
+        }
+      };
+      for (let i = 0; i < 2; i++) {
+        const yB = fy(i);
+        winFrame(cx - w / 4, fz, yB, true);
+        winFrame(cx + w / 4, fz, yB, true);
+        winFrame(cx - w / 4, bz2, yB, true);
+        winFrame(cx + w / 4, bz2, yB, true);
+        winFrame(cx - w / 2, cz, yB, false);
+        winFrame(cx + w / 2, cz, yB, false);
+      }
+      doorFrame(cx, fz, fy(0), 2.45, true);
+      doorFrame(cx, bz2, fy(0), 2.45, true);
+      doorFrame(cx, fz, fy(1), 2.25, true); // balcony door
+      // front step below the porch deck
+      this.block("concrete", cx, fy(0) - 0.05, cz + faceSign * (d / 2 + 1.92), 2.0, 0.14, 0.55, 0x8f8676);
+    }
     for (let i = 0; i < 2; i++) {
       const yB = fy(i);
       const yT = yB + 3.25;
       const facadeOps: WallOp[] = i === 0
         ? [doorOp(0, yB, mat === "brick"), winOp(-w / 4, yB), winOp(w / 4, yB)]
         : [{ at: 0, w: 1.6, y0: yB, y1: yB + 2.25, steel: mat === "brick" }, winOp(-w / 4, yB), winOp(w / 4, yB)];
-      const backOps: WallOp[] = [winOp(-w / 4, yB), winOp(w / 4, yB)];
+      const backOps: WallOp[] = i === 0
+        ? [doorOp(0, yB), winOp(-w / 4, yB), winOp(w / 4, yB)]
+        : [winOp(-w / 4, yB), winOp(w / 4, yB)];
       const endOps: WallOp[] = [winOp(0, yB)];
       const sides: Partial<Record<Side, WallOp[]>> = facade === "N"
         ? { N: facadeOps, S: backOps, E: endOps, W: endOps }
@@ -1559,27 +1770,74 @@ export class World {
         ]);
         this.block("concrete", cx + w * 0.3, yB + 0.45, cz - faceSign * (d / 2 - T - 0.45), 1.9, 0.9, 0.7, 0xb9b4a8, false);
         this.block("wood", cx - w * 0.3, yB + 0.4, cz - faceSign * (d / 2 - T - 1.5), 1.7, 0.8, 1.1, 0xa87f52, false);
+        // kitchen run: stove + hob beside the counter, fridge in the back corner
+        this.block("metal", cx + w * 0.3 - 1.35, yB + 0.45, cz - faceSign * (d / 2 - T - 0.45), 0.65, 0.9, 0.62, 0x2c2f33);
+        this.block("metal", cx + w * 0.3 - 1.35, yB + 0.92, cz - faceSign * (d / 2 - T - 0.45), 0.58, 0.05, 0.55, 0x14161a, false);
+        this.block("metal", cx + w / 2 - T - 0.42, yB + 0.95, cz - faceSign * (d / 2 - T - 0.5), 0.8, 1.9, 0.75, 0xb9bcbe);
+        // dining table (east room, clear of both door paths)
+        this.block("wood", cx + w * 0.3, yB + 0.74, cz - faceSign * 0.7, 1.7, 0.08, 1.0, 0x8a6a44);
+        for (const lx of [-0.75, 0.75]) for (const lz of [-0.4, 0.4]) {
+          this.block("wood", cx + w * 0.3 + lx, yB + 0.35, cz - faceSign * 0.7 + lz, 0.09, 0.7, 0.09, 0x6b4a2c);
+        }
+        // west-room living corner: sofa + coffee table on a rug, shelf on the partition
+        this.block("plaster", cx - w * 0.24, yB + 0.38, cz - faceSign * (d / 2 - T - 0.62), 1.95, 0.5, 0.95, 0x5d6b52);
+        this.block("plaster", cx - w * 0.24, yB + 0.68, cz - faceSign * (d / 2 - T - 0.22), 1.95, 0.85, 0.28, 0x55634c);
+        for (const ax of [-0.83, 0.83]) {
+          this.block("plaster", cx - w * 0.24 + ax, yB + 0.55, cz - faceSign * (d / 2 - T - 0.62), 0.28, 0.62, 0.95, 0x5d6b52);
+        }
+        this.block("wood", cx - w * 0.24, yB + 0.21, cz - faceSign * (d / 2 - T - 1.75), 1.15, 0.42, 0.6, 0x8a6a44);
+        this.block("plaster", cx - w * 0.24, yB + 0.03, cz - faceSign * (d / 2 - T - 1.3), 2.3, 0.045, 1.9, 0x7a3a34, false); // rug
+        this.block("wood", cx + w * 0.16 - 0.33, yB + 0.85, cz - 2.55, 0.35, 1.7, 1.5, 0x6b4a2c);
+        this.block("wood", cx + w * 0.16 - 0.33, yB + 1.28, cz - 2.55, 0.3, 0.05, 1.44, 0x8a6a44, false);
       } else {
         const bz = cz + faceSign * (d / 2 + 0.8);
         this.block("concrete", cx, yB - 0.07, bz, w * 0.45, 0.18, 1.6, 0xa8a294);
         this.railing(cx, bz + faceSign * 0.72, yB + 0.02, "x", w * 0.45, "metal", 0x8a959e);
         this.railing(cx - w * 0.225, bz, yB + 0.02, "z", 1.4, "metal", 0x8a959e);
         this.railing(cx + w * 0.225, bz, yB + 0.02, "z", 1.4, "metal", 0x8a959e);
+        // bedroom (west, south wall — clear of the stair hole and the facade window)
+        const bedX = cx - w / 2 + 5.3;
+        const bedZ = cz + d / 2 - T - 1.2;
+        this.block("wood", bedX, yB + 0.3, bedZ, 1.65, 0.32, 2.25, 0x6b4a2c);
+        this.block("plaster", bedX, yB + 0.56, bedZ, 1.5, 0.2, 2.1, 0xd8d2c2);
+        this.block("plaster", bedX, yB + 0.69, bedZ - 0.35, 1.54, 0.08, 1.3, 0x74584a, false);
+        this.block("plaster", bedX, yB + 0.7, bedZ + 0.78, 0.62, 0.15, 0.42, 0xe8e2d2, false);
+        this.block("wood", bedX, yB + 0.62, cz + d / 2 - T - 0.08, 1.65, 0.95, 0.14, 0x6b4a2c);
+        this.block("wood", bedX + 1.15, yB + 0.42, bedZ, 0.5, 0.55, 0.42, 0x8a6a44); // nightstand
+        // east room: wardrobe on the partition, desk on the east wall, crate stack
+        this.block("wood", cx + w * 0.16 + 0.48, yB + 1.05, cz - 2.3, 0.62, 2.1, 1.9, 0x5d4630);
+        this.block("wood", cx + w / 2 - T - 0.42, yB + 0.74, cz - faceSign * 1.9, 0.65, 0.07, 1.5, 0x8a6a44);
+        for (const dz2 of [-0.65, 0.65]) {
+          this.block("wood", cx + w / 2 - T - 0.42, yB + 0.37, cz - faceSign * 1.9 + dz2, 0.58, 0.7, 0.07, 0x6b4a2c);
+        }
+        this.block("wood", cx + w / 2 - T - 1.2, yB + 0.43, cz - faceSign * 1.9, 0.45, 0.85, 0.45, 0x74584a);
+        this.block("wood", cx + w * 0.36 - 1.7, yB + 0.35, cz - faceSign * (d / 2 - T - 0.62), 0.7, 0.7, 0.7, 0xa87f52);
+        this.block("wood", cx + w * 0.36 - 1.62, yB + 1.0, cz - faceSign * (d / 2 - T - 0.62), 0.54, 0.6, 0.54, 0x8a6a44);
       }
     }
     this.buildStairs(cx - w / 2 + holeW / 2 + 0.1, cz - d / 2 + 1.0, holeW - 0.3, "z", 1, fy(0), fy(1), "concrete", 0x9a958a);
     const roofY = fy(2) + 0.25;
-    this.slab(cx, cz, roofY, w + 0.4, d + 0.4, "roof", 0x6e6a62);
+    this.slab(cx, cz, roofY, w + 0.9, d + 0.9, "roof", 0x6e6a62); // overhang ledge outside the parapet
     this.parapet(cx, cz, roofY, w + 0.4, d + 0.4, 0.5, mat, tint);
     this.block("concrete", cx + w * 0.3, roofY + 0.55, cz - d * 0.28, 0.7, 1.1, 0.7, 0x9a958a);
+    for (const vx of [-1.9, 1.8]) {
+      this.block("metal", cx + w * 0.3 + vx, roofY + 0.75, cz - d * 0.28 + vx * 0.35, 0.5, 1.0, 0.5, 0x707b84);
+      this.block("metal", cx + w * 0.3 + vx, roofY + 1.3, cz - d * 0.28 + vx * 0.35, 0.68, 0.1, 0.68, 0x596066);
+    }
     this.roofProps(cx, cz, roofY, w + 0.4, d + 0.4, tint, [
       { x0: cx + w * 0.3 - 0.7, x1: cx + w * 0.3 + 0.7, z0: cz - d * 0.28 - 0.7, z1: cz - d * 0.28 + 0.7 },
+      { x0: cx + w * 0.3 - 2.3, x1: cx + w * 0.3 - 1.5, z0: cz - d * 0.28 - 1.0, z1: cz - d * 0.28 + 0.1 },
+      { x0: cx + w * 0.3 + 1.4, x1: cx + w * 0.3 + 2.2, z0: cz - d * 0.28 + 0.3, z1: cz - d * 0.28 + 1.0 },
     ]);
     // external ladder up the east end wall (the roof has no interior stairs)
     this.ladder(cx + w / 2, cz + d / 4, this.getHeight(cx + w / 2 + 0.4, cz + d / 4) - 0.1, roofY, 1, 0);
     this.dropLoot(cx - w * 0.28, fy(0), cz);
     this.dropLoot(cx + w * 0.3, fy(0), cz);
     this.dropLoot(cx + w * 0.28, fy(1), cz);
+    // side-wall supply crates: GF north-west corner (clear of the stair flight)
+    // and the upstairs east room's back corner
+    this.lootCrate(cx - (w / 2 - T - 0.62), cz + (d / 2 - T - 0.88), undefined, fy(0), Math.PI / 2);
+    this.lootCrate(cx + w * 0.36, cz - faceSign * (d / 2 - T - 0.62), undefined, fy(1), faceSign > 0 ? 0 : Math.PI);
     this.footprints.push({ x: cx, z: cz, w, d, color: tint, house: true });
   }
 
@@ -1590,7 +1848,7 @@ export class World {
     this.slab(p.x + 1, p.z - 3.4, base + 0.1, 72, 3.4, "concrete", 0xa39c8e);
     this.slab(p.x + 1, p.z + 7.4, base + 0.1, 72, 3.4, "concrete", 0xa39c8e);
     this.apartBlock(p.x - 16, p.z - 11, 20, 12, 4, "brick", 0xc08a68, "N", { side: "E", floor: 2 });
-    this.apartBlock(p.x + 8.5, p.z - 11, 17, 12, 4, "plaster", 0xd8cdb4, "N", { side: "W", floor: 2 });
+    this.apartBlock(p.x + 9.5, p.z - 11, 19, 12, 4, "plaster", 0xd8cdb4, "N", { side: "W", floor: 2 });
     this.apartBlock(p.x + 2, p.z + 13, 22, 12, 3, "brick", 0xa87a5c, "S");
     // skybridge between A and B at floor 2 (both buildings door onto it)
     const bridgeY = base + 0.15 + 2 * 3.4;
@@ -1632,10 +1890,10 @@ export class World {
     }
     // infill: three compact two-storey houses + alley cover so the street fights at room scale
     this.twoStoryHouse(p.x - 34, p.z - 11, 14, 10, "N", "brick", 0xb58562);
-    this.twoStoryHouse(p.x + 25, p.z - 11, 13, 10, "N", "plaster", 0xcfc3a8);
+    this.twoStoryHouse(p.x + 26.5, p.z - 11, 13, 10, "N", "plaster", 0xcfc3a8);
     this.twoStoryHouse(p.x + 22, p.z + 14, 14, 10, "S", "brick", 0xa87a5c);
-    this.lootCrate(p.x - 31, p.z - 13, false, this.getHeight(p.x - 34, p.z - 11) + 0.15);
-    this.lootCrate(p.x + 28, p.z - 13, true, this.getHeight(p.x + 25, p.z - 11) + 0.15);
+    this.lootCrate(p.x - 29.5, p.z - 13, false, this.getHeight(p.x - 34, p.z - 11) + 0.15);
+    this.lootCrate(p.x + 26, p.z - 13, true, this.getHeight(p.x + 26.5, p.z - 11) + 0.15);
     this.block("metal", p.x - 3, base + 0.7, p.z - 2.5, 2.2, 1.4, 1.2, 0x3e5a44);
     this.sandbags(p.x - 12, p.z - 2, true, 3.8);
     this.sandbags(p.x + 14, p.z - 2, true, 3.6);
@@ -1700,7 +1958,7 @@ export class World {
     this.dropLoot(bx2 + 5, bFloor, bz2 - 3); // ground floor — standard
 
     // freestanding jagged panels with blown-out windows
-    for (const [dx, dz, along] of [[-4, 10, "x"], [16, -4, "z"], [-16, 8, "z"]] as const) {
+    for (const [dx, dz, along] of [[-4, 10, "x"], [19, -4, "z"], [-16, 8, "z"]] as const) {
       const wx = p.x + dx;
       const wz = p.z + dz;
       const gy = this.getHeight(wx, wz);
@@ -1780,8 +2038,8 @@ export class World {
     this.fence(p.x + 17, p.z + 12, p.x + 23, p.z + 12);
     this.hayBale(p.x + 2, p.z + 8);
     this.hayBale(p.x + 18, p.z - 6, true);
-    this.lootCrate(bx - 5, bz - 2, false, bb + 0.15);
-    this.lootCrate(p.x - 8, p.z - 2, true, this.getHeight(p.x - 6, p.z) + 0.15);
+    this.lootCrate(bx - 5, bz - 2, undefined, bb + 0.15, Math.PI / 2);
+    this.lootCrate(p.x - 4.5, p.z - 2, true, this.getHeight(p.x - 6, p.z) + 0.15);
     // a north-west two-storey farmhouse and a larger south barn-house
     this.twoStoryHouse(p.x - 14, p.z + 20, 12, 9, "S", "wood", 0xa8553d);
     this.house(p.x + 5, p.z - 19, 11, 8, "S", 0xe2dac8, 0x74482f, "wood");
@@ -1807,7 +2065,7 @@ export class World {
     this.coverWall(p.x - 4, p.z + 17, "z", 8, 1.15, "concrete", 0xb0a890);
     this.coverWall(p.x + 8, p.z + 19, "x", 8, 1.0, "concrete", 0xb0a890);
     this.crateStack(p.x + 14, p.z - 12);
-    this.lootCrate(p.x + 6, p.z - 4, false, this.getHeight(p.x + 10, p.z - 6) + 0.15);
+    this.lootCrate(p.x + 10.7, p.z - 4, false, this.getHeight(p.x + 10, p.z - 6) + 0.15);
     this.lootCrate(p.x + 6, p.z + 6, true);
     // two larger enterable villas on the quiet north/east edges
     this.twoStoryHouse(p.x + 10, p.z - 19, 12, 9, "N", "plaster", 0xdccdb2);
@@ -1819,14 +2077,14 @@ export class World {
     this.watchtower(p.x + 10, p.z - 7);
     this.sandbags(p.x - 5, p.z + 8, true, 3.6);
     this.sandbags(p.x + 8, p.z + 9, false, 3.2);
-    this.container(p.x - 11, p.z - 4, true, 0x2f6a8a);
+    this.container(p.x - 13.5, p.z - 4, true, 0x2f6a8a);
     this.crate(p.x + 3, p.z + 4);
     // checkpoint barriers with a gap in the middle
     const gy = this.getHeight(p.x, p.z);
     for (const bx of [-6.5, -4.2, 4.2, 6.5]) this.block("concrete", p.x + bx, gy + 0.5, p.z + 11, 2.0, 1.0, 0.6, 0xa8a294);
     // ruined checkpoint booth, parked hulks, corner sandbags and jersey barriers
     this.shed(p.x + 13, p.z + 4, 3.2, 3.2, "W", "concrete", 0xb8b0a0, 0x707578);
-    this.block("concrete", p.x + 13.8, gy + 0.55, p.z + 4, 0.5, 1.1, 2.2, 0x9a958a);
+    this.block("concrete", p.x + 15.2, gy + 0.55, p.z + 4, 0.5, 1.1, 2.2, 0x9a958a);
     this.wreckProp(p.x + 14, p.z + 9, false, 0x7a4a34);
     this.wreckProp(p.x - 13, p.z + 6, true, 0x44606e);
     this.wreckProp(p.x - 4, p.z - 21, false, 0x8c7a3a);
@@ -1834,7 +2092,7 @@ export class World {
     this.sandbags(p.x + 12, p.z - 14, false, 3.2);
     for (const [bx, bz] of [[5, 6], [-5, -5], [14, -4], [-14, 4]] as const)
       this.block("concrete", p.x + bx, gy + 0.5, p.z + bz, 2.2, 1.0, 0.6, 0xa8a294);
-    this.lootCrate(p.x + 12.2, p.z + 3.2, true, gy + 0.15);
+    this.lootCrate(p.x + 13.4, p.z + 3.6, true, this.getHeight(p.x + 13, p.z + 4) + 0.15);
     this.lootCrate(p.x - 12, p.z + 2);
     // fuel barrels
     for (const [dx, dz] of [[6, 1], [6.9, 0.4], [6.4, 2.0]] as const) {
@@ -1912,7 +2170,7 @@ export class World {
     const floor = base + 0.15;
     const top = base + 8.5;
     this.slab(cx, cz, floor, W, D, "concrete", 0x8b8d89);
-    const hiWin = (at: number): WallOp => ({ at, w: 1.8, y0: base + 5.8, y1: base + 7.0 });
+    const hiWin = (at: number): WallOp => ({ at, w: 3.2, y0: base + 5.6, y1: base + 6.95 });
     const bay = (at: number): WallOp => ({ at, w: 4.4, y0: floor, y1: floor + 4.3 });
     this.outerWalls(cx, cz, floor, top, W, D, 0.3, "steel", tint, {
       S: [bay(-W * 0.27), bay(W * 0.27), hiWin(0), hiWin(-W * 0.42), hiWin(W * 0.42)],
@@ -1922,7 +2180,44 @@ export class World {
     });
     this.slab(cx, cz, top + 0.25, W + 0.3, D + 0.3, "steel", 0x76828c);
     this.parapet(cx, cz, top + 0.25, W + 0.3, D + 0.3, 0.5, "steel", tint);
-    this.roofProps(cx, cz, top + 0.25, W + 0.3, D + 0.3, tint, []);
+    // foundation plinth + proud corner columns (merged trim)
+    this.block("concrete", cx, base + 0.05, cz, W + 0.4, 0.55, D + 0.4, 0x6e6a62, false);
+    for (const sx of [-1, 1]) for (const sz of [-1, 1])
+      this.block("steel", cx + sx * W / 2, (floor + top) / 2, cz + sz * D / 2, 0.38, top - floor, 0.38, 0x5f6a72, false);
+    // rolled-up bay shutters + tracks over the wide bay openings
+    const shutter = (bx: number, bz: number, face: number) => {
+      this.block("steel", bx, floor + 4.5, bz + face * 0.16, 4.6, 0.55, 0.2, 0x8a959e, false);
+      for (const tx of [-2.28, 2.28]) this.block("steel", bx + tx, floor + 2.15, bz + face * 0.14, 0.14, 4.3, 0.3, 0x5f6a72, false);
+    };
+    shutter(cx - W * 0.27, cz - D / 2, -1);
+    shutter(cx + W * 0.27, cz - D / 2, -1);
+    shutter(cx, cz + D / 2, 1);
+    // painted bay numbers on the south face
+    for (const [bx, label] of [[cx - W * 0.27 + 3.6, "B1"], [cx + W * 0.27 - 3.6, "B2"]] as const) {
+      const plate = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.9, 0.5),
+        new THREE.MeshLambertMaterial({ map: Tex.stencilTexture(label), transparent: true, alphaTest: 0.08 }),
+      );
+      plate.position.set(bx, floor + 2.3, cz - D / 2 - 0.17);
+      plate.rotation.y = Math.PI;
+      this.group.add(plate);
+    }
+    // exterior ladder up the south wall to the roof
+    this.ladder(cx - W * 0.18, cz - D / 2, this.getHeight(cx - W * 0.18, cz - D / 2 - 0.6) - 0.1, top + 0.25, 0, -1);
+    // raised monitor roof: clerestory-glazed central section with a walkable cap
+    const monW = W - 6;
+    const monD = 5;
+    const monTop = top + 0.25 + 1.5;
+    const monWin = (at: number): WallOp => ({ at, w: 3.0, y0: top + 0.25 + 0.55, y1: monTop });
+    for (const sgn of [-1, 1])
+      this.wallRun(cx, cz + sgn * (monD / 2 - 0.09), top + 0.25, monTop, "x", monW, 0.18, "steel", tint, [monWin(-monW * 0.28), monWin(monW * 0.28)]);
+    this.wallRun(cx - monW / 2 + 0.09, cz, top + 0.25, monTop, "z", monD - 0.36, 0.18, "steel", tint);
+    this.wallRun(cx + monW / 2 - 0.09, cz, top + 0.25, monTop, "z", monD - 0.36, 0.18, "steel", tint);
+    this.slab(cx, cz, monTop + 0.18, monW + 0.5, monD + 0.5, "steel", 0x6d7880);
+    this.roofProps(cx, cz, top + 0.25, W + 0.3, D + 0.3, tint, [
+      { x0: cx - monW / 2 - 1.2, x1: cx + monW / 2 + 1.2, z0: cz - monD / 2 - 1.2, z1: cz + monD / 2 + 1.2 },
+      { x0: cx - monW / 2 - 2.7, x1: cx - monW / 2 - 0.5, z0: cz + 0.1, z1: cz + 2.3 },
+    ]);
 
     // mezzanine along the north wall at +3.8m, stairs at both ends, railed front
     const mezY = base + 3.8;
@@ -1956,6 +2251,10 @@ export class World {
     this.dropLoot(cx + W * 0.24, mezY, mezzZ); // mezzanine — high tier
     this.dropLoot(cx, floor, cz); // warehouse floor — standard
     this.dropLoot(cx - W * 0.36, floor, cz - D * 0.28);
+    this.lootCrate(cx - W / 2 + 0.92, cz + D * 0.08 - 2.2, undefined, floor, Math.PI / 2);
+    this.lootCrate(cx + W * 0.36, mezzZ + mezzDepth / 2 - 0.85, undefined, mezY, Math.PI);
+    this.lootCrate(cx - monW / 2 - 1.6, cz + 1.2, undefined, top + 0.25, Math.PI / 2);
+    this.footprints.push({ x: cx, z: cz, w: W, d: D, color: tint, house: false });
   }
 
   private buildIronworks(p: { x: number; z: number }) {
@@ -2063,6 +2362,8 @@ export class World {
     this.block("concrete", p.x - 7, base + 0.5, p.z - 3, 2.2, 1.0, 0.6, 0xa8a294);
     this.block("concrete", p.x + 7, base + 0.5, p.z + 8, 2.2, 1.0, 0.6, 0xa8a294);
     this.crateStack(p.x - 10, p.z + 10);
+    this.lootCrate(kx + 0.9, kz - 1.63, undefined, kFloor, 0); // kiosk south wall
+    this.warehouse(p.x - 13, p.z - 9, 15, 10, 0x7d8894); // storage warehouse north-west of the pumps
     this.lootCrate(p.x + 5, p.z - 7);
     this.lootCrate(p.x - 8, p.z + 6, true);
   }
@@ -2628,9 +2929,10 @@ export class World {
     this.clouds.forEach((c) => c.material.color.copy(cloudTint));
   }
 
-  setQuality(q: "high" | "low") {
-    this.grassRadius = q === "high" ? 29 : 17;
+  setQuality(q: "high" | "medium" | "low") {
+    this.grassRadius = q === "high" ? 29 : q === "medium" ? 22 : 17;
     this.grassKey = "";
+    this.sun.castShadow = q !== "low"; // low tier: shadows fully off
     const size = q === "high" ? 2048 : 1024;
     if (this.sun.shadow.mapSize.x !== size) {
       this.sun.shadow.mapSize.set(size, size);
@@ -2639,7 +2941,8 @@ export class World {
     }
   }
 
-  update(dt: number, focus: THREE.Vector3, camera: THREE.Vector3) {
+  update(rawDt: number, focus: THREE.Vector3, camera: THREE.Vector3) {
+    const dt = Math.min(rawDt, 0.05);
     this.time += dt;
     const sx = Math.round(focus.x);
     const sz = Math.round(focus.z);
@@ -2670,7 +2973,7 @@ export class World {
         if (d.state === "broken") continue;
         if (d.bashT > 0) {
           d.bashT -= dtc;
-          d.angVel += ((d.angle - d.ang) * 90 - d.angVel * 10) * dtc;
+          d.angVel += ((d.angle - d.ang) * 240 - d.angVel * 22) * dtc;
           d.ang += d.angVel * dtc;
           if (d.bashT <= 0) d.angVel = 0;
         } else {
@@ -2680,6 +2983,10 @@ export class World {
         if (d.shake > 0.02) d.shake = Math.max(0, d.shake - dtc * 3.2);
         const shudder = d.shake > 0.02 ? Math.sin(this.time * 65) * d.shake * 0.05 : 0;
         d.group.rotation.y = d.baseYaw + d.ang + shudder;
+        // the pathing collider follows the swing: a leaf blocks only while
+        // it still covers the doorway (within 25° of shut) — broken never does
+        const blocked = Math.abs(d.ang) <= DOOR_COLLIDER_OFF;
+        d.collider.maxY = blocked ? d.baseY + d.leafH + 0.25 : d.collider.minY - 1;
         d.amount = d.angle !== 0 ? clamp(Math.abs(d.ang / d.angle), 0, 1.3) : 0;
       }
     }
@@ -2745,12 +3052,24 @@ export class World {
     }
   }
 
-  /** Snapshot encoding: 0 closed, 1 ajar, 2 open, 3 broken, 4 bashed-open (outward). */
+  /** Snapshot encoding (sign only; the doorState event carries the exact
+   *  angle): 0 closed, 1 ajar, 2 open-inward, 3 broken, 4 open-outward. */
   doorFlag(d: Door): number {
     if (d.state === "broken") return 3;
     if (d.state === "ajar") return 1;
-    if (d.state === "open") return d.angle === d.inAngle ? 2 : 4;
+    if (d.state === "open") return Math.sign(d.angle) === Math.sign(d.inAngle) ? 2 : 4;
     return 0;
+  }
+
+  /** Swing sign that flings a leaf AWAY from (px,pz): the free edge ends on
+   *  the far side of the wall plane from the player. Falls back to the
+   *  leaf's inward swing when the player stands in the doorway plane. */
+  private awayAngle(d: Door, px: number, pz: number, mag: number) {
+    const nx = Math.sin(d.baseYaw);
+    const nz = Math.cos(d.baseYaw);
+    const side = (px - d.group.position.x) * nx + (pz - d.group.position.z) * nz;
+    const sign = side > 0.02 ? 1 : side < -0.02 ? -1 : Math.sign(d.inAngle) || 1;
+    return sign * mag;
   }
 
   private applyDoorState(d: Door, state: DoorState) {
@@ -2774,14 +3093,24 @@ export class World {
     }
   }
 
-  setDoor(i: number, open: boolean) {
+  setDoor(i: number, open: boolean, px?: number, pz?: number) {
+    const d = this.doors[i];
+    if (!d || d.state === "broken") return;
+    if (open && px !== undefined && pz !== undefined) {
+      d.angle = this.awayAngle(d, px, pz, DOOR_OPEN_ANG);
+      if (d.partner >= 0 && this.doors[d.partner]) {
+        const p = this.doors[d.partner];
+        p.angle = this.awayAngle(p, px, pz, DOOR_OPEN_ANG);
+      }
+    }
     this.setDoorBoth(i, open ? "open" : "closed");
   }
 
-  toggleDoor(i: number) {
+  toggleDoor(i: number, px?: number, pz?: number) {
     const d = this.doors[i];
     if (!d || d.state === "broken") return;
-    this.setDoorBoth(i, d.state === "closed" ? "open" : "closed");
+    if (d.state === "closed") this.setDoor(i, true, px, pz);
+    else this.setDoorBoth(i, "closed");
   }
 
   /** Crouch-peek: ease a closed leaf ajar (~25°); release closes it again. */
@@ -2796,18 +3125,39 @@ export class World {
    * Sprint bash: spring-fling a closed leaf open (paired doubles burst
    * outward together). Returns true when the door was shut and burst.
    */
-  bashDoor(i: number): boolean {
+  bashDoor(i: number, px?: number, pz?: number): boolean {
     const d = this.doors[i];
     if (!d || d.state !== "closed") return false;
     const leaves = d.partner >= 0 ? [d, this.doors[d.partner]] : [d];
     for (const leaf of leaves) {
       if (!leaf) continue;
-      if (leaf.partner >= 0) leaf.angle = -leaf.inAngle;
+      leaf.angle =
+        px !== undefined && pz !== undefined
+          ? this.awayAngle(leaf, px, pz, DOOR_BASH_ANG)
+          : -Math.sign(leaf.inAngle || 1) * DOOR_BASH_ANG;
       this.applyDoorState(leaf, "open");
-      leaf.angVel = leaf.angle * 9;
-      leaf.bashT = 0.55;
+      leaf.angVel = leaf.angle * 7;
+      leaf.bashT = 0.3;
     }
     return true;
+  }
+
+  /** Apply the host's exact door verdict (doorState event): the swing angle
+   *  is authoritative and ahead of the coarse snapshot flags. */
+  setDoorExact(i: number, angle: number, bashed: boolean, broken?: boolean) {
+    const d = this.doors[i];
+    if (!d) return;
+    if (broken) {
+      this.breakDoor(i);
+      return;
+    }
+    if (d.state === "broken") return;
+    d.angle = angle;
+    this.applyDoorState(d, Math.abs(angle) > 0.01 ? "open" : "closed");
+    if (bashed && Math.abs(angle) > 0.01) {
+      d.angVel = angle * 7;
+      d.bashT = 0.3;
+    }
   }
 
   /** Apply a snapshot door flag (engine receiveSnapshot path). */
@@ -2816,8 +3166,16 @@ export class World {
     if (!d) return;
     if (flag === 3) { this.breakDoor(i); return; }
     if (d.state === "broken") return;
-    d.angle = flag === 4 ? -d.inAngle : d.inAngle;
-    this.applyDoorState(d, flag === 2 || flag === 4 ? "open" : flag === 1 ? "ajar" : "closed");
+    const want: DoorState = flag === 2 || flag === 4 ? "open" : flag === 1 ? "ajar" : "closed";
+    if (want === "open") {
+      // flags encode swing DIRECTION only: keep the exact magnitude a
+      // doorState event already delivered (bashed leaves rest at 115°)
+      const sgn = flag === 4 ? -Math.sign(d.inAngle || 1) : Math.sign(d.inAngle || 1);
+      if (d.state !== "open" || Math.sign(d.angle) !== sgn || d.angle === 0) {
+        d.angle = sgn * DOOR_OPEN_ANG;
+      }
+    }
+    this.applyDoorState(d, want);
   }
 
   /** Blow a leaf off its hinges: slab hidden, collider permanently gone. */

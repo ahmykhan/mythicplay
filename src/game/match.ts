@@ -22,10 +22,13 @@ interface DuelState {
 }
 import { Bot, BOT_HEALTH, type BotContext } from "./bot";
 import {
-  BUY_PRICES, BUY_STATIONS, MAX_ARMOR, PLATE_ARMOR, RESURGENCE_CRATE_BONUS, RESURGENCE_KILL_BONUS,
-  RESURGENCE_LAST_PHASE, RESURGENCE_TIME, WEAPONS, WEAPON_ORDER, type BuyItemId, type EnemyKind, type LevelConfig,
+  BLUEPRINTS, BUY_PRICES, BUY_STATIONS, MAX_ARMOR, PLATE_ARMOR, RESURGENCE_CRATE_BONUS, RESURGENCE_KILL_BONUS,
+  RESURGENCE_LAST_PHASE, RESURGENCE_TIME, WEAPONS, WEAPON_ORDER, opticLegal,
+  type BuyItemId, type EnemyKind, type LevelConfig, type OpticSlot, type WeaponAttachments, type WeaponId,
 } from "./config";
+import { defaultAttachments } from "./loadout";
 import { alongFlight, flightYaw, jumpWindow, planeAt } from "./flight";
+import { BALLOON_HP, BALLOON_REDEPLOY_S } from "./ziplines";
 import { CRATE_BOOM_DMG, CRATE_BOOM_RADIUS, CRATE_HP, CRATE_LIFE, FIELD_KILL_CREDIT, FIELD_KINDS, FIELD_RECHARGE, SILENT_STEP_DUR, type FieldKind } from "./fieldUpgrades";
 import type { LootType } from "./models";
 import type { Pickups } from "./pickups";
@@ -33,6 +36,11 @@ import { BURN_TIME, DISABLED_FRAC, raycastVehicles, type Vehicle } from "./vehic
 import type { Ev, MatchSetup, Req, Snapshot } from "./types";
 import { TAU, clamp, mulberry32, rand } from "./utils";
 import type { World } from "./world";
+import {
+  AIRSPACE_CD, BINOC_RANGE, DRONE_ALT, DRONE_DUR, DRONE_HP, JET_WARN_S, LOADOUT_CRUSH_DMG,
+  LOADOUT_DESCENT_S, MORTAR_DMG, MORTAR_LIFE_S, MORTAR_RADIUS, MORTAR_VEH_DMG,
+  dronePosAt, mortarImpactAt, mortarImpactOffsets,
+} from "./killstreaks";
 import type { Zone } from "./zone";
 
 interface Deps {
@@ -45,6 +53,9 @@ interface Deps {
   setup: MatchSetup;
   emit: (e: Ev) => void;
 }
+
+const UP_DIR = new THREE.Vector3(0, 1, 0);
+const DOWN_DIR = new THREE.Vector3(0, -1, 0);
 
 /**
  * The authoritative simulation: bots, damage, kills, loot, zone and the winner.
@@ -60,6 +71,11 @@ export class Match {
   private readonly window: [number, number];
   private time = 0;
   private lootId = 0;
+  /** host-owned ground weapons (crates / death drops / swap-backs), by id */
+  private wepSeq = 1;
+  private readonly groundWeps = new Map<number, { w: WeaponId; atts: WeaponAttachments; x: number; y: number; z: number; gold: boolean }>();
+  /** last attachments a human showed us per weapon (for death-drop fidelity) */
+  private readonly lastAtts = new Map<string, WeaponAttachments>();
   private airdropAt: number;
   private huntTimer = 8;
   private endTimer = 0;
@@ -67,12 +83,20 @@ export class Match {
   /** Resurgence redeploy timers (actor id -> seconds left) */
   private readonly respawnTimers = new Map<number, number>();
   /** scheduled Precision Airstrikes (damage lands as the jets pass the centre) */
-  private readonly strikes: { owner: number; x: number; z: number; yaw: number; hitAt: number }[] = [];
+  private readonly strikes: { owner: number; x: number; y: number; z: number; yaw: number; hitAt: number }[] = [];
+  /** scheduled Cluster Mortar Barrages (deterministic impact points) */
+  private readonly mortars: { owner: number; x: number; y: number; z: number; at: number; next: number; offsets: { dx: number; dz: number }[] }[] = [];
+  /** active Counter-Radar Drones by id (host owns HP + orbit truth) */
+  private readonly drones = new Map<number, { owner: number; cx: number; cy: number; cz: number; at: number; hp: number }>();
+  private droneSeq = 0;
+  /** inbound Tactical Loadout Drops (crate touchdown + crush) */
+  private readonly loadoutDrops: { owner: number; x: number; y: number; z: number; at: number; landed: boolean }[] = [];
   /** active Detention Arena duels, keyed by the human fighter's actor id */
   private readonly duels = new Map<number, DuelState>();
   private trophySeq = 1;
   private readonly tmpV = new THREE.Vector3();
   private readonly tmpV2 = new THREE.Vector3();
+  private readonly tmpV3 = new THREE.Vector3();
   /** landed molotov burn zones (flat cylinders; damage ticks every 0.25s) */
   private readonly fireZones: { x: number; y: number; hitY: number; z: number; until: number; next: number; owner: number }[] = [];
   /** Munitions Crates (host-owned hp / one-refill-per-player) */
@@ -81,6 +105,8 @@ export class Match {
   private munSeq = 1;
   private finalCircleSaid = false;
   private readonly landAnnounced = new Set<number>();
+  /** actors currently on a cable (motor-noise hear edge detection) */
+  private readonly zipHeard = new Set<number>();
 
   constructor(d: Deps) {
     this.d = d;
@@ -165,6 +191,56 @@ export class Match {
     this.d.emit({ k: "lootAdd", items: [[this.lootId++, type, x, z, hot, amt || undefined]] });
   }
 
+  /** Put a weapon on the floor for anyone to swap onto (crate fountain / death / swap-back). */
+  private dropGroundWeapon(w: WeaponId, atts: WeaponAttachments, x: number, y: number, z: number, gold: boolean) {
+    const id = this.wepSeq++;
+    this.groundWeps.set(id, { w, atts, x, y, z, gold });
+    this.d.emit({ k: "wepAdd", id, w, atts: [atts.optic, atts.muzzle, atts.mag], x, y, z, gold });
+  }
+
+  /** Crack a supply crate: synced lid flip, then the loot fountain arcs out of
+   *  its mouth onto the floor in front (never into the wall behind it). */
+  private openSupplyCrate(crate: { id: number; x: number; y: number; z: number; gold: boolean; yaw: number; open: boolean }, by: Actor) {
+    if (crate.open) return;
+    this.d.pickups.openCrate(crate.id);
+    this.d.emit({ k: "crateOpen", id: crate.id, by: by.id });
+    const fx = Math.sin(crate.yaw), fz = Math.cos(crate.yaw); // mouth direction, into the room
+    const px = fz, pz = -fx;
+    const slot = (dist: number, side: number) => ({
+      x: crate.x + fx * dist + px * side,
+      z: crate.z + fz * dist + pz * side,
+    });
+    const drop = (type: LootType, dist: number, side: number, amt = 0) => {
+      const p = slot(dist, side);
+      this.dropLoot(type, p.x, p.z, true, amt);
+    };
+    if (crate.gold) {
+      const bp = BLUEPRINTS[Math.floor(Math.random() * BLUEPRINTS.length)];
+      const wp = slot(1.7, 0);
+      this.dropGroundWeapon(bp.w, { optic: bp.optic, muzzle: bp.muzzle, mag: bp.mag }, wp.x, crate.y, wp.z, true);
+      for (let i = 0; i < 3; i++) drop("plate", 1.35, -0.85 + i * 0.85);
+      drop("ammo", 2.15, -0.5);
+      drop("cash", 1.95, 0.75, 1200);
+      if (Math.random() < 0.7) {
+        const roll = Math.random();
+        drop(roll < 0.3 ? "selfrevive" : roll < 0.5 ? "gasmask" : roll < 0.68 ? "strike" : roll < 0.8 ? "mortar" : roll < 0.9 ? "drone" : "loadout", 2.35, 0.9);
+      }
+    } else {
+      const w = WEAPON_ORDER[Math.floor(Math.random() * WEAPON_ORDER.length)];
+      const wp = slot(1.7, 0);
+      this.dropGroundWeapon(w, defaultAttachments(w), wp.x, crate.y, wp.z, false);
+      drop("plate", 1.35, -0.7);
+      drop("plate", 1.35, 0.7);
+      drop("ammo", 2.1, 0);
+      if (Math.random() < 0.5) {
+        const kinds: LootType[] = ["frag", "smoke", "flash", "molotov"];
+        drop(kinds[Math.floor(Math.random() * kinds.length)], 2.25, -0.85);
+      }
+      drop("cash", 1.9, 0.85, 500 + Math.floor(Math.random() * 301));
+    }
+    this.reduceRespawn(by.teamId, RESURGENCE_CRATE_BONUS, by.id);
+  }
+
   /** Cash bundles (<= $500 a pickup) fountained from crates and corpses. */
   private dropCash(amount: number, x: number, z: number) {
     let left = Math.max(0, Math.round(amount));
@@ -188,7 +264,7 @@ export class Match {
   }
 
   damage(target: Actor, amount: number, by: Actor | null, head: boolean, weapon: string, piercing = false) {
-    if (this.over || !target.alive || target.air === PLANE) return;
+    if (this.over || !target.alive || target.air === PLANE || target.invulnerable) return;
     if (this.inCountdown(target) || (by && this.inCountdown(by))) return; // gates still locked
     if (by && by !== target && by.team === target.team) return;
     if (head && target.helmet) amount *= 0.65;
@@ -216,6 +292,16 @@ export class Match {
         head, broke: armorBefore > 0 && target.armor <= 0,
       });
     }
+    if (by && by !== target) {
+      // attacker confirmation: own hitmarker feedback (the victim's hp/armor
+      // ride the regular snapshot, as always)
+      this.d.emit({
+        k: "hitConfirm", by: by.id, id: target.id,
+        armorHit: absorbed > 0,
+        armorBreak: armorBefore > 0 && target.armor <= 0 && absorbed > 0,
+        headshot: head, killed: target.hp <= 0,
+      });
+    }
     if (target.hp > 0) return;
     // Last Stand: knock down only if a living (non-downed) team-mate can revive you,
     // or you carry a self-revive — otherwise the hit eliminates straight away.
@@ -224,13 +310,14 @@ export class Match {
     );
     // ~20% of bots knocked at close-mid range crawl for 5 s — finisher window
     const botDown =
-      target.bot && by !== null && by !== target && by.pos.distanceTo(target.pos) < 25 && Math.random() < 0.2;
+      target.bot && by !== null && by !== target && by.pos.distanceTo(target.pos) < 25 && Math.random() < 0.35;
     if ((hasReviver || botDown) && !target.downed && !this.inArena(target)) {
       target.downed = true;
       target.downedOnce = true;
       target.lifeState = "downed";
       target.hp = 1;
       target.bleed = target.hasSelfRevive ? 18 : botDown ? 5 : 45;
+      target.bleedMax = target.bleed;
       target.bleedoutTimer = target.bleed;
       target.revive = 0;
       target.veh = -1;
@@ -289,6 +376,11 @@ export class Match {
     const cash = Math.max(800, Math.floor(target.cash * 0.5));
     target.cash = 0;
     if (cash > 0) this.dropCash(cash, px, pz);
+    // the victim's active weapon hits the floor (attachments kept where known)
+    const wAtts = target.bot
+      ? defaultAttachments(target.weapon)
+      : this.lastAtts.get(`${target.id}:${target.weapon}`) ?? defaultAttachments(target.weapon);
+    this.dropGroundWeapon(target.weapon, wAtts, px + target.deathDirX * 1.3, target.pos.y, pz + target.deathDirZ * 1.3, false);
     // Resurgence: the killer's dead team-mates redeploy sooner; the victim
     // joins the queue while the match is still in its early circles
     if (by && by !== target) this.reduceRespawn(by.teamId, RESURGENCE_KILL_BONUS, by.id);
@@ -335,6 +427,7 @@ export class Match {
     const by = this.d.actors[owner] ?? null;
     const zone = { x: pos.x, y: pos.y, hitY: pos.y, z: pos.z, until: this.time + 6.5, next: this.time + 0.25, owner };
     this.fireZones.push(zone);
+    while (this.fireZones.length > 8) this.fireZones.shift(); // cap active burn zones
     for (const a of this.d.actors) {
       if (!a.alive || !inFireCylinder(a.pos.x, a.pos.y, a.pos.z, zone.x, zone.hitY, zone.z)) continue;
       this.damage(a, 20, by, false, "Molotov");
@@ -364,7 +457,7 @@ export class Match {
     if (r.k === "hit") {
       const t = this.d.actors[r.t];
       const def = WEAPONS[WEAPON_ORDER[r.w]];
-      if (t && def && a.air === GROUND) this.damage(t, clamp(r.dmg, 0, 300), a, r.head, r.weapon ?? def.name);
+      if (t && def && a.air !== PLANE) this.damage(t, clamp(r.dmg, 0, 300), a, r.head, r.weapon ?? def.name);
     } else if (r.k === "knifeHit") {
       // throwing-knife impact: host-authoritative and completely silent — no
       // shot event and no lastShot stamp, so no red firing dot ever appears.
@@ -386,19 +479,22 @@ export class Match {
     } else if (r.k === "nade") {
       this.d.emit({ k: "nade", id: from, kind: r.kind, p: r.p, v: r.v });
     } else if (r.k === "strikeCall") {
-      // binocular-locked Precision Jet Strike: equipped slot + 12 s airspace
-      // cooldown + 220 m designator range, then a 2.4 s warning before the pass
-      if (!a.strikeHeld || !Number.isFinite(r.x) || !Number.isFinite(r.z) || !Number.isFinite(r.yaw)) return;
+      // binocular-locked Precision Jet Strike: streak slot + shared airspace
+      // cooldown gate (now >= strikeReadyAt re-opens it cleanly) + 260 m range
+      if (a.streak !== "jet" || !Number.isFinite(r.x) || !Number.isFinite(r.y) || !Number.isFinite(r.z) || !Number.isFinite(r.yaw)) return;
       if (this.time < a.strikeReadyAt) {
         this.d.emit({ k: "buyFail", id: a.id, item: "airstrike", reason: "Airspace cooldown" });
         return;
       }
-      if (Math.hypot(r.x - a.pos.x, r.z - a.pos.z) > 230) return;
+      const eyeY = a.pos.y + 1.6;
+      if (Math.hypot(r.x - a.pos.x, r.y - eyeY, r.z - a.pos.z) > BINOC_RANGE + 2) return;
+      a.streak = null;
       a.strikeHeld = false;
-      a.strikeReadyAt = this.time + 12;
+      a.strikeReadyAt = this.time + AIRSPACE_CD;
       const at = this.time;
-      this.strikes.push({ owner: a.id, x: r.x, z: r.z, yaw: r.yaw, hitAt: at + 2.4 });
-      this.d.emit({ k: "airstrike", id: a.id, x: r.x, z: r.z, yaw: r.yaw, at });
+      this.strikes.push({ owner: a.id, x: r.x, y: r.y, z: r.z, yaw: r.yaw, hitAt: at + JET_WARN_S });
+      this.d.emit({ k: "airstrike", id: a.id, x: r.x, y: r.y, z: r.z, yaw: r.yaw, at });
+      this.d.emit({ k: "radioBanner", id: a.id, text: "JET STRIKE MARKED \u2014 INBOUND" });
       // smart bots inside the warning corridor sprint out of the strip
       const fx = Math.sin(r.yaw), fz = Math.cos(r.yaw);
       const rx = Math.cos(r.yaw), rz = -Math.sin(r.yaw);
@@ -413,6 +509,72 @@ export class Match {
         this.tmpV.set(ba.pos.x + rx * away * 34, ba.pos.y, ba.pos.z + rz * away * 34);
         b.hear(this.tmpV, 1.5);
       }
+    } else if (r.k === "mortarCall") {
+      // Cluster Mortar: same binocular lock, shared airspace cooldown
+      if (a.streak !== "mortar" || !Number.isFinite(r.x) || !Number.isFinite(r.y) || !Number.isFinite(r.z)) return;
+      if (this.time < a.strikeReadyAt) {
+        this.d.emit({ k: "buyFail", id: a.id, item: "mortar", reason: "Airspace cooldown" });
+        return;
+      }
+      const eyeY = a.pos.y + 1.6;
+      if (Math.hypot(r.x - a.pos.x, r.y - eyeY, r.z - a.pos.z) > BINOC_RANGE + 2) return;
+      a.streak = null;
+      a.strikeReadyAt = this.time + AIRSPACE_CD;
+      const at = this.time;
+      this.mortars.push({ owner: a.id, x: r.x, y: r.y, z: r.z, at, next: 0, offsets: mortarImpactOffsets(at) });
+      this.d.emit({ k: "mortarStrike", id: a.id, x: r.x, y: r.y, z: r.z, at });
+      this.d.emit({ k: "radioBanner", id: a.id, text: "MORTAR BARRAGE ON TARGET" });
+      for (const b of this.bots.values()) {
+        const ba = b.actor;
+        if (!ba.alive || ba.air !== GROUND) continue;
+        const dx = ba.pos.x - r.x, dz = ba.pos.z - r.z;
+        const d2 = dx * dx + dz * dz;
+        if (d2 > MORTAR_RADIUS * MORTAR_RADIUS * 1.7) continue;
+        const d = Math.sqrt(d2) || 1;
+        this.tmpV.set(ba.pos.x + (dx / d) * 22, ba.pos.y, ba.pos.z + (dz / d) * 22);
+        b.hear(this.tmpV, 1.5);
+      }
+    } else if (r.k === "loadoutCall") {
+      // Tactical Loadout Drop: canister toss point, 3.5 s to crate touchdown
+      if (a.streak !== "loadout" || !Number.isFinite(r.x) || !Number.isFinite(r.z)) return;
+      if (Math.hypot(r.x - a.pos.x, r.z - a.pos.z) > 70 || Math.abs(a.pos.y - r.y) > 45) return;
+      a.streak = null;
+      const at = this.time;
+      const sy = this.surfaceYAt(r.x, r.z, r.y);
+      this.loadoutDrops.push({ owner: a.id, x: r.x, y: sy, z: r.z, at, landed: false });
+      this.d.emit({ k: "loadoutDrop", id: a.id, x: r.x, y: sy, z: r.z, at });
+      this.d.emit({ k: "radioBanner", id: a.id, text: "LOADOUT DROP INCOMING" });
+    } else if (r.k === "droneLaunch") {
+      // Counter-Radar Drone: orbiting jammer at +68 m for 35 s, 160 HP
+      if (a.streak !== "drone") return;
+      a.streak = null;
+      const at = this.time;
+      const id = ++this.droneSeq;
+      const cx = a.pos.x, cz = a.pos.z;
+      const cy = Math.max(a.pos.y, this.d.world.getHeight(cx, cz)) + DRONE_ALT;
+      this.drones.set(id, { owner: a.id, cx, cy, cz, at, hp: DRONE_HP });
+      a.droneId = id;
+      a.droneCx = cx;
+      a.droneCy = cy;
+      a.droneCz = cz;
+      a.droneAt = at;
+      this.d.emit({ k: "droneLaunched", id, owner: a.id, x: cx, y: cy, z: cz, at });
+      this.d.emit({ k: "radioBanner", id: a.id, text: "COUNTER-RADAR ACTIVE" });
+      for (const b of this.bots.values()) {
+        const ba = b.actor;
+        if (ba.alive && ba.pos.distanceTo(a.pos) < 60) b.hear(a.pos, 4);
+      }
+    } else if (r.k === "droneHit") {
+      const d = this.drones.get(r.id);
+      if (!d || !Number.isFinite(r.dmg)) return;
+      d.hp -= r.dmg;
+      if (d.hp > 0) return;
+      this.drones.delete(r.id);
+      const owner = this.d.actors[d.owner] ?? null;
+      if (owner && owner.droneId === r.id) owner.droneId = 0;
+      dronePosAt(d.cx, d.cy, d.cz, d.at, this.time, this.tmpV3);
+      this.d.emit({ k: "droneDestroyed", id: r.id, x: this.tmpV3.x, y: this.tmpV3.y, z: this.tmpV3.z, by: a.id });
+      a.cash += 100;
     } else if (r.k === "contractPay") {
       // tactical contract payout (host-validated wallet credit, cash rides the snapshot)
       const amt = Math.max(0, Math.min(3000, Math.round(r.amt)));
@@ -434,7 +596,14 @@ export class Match {
     } else if (r.k === "land") {
       // client-reported touchdown (its own simulation owns the fall); the
       // host validates it is applying to a live actor and broadcasts infilLand
+      a.landedAt = this.time;
       if (a.alive) this.d.emit({ k: "infilLand", id: from });
+    } else if (r.k === "fallDmg") {
+      // host-validated landing damage: only in the beat after a touchdown
+      const dmg = clamp(r.dmg, 0, 150);
+      if (dmg > 0 && this.time - a.landedAt < 1.2) {
+        this.damage(a, dmg, null, false, "Fall Damage", true);
+      }
     } else if (r.k === "heal") {
       a.hp = Math.min(100, a.hp + 75);
     } else if (r.k === "door") {
@@ -442,7 +611,7 @@ export class Match {
       if (d && d.state !== "broken" && Math.hypot(d.x - a.pos.x, d.z - a.pos.z) < 5) {
         if (r.loud) {
           // deliberate breach: fling it open and alert bots within 22m to the noise
-          if (d.state === "closed" && !this.d.world.bashDoor(r.i)) this.d.world.setDoor(r.i, true);
+          if (d.state === "closed" && !this.d.world.bashDoor(r.i, a.pos.x, a.pos.z)) this.d.world.setDoor(r.i, true, a.pos.x, a.pos.z);
           const at = new THREE.Vector3(d.x, a.pos.y, d.z);
           if (a.silentT <= 0) {
             for (const b of this.bots.values()) {
@@ -451,7 +620,9 @@ export class Match {
           }
         } else if (r.ajar) {
           this.d.world.setDoorAjar(r.i, true);
-        } else this.d.world.toggleDoor(r.i);
+        } else this.d.world.toggleDoor(r.i, a.pos.x, a.pos.z);
+        // unified door verdict: every peer converges on this exact swing
+        this.d.emit({ k: "doorState", i: r.i, angle: d.open ? d.angle : 0, bashed: !!r.loud && d.state === "open" });
       }
     } else if (r.k === "glass") {
       // host-authoritative stage transition (bullet crack/break, grenade, body crash);
@@ -477,12 +648,23 @@ export class Match {
       if (d && d.state !== "broken" && a.pos.distanceTo(this.tmpV.set(r.x, r.y, r.z)) < 160) {
         const res = this.d.world.damageDoor(r.i, clamp(r.dmg, 0, 250), !!r.lock);
         this.d.emit({ k: "doorHit", i: r.i, x: r.x, y: r.y, z: r.z, dx: r.dx, dy: r.dy, dz: r.dz, frac: res.frac, broke: res.broke, lock: res.lock });
+        if (res.broke) this.d.emit({ k: "doorState", i: r.i, angle: 0, bashed: false, broken: true });
       }
     } else if (r.k === "vehHit") {
       // host owns hull HP: validate loosely (range + sane damage), then apply
       const v = this.d.vehicles[r.v];
       if (v && !v.exploded && a.pos.distanceTo(v.pos) < 320) {
         if (v.applyDamage(clamp(r.dmg, 0, 250))) this.explodeVehicle(r.v, a);
+      }
+    } else if (r.k === "tireHit") {
+      // host owns tire health: a pop broadcasts so every peer squashes the wheel
+      const v = this.d.vehicles[r.v];
+      const w = Math.round(r.w);
+      if (v && !v.exploded && w >= 0 && w <= 3 && a.pos.distanceTo(v.pos) < 320) {
+        if (v.damageTire(w, clamp(r.dmg, 0, 250))) {
+          v.tireWorld(w, this.tmpV);
+          this.d.emit({ k: "tirePop", v: r.v, w, x: this.tmpV.x, y: this.tmpV.y, z: this.tmpV.z });
+        }
       }
     } else if (r.k === "fieldUse") {
       this.useField(a);
@@ -491,6 +673,36 @@ export class Match {
       if (c && a.pos.distanceTo(this.tmpV.set(c.x, c.y + 0.3, c.z)) < 90) {
         c.hp -= clamp(r.dmg, 0, 200);
         if (c.hp <= 0) this.boomCrate(r.id, a.id);
+      }
+    } else if (r.k === "balloonHit") {
+      this.balloonDamaged(r.id, clamp(r.dmg, 0, 200));
+    } else if (r.k === "openCrate") {
+      const c = this.d.pickups.crates[r.id];
+      if (c && !c.open && a.alive && a.air === GROUND && a.veh < 0
+        && Math.hypot(a.pos.x - c.x, a.pos.z - c.z) <= 2.6 && Math.abs(a.pos.y - c.y) <= 2.2) {
+        this.openSupplyCrate(c, a);
+      }
+    } else if (r.k === "swapWep") {
+      const rec = this.groundWeps.get(r.id);
+      if (rec && a.alive && a.air === GROUND && a.veh < 0
+        && Math.hypot(a.pos.x - rec.x, a.pos.z - rec.z) <= 3.6 && Math.abs(a.pos.y - rec.y) <= 2.2) {
+        const oldW = a.weapon;
+        const oldAtts = this.lastAtts.get(`${a.id}:${oldW}`) ?? defaultAttachments(oldW);
+        const optics: string[] = ["iron", "reflex", "optic2x", "scope4x", "sniper8x"];
+        // the picked-up gun's attachments, sanitised against ITS weapon class
+        const given: WeaponAttachments = {
+          optic: optics.includes(r.atts[0]) && opticLegal(WEAPONS[rec.w], r.atts[0] as OpticSlot)
+            ? (r.atts[0] as OpticSlot) : defaultAttachments(rec.w).optic,
+          muzzle: r.atts[1] === "suppressor" || r.atts[1] === "compensator" ? r.atts[1] : "standard",
+          mag: r.atts[2] === "extended_mag" || r.atts[2] === "fast_hands" ? r.atts[2] : "standard",
+        };
+        this.groundWeps.delete(r.id);
+        this.d.emit({ k: "wepDel", id: r.id });
+        const fx = Math.sin(a.yaw), fz = Math.cos(a.yaw);
+        this.dropGroundWeapon(oldW, oldAtts, a.pos.x + fx * 1.1, a.pos.y, a.pos.z + fz * 1.1, false);
+        a.weapon = rec.w;
+        this.lastAtts.set(`${a.id}:${rec.w}`, given);
+        this.d.emit({ k: "wepGrant", id: a.id, w: rec.w, atts: [given.optic, given.muzzle, given.mag] });
       }
     } else if (r.k === "crateUse") {
       const c = this.munCrates.get(r.id);
@@ -502,6 +714,20 @@ export class Match {
       if (a.perk2 === "rapidmend") a.lastHurt = this.time - 6; // plate finished: regen bypass
     } else if (r.k === "airdrop") {
       a.wantDrop = 2;
+    }
+  }
+
+  /** Host-authoritative balloon canopy damage: 300 HP, smoke-pops, re-inflates after 45 s. */
+  private balloonDamaged(id: number, dmg: number) {
+    const b = this.d.world.balloons[id];
+    if (!b || !b.ready) return;
+    b.hp -= dmg;
+    this.d.emit({ k: "balloonDamage", id, dmg });
+    if (b.hp <= 0) {
+      b.hp = BALLOON_HP;
+      b.ready = false;
+      b.readyAt = this.time + BALLOON_REDEPLOY_S;
+      this.d.emit({ k: "balloonDestroy", id, readyAt: b.readyAt });
     }
   }
 
@@ -568,7 +794,6 @@ export class Match {
     if (!nearStation) return fail("No Buy Station here");
     const price = BUY_PRICES[item];
     if (a.cash < price) return fail("Not enough cash");
-    let redeployTarget: Actor | null = null;
     switch (item) {
       case "gasmask":
         if (a.gasMask >= 11) return fail("Gas mask already fitted");
@@ -576,18 +801,15 @@ export class Match {
       case "selfrevive":
         if (a.hasSelfRevive) return fail("Self-revive already carried");
         break;
-      case "counter":
-        if (a.counterT > 1) return fail("Counter-UAV already online");
+      case "counterdrone":
+        if (a.streak) return fail("Streak slot full - use it first");
         break;
       case "airstrike":
-        if (a.strikeHeld) return fail("Jet strike already equipped");
+        if (a.streak || a.strikeHeld) return fail("Streak slot full - use it first");
         break;
-      case "fieldup":
-        break; // any random charged upgrade is always valid
-      case "redeploy":
-        if (!this.d.setup.duos) return fail("Duos only");
-        redeployTarget = this.d.actors.find((o) => o !== a && o.teamId === a.teamId && !o.alive) ?? null;
-        if (!redeployTarget) return fail("No dead squadmate");
+      case "mortar":
+      case "loadout":
+        if (a.streak) return fail("Streak slot full - use it first");
         break;
       default:
         break;
@@ -596,17 +818,16 @@ export class Match {
     if (item === "gasmask") a.gasMask = 12;
     if (item === "selfrevive") a.hasSelfRevive = true;
     this.d.emit({ k: "buyGrant", id: a.id, item });
-    if (item === "airstrike") a.strikeHeld = true;
-    if (item === "fieldup") {
-      const kind = FIELD_KINDS[Math.floor(Math.random() * FIELD_KINDS.length)];
-      a.fieldKind = kind;
-      a.fieldCdT = 0;
-      this.d.emit({ k: "fieldGrant", id: a.id, kind });
+    if (item === "counterdrone") {
+      a.streak = "drone";
+      a.counterT = 0; // the retail drone replaces the old timed counter-UAV
     }
-    if (item === "redeploy" && redeployTarget) {
-      this.d.emit({ k: "flare", x: a.pos.x, y: a.pos.y + 2, z: a.pos.z });
-      this.respawnActor(redeployTarget);
+    if (item === "airstrike") {
+      a.streak = "jet";
+      a.strikeHeld = true;
     }
+    if (item === "mortar") a.streak = "mortar";
+    if (item === "loadout") a.streak = "loadout";
   }
 
   /* ------------------------------------------------- 1v1 Detention Arena
@@ -852,6 +1073,43 @@ export class Match {
   }
 
   /** Airstrike damage lands as the twin jets cross the corridor centre. */
+  /** Top solid surface at (x,z) searched from above `nearY` (roofs/terrain/slabs). */
+  private surfaceYAt(x: number, z: number, nearY: number): number {
+    const oy = nearY + 45;
+    const hit = this.d.world.raycastHit(this.tmpV3.set(x, oy, z), DOWN_DIR, 110, 0, true);
+    return hit ? oy - hit.t : this.d.world.getHeight(x, z);
+  }
+
+  /** True when solid geometry blocks the sky within `maxUp` above (x,y,z). */
+  private skyBlocked(x: number, y: number, z: number, maxUp: number): boolean {
+    return this.d.world.raycastHit(this.tmpV3.set(x, y + 0.5, z), UP_DIR, maxUp, 0, true) !== null;
+  }
+
+  /** bot freefall tops (host-side): same >9 m rule as human fall damage */
+  private readonly botFallTop = new Map<number, number>();
+
+  private applyBotFallDamage() {
+    for (const b of this.bots.values()) {
+      const ba = b.actor;
+      if (!ba.alive) {
+        this.botFallTop.delete(ba.id);
+        continue;
+      }
+      if (ba.air === FALL) {
+        const cur = this.botFallTop.get(ba.id);
+        if (cur === undefined || ba.pos.y > cur) this.botFallTop.set(ba.id, ba.pos.y);
+      } else if (ba.air === GROUND) {
+        const top = this.botFallTop.get(ba.id);
+        if (top === undefined) continue;
+        this.botFallTop.delete(ba.id);
+        const fallH = top - ba.pos.y;
+        if (fallH > 9) this.damage(ba, Math.min(150, Math.round((fallH - 9) * 9)), null, false, "Fall Damage", true);
+      } else {
+        this.botFallTop.delete(ba.id); // entering PLANE/CHUTE/ZIP: landing is exempt
+      }
+    }
+  }
+
   private applyAirstrikes(mt: number) {
     for (let i = this.strikes.length - 1; i >= 0; i--) {
       const s = this.strikes[i];
@@ -867,10 +1125,9 @@ export class Match {
         const dx = a.pos.x - s.x;
         const dz = a.pos.z - s.z;
         if (Math.abs(dx * fx + dz * fz) > 21 || Math.abs(dx * rx + dz * rz) > 4.5) continue;
-        const chest = a.point(1, this.tmpV);
-        const above = this.tmpV2.set(a.pos.x, a.pos.y + 45, a.pos.z);
-        if (!this.d.world.lineOfSight(above, chest)) continue; // indoors under a roof is safe
-        this.damage(a, 160, owner, false, "Precision Jet Strike", true);
+        // upward sky raycast from the target: roofs protect anyone indoors
+        if (this.skyBlocked(a.pos.x, a.pos.y, a.pos.z, Math.max(6, s.y + 42 - a.pos.y))) continue;
+        this.damage(a, 170, owner, false, "Precision Jet Strike", true);
       }
       for (let vi = 0; vi < this.d.vehicles.length; vi++) {
         const v = this.d.vehicles[vi];
@@ -878,11 +1135,64 @@ export class Match {
         const dx = v.pos.x - s.x;
         const dz = v.pos.z - s.z;
         if (Math.abs(dx * fx + dz * fz) > 21 || Math.abs(dx * rx + dz * rz) > 4.5) continue;
-        this.tmpV.set(v.pos.x, v.pos.y + 2.2, v.pos.z);
-        this.tmpV2.set(v.pos.x, v.pos.y + 45, v.pos.z);
-        if (!this.d.world.lineOfSight(this.tmpV2, this.tmpV)) continue;
-        if (v.applyDamage(350)) this.explodeVehicle(vi, owner);
+        if (this.skyBlocked(v.pos.x, v.pos.y, v.pos.z, Math.max(6, s.y + 42 - v.pos.y))) continue;
+        if (v.applyDamage(360)) this.explodeVehicle(vi, owner);
       }
+    }
+  }
+
+  private applyMortars(mt: number) {
+    for (let i = this.mortars.length - 1; i >= 0; i--) {
+      const m = this.mortars[i];
+      const owner = this.d.actors[m.owner] ?? null;
+      while (m.next < 18 && mt >= mortarImpactAt(m.at, m.next)) {
+        const off = m.offsets[m.next++];
+        const ix = m.x + off.dx, iz = m.z + off.dz;
+        const iy = this.surfaceYAt(ix, iz, m.y);
+        for (const a of this.d.actors) {
+          if (!a.alive || a.air === PLANE) continue;
+          const dx = a.pos.x - ix, dz = a.pos.z - iz;
+          const d = Math.hypot(dx, dz);
+          if (d > 6 || Math.abs(a.pos.y - iy) > 3.5) continue;
+          if (this.skyBlocked(a.pos.x, a.pos.y, a.pos.z, 10)) continue; // roof eats the shell
+          const dmg = d < 2.5 ? MORTAR_DMG : MORTAR_DMG - (MORTAR_DMG - 45) * ((d - 2.5) / 3.5);
+          this.damage(a, dmg, owner, false, "Cluster Mortar", true);
+        }
+        for (let vi = 0; vi < this.d.vehicles.length; vi++) {
+          const v = this.d.vehicles[vi];
+          if (v.exploded || Math.hypot(v.pos.x - ix, v.pos.z - iz) > 5 || Math.abs(v.pos.y - iy) > 3.5) continue;
+          if (this.skyBlocked(v.pos.x, v.pos.y, v.pos.z, 10)) continue;
+          if (v.applyDamage(MORTAR_VEH_DMG)) this.explodeVehicle(vi, owner);
+        }
+      }
+      if (m.next >= 18 && mt > m.at + MORTAR_LIFE_S + 1) this.mortars.splice(i, 1);
+    }
+  }
+
+  private applyLoadoutDrops(mt: number) {
+    for (let i = this.loadoutDrops.length - 1; i >= 0; i--) {
+      const d = this.loadoutDrops[i];
+      if (!d.landed && mt >= d.at + LOADOUT_DESCENT_S) {
+        d.landed = true;
+        this.d.emit({ k: "loadoutLanded", id: d.owner, x: d.x, y: d.y, z: d.z });
+        const owner = this.d.actors[d.owner] ?? null;
+        for (const a of this.d.actors) {
+          if (!a.alive || a.air === PLANE) continue;
+          if (Math.hypot(a.pos.x - d.x, a.pos.z - d.z) < 1.7 && Math.abs(a.pos.y - d.y) < 2.5) {
+            this.damage(a, LOADOUT_CRUSH_DMG, owner, false, "Loadout Drop", true);
+          }
+        }
+      }
+      if (mt > d.at + LOADOUT_DESCENT_S + 45) this.loadoutDrops.splice(i, 1);
+    }
+  }
+
+  private expireDrones(mt: number) {
+    for (const [id, d] of this.drones) {
+      if (mt - d.at <= DRONE_DUR) continue;
+      this.drones.delete(id);
+      const owner = this.d.actors[d.owner] ?? null;
+      if (owner && owner.droneId === id) owner.droneId = 0;
     }
   }
 
@@ -970,6 +1280,20 @@ export class Match {
 
   update(dt: number, mt: number) {
     this.time = mt;
+    // redeploy balloons re-inflate on the host clock
+    for (const b of this.d.world.balloons) {
+      if (!b.ready && this.time >= b.readyAt) {
+        b.ready = true;
+        b.hp = BALLOON_HP;
+      }
+    }
+    // ascenders/ziplines/balloon winches are loud: bots within 22 m investigate a fresh attach
+    for (const a of this.d.actors) {
+      if (a.zipActive && !this.zipHeard.has(a.id)) {
+        this.zipHeard.add(a.id);
+        for (const b of this.bots.values()) if (b.actor.pos.distanceTo(a.pos) < 22) b.hear(a.pos, 3);
+      } else if (!a.zipActive && this.zipHeard.has(a.id)) this.zipHeard.delete(a.id);
+    }
     const { world, zone, actors, cfg, pickups, emit } = this.d;
     const ctx: BotContext = {
       time: mt, mt, world, actors, zone: zone.current, plane: planeAt(this.d.setup.path, mt, this.plane), planeYaw: flightYaw(this.d.setup.path),
@@ -1031,6 +1355,10 @@ export class Match {
     this.updateRespawns(dt);
     this.duelTick(dt);
     this.applyAirstrikes(mt);
+    this.applyBotFallDamage();
+    this.applyMortars(mt);
+    this.applyLoadoutDrops(mt);
+    this.expireDrones(mt);
     const landing = mt > this.window[1];
     if (landing && zone.update(dt) === "shrink") {
       emit({ k: "say", title: "GAS CLOSING", sub: "Get inside the white circle", tone: "warn" });
@@ -1084,6 +1412,7 @@ export class Match {
           this.kill(a, null, false, "Bleed out");
           continue;
         }
+        a.reviveProg = Math.min(1, Math.max(0, a.revive / 5.5));
         const mate = actors.find((o) => o !== a && o.teamId === a.teamId && o.alive && !o.downed && o.air === GROUND && o.pos.distanceTo(a.pos) < 2.5);
         if (mate) {
           a.revive += dt;
@@ -1107,33 +1436,35 @@ export class Match {
       a.silentT = Math.max(0, a.silentT - dt);
       // HP regenerates after 5s out of combat (armor never does — plate up instead)
       if (!this.inArena(a) && mt - a.lastHurt > 5 && a.hp < 100) a.hp = Math.min(100, a.hp + 12 * dt);
-      if (a.bot) continue;
-      if (a.air !== GROUND || a.veh >= 0) continue;
-      // glowing supply crates pop their loot out when a fighter walks up to them
-      let crateOpened = false;
-      for (const crate of pickups.crates) {
-        if (crate.open) continue;
-        if (Math.hypot(crate.x - a.pos.x, crate.z - a.pos.z) > 2.1 || Math.abs(a.pos.y - crate.y) > 2.4) continue;
-        emit({ k: "crateOpen", id: crate.id, by: a.id });
-        pickups.openCrate(crate.id); // idempotent: the event handler applies it on every client too
-        const kinds: LootType[] = crate.gold ? ["plate", "ammo", "armor", "gasmask", "trophy", "fieldup", "scanner"] : ["plate", "ammo", "medkit"];
-        kinds.forEach((type, i) => {
-          const ang = crate.id * 1.7 + i * 1.9;
-          this.dropLoot(type, crate.x + Math.cos(ang) * 1.8, crate.z + Math.sin(ang) * 1.8, true);
-        });
-        this.dropLoot("cash", crate.x + rand(-2, 2), crate.z + rand(-2, 2), true, crate.gold ? 1200 : 500);
-        this.reduceRespawn(a.teamId, RESURGENCE_CRATE_BONUS, a.id);
-        crateOpened = true;
-        break;
+      if (a.bot) {
+        // bots crack supply crates they walk up to; humans press F (openCrate req)
+        if (a.air === GROUND && a.veh < 0) {
+          for (const crate of pickups.crates) {
+            if (crate.open) continue;
+            if (Math.hypot(crate.x - a.pos.x, crate.z - a.pos.z) > 2.4 || Math.abs(a.pos.y - crate.y) > 2.2) continue;
+            this.openSupplyCrate(crate, a);
+            break;
+          }
+        }
+        continue;
       }
-      if (crateOpened) continue;
+      if (a.air !== GROUND || a.veh >= 0) continue;
       for (const [id, item] of pickups.items) {
         const p = item.obj.position;
         const magnet = a.speed > 6 ? 1.8 : 1.2; // sprinting magnet-pickup for back-to-back plate-ups
         if (Math.hypot(p.x - a.pos.x, p.z - a.pos.z) > magnet || Math.abs(p.y - a.pos.y) > 1.6) continue;
         if ((item.type === "armor" && a.armor >= MAX_ARMOR) || (item.type === "helmet" && a.helmet) || (item.type === "gasmask" && a.gasMask >= 12)) continue;
+        if (item.type === "selfrevive" && a.hasSelfRevive) continue;
+        if ((item.type === "strike" || item.type === "mortar" || item.type === "drone" || item.type === "loadout") && a.streak) continue;
         if (item.type === "armor") a.armor = Math.min(MAX_ARMOR, a.armor + PLATE_ARMOR);
         if (item.type === "helmet") a.helmet = true;
+        if (item.type === "selfrevive") a.hasSelfRevive = true;
+        if (item.type === "strike") {
+          a.strikeHeld = true;
+          a.streak = "jet";
+        } else if (item.type === "mortar") a.streak = "mortar";
+        else if (item.type === "drone") a.streak = "drone";
+        else if (item.type === "loadout") a.streak = "loadout";
         if (item.type === "gasmask") a.gasMask = 12; // auto-equip, fresh filter
         const loot = item.type;
         if (loot === "fieldup") {
@@ -1358,7 +1689,11 @@ export class Match {
       mt,
       a: this.d.actors.map((a) => a.pack(mt)),
       z: [z.current.x, z.current.z, z.current.r, z.next.x, z.next.z, z.next.r, z.shrinking ? 1 : 0, z.finished ? 1 : 0, Math.max(0, z.timer)],
-      v: this.d.vehicles.map((v) => [v.pos.x, v.pos.z, v.yaw, v.driverId, v.speed, Math.round(v.pos.y * 100) / 100, Math.round(v.hp), Math.round(v.fuel)]),
+      v: this.d.vehicles.map((v) => [
+        v.pos.x, v.pos.z, v.yaw, v.driverId, v.speed, Math.round(v.pos.y * 100) / 100, Math.round(v.hp), Math.round(v.fuel),
+        Math.round(v.tireHp[0]), Math.round(v.tireHp[1]), Math.round(v.tireHp[2]), Math.round(v.tireHp[3]),
+        (v.flat[0] ? 1 : 0) | (v.flat[1] ? 2 : 0) | (v.flat[2] ? 4 : 0) | (v.flat[3] ? 8 : 0),
+      ]),
       d: this.d.world.doors.map((d) => this.d.world.doorFlag(d)),
     };
   }
