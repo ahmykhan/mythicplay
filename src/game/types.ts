@@ -78,7 +78,13 @@ export type Ev =
   | { k: "knock"; id: number; x: number; y: number; z: number }
   | { k: "buyGrant"; id: number; item: BuyItemId }
   | { k: "buyFail"; id: number; item: BuyItemId; reason: string }
-  | { k: "airstrike"; id: number; x: number; z: number; yaw: number; at: number }
+  | { k: "airstrike"; id: number; x: number; y: number; z: number; yaw: number; at: number }
+  | { k: "mortarStrike"; id: number; x: number; y: number; z: number; at: number }
+  | { k: "loadoutDrop"; id: number; x: number; y: number; z: number; at: number }
+  | { k: "loadoutLanded"; id: number; x: number; y: number; z: number }
+  | { k: "droneLaunched"; id: number; owner: number; x: number; y: number; z: number; at: number }
+  | { k: "droneDestroyed"; id: number; x: number; y: number; z: number; by: number }
+  | { k: "radioBanner"; id: number; text: string }
   | { k: "flare"; x: number; y: number; z: number; yel?: boolean }
   | { k: "contractPaid"; id: number; amt: number; plates: number }
   | { k: "arenaStart"; id: number; bot: number; idx: number; weapon: WeaponId; nade: "frag" | "flash"; x: number; z: number; yaw: number; at: number }
@@ -121,7 +127,11 @@ export type Req =
   | { k: "crateUse"; id: number }
   | { k: "mend" }
   | { k: "buy"; item: BuyItemId; x?: number; z?: number; yaw?: number }
-  | { k: "strikeCall"; x: number; z: number; yaw: number }
+  | { k: "strikeCall"; x: number; y: number; z: number; yaw: number }
+  | { k: "mortarCall"; x: number; y: number; z: number }
+  | { k: "loadoutCall"; x: number; y: number; z: number }
+  | { k: "droneLaunch" }
+  | { k: "droneHit"; id: number; dmg: number }
   | { k: "contractPay"; amt: number; plates: number }
   | { k: "contractFlare"; x: number; y: number; z: number }
   | { k: "trophy"; x: number; y: number; z: number; veh: number }

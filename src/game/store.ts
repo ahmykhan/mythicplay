@@ -2,6 +2,7 @@ import type { Profile } from "./accounts";
 import type { OpticId, WeaponId } from "./config";
 import type { FriendEntry } from "./friends";
 import type { Loadout } from "./loadout";
+import type { StreakId } from "./killstreaks";
 import type { FriendPresenceState, LobbyPlayer, MatchMode, Nade, TacticalId } from "./types";
 
 export type Phase = "auth" | "menu" | "lobby" | "playing" | "paused" | "results";
@@ -283,6 +284,20 @@ export interface HudState {
   uavCharges: number;
   /** Precision Jet Strike: equipped charges held + airspace cooldown seconds */
   strikeHeld: number;
+  /** slot-5 streak held by the local player (null = none) */
+  streak: StreakId | null;
+  /** binocular lock state: "none" | "range" | "locked" | "sky" */
+  binocState: "none" | "range" | "locked" | "sky";
+  /** active radio banner + its expiry (match time) */
+  banner: { text: string; until: number } | null;
+  /** Tactical Loadout Drop picker overlay open (F at a landed crate) */
+  loadoutPicker: boolean;
+  /** standing at a landed Tactical Loadout crate (F opens the picker) */
+  nearLoadoutCrate: boolean;
+  /** enemy counter-drone jamming this player's radar */
+  radarJammed: boolean;
+  /** counter-radar drone currently active (any owner) */
+  droneActive: boolean;
   strikeCd: number;
   /** designator binoculars raised + rangefinder distance (m) */
   binoc: boolean;

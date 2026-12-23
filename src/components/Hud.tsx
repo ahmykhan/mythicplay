@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { BUY_MENU, BUY_PRICES, OPTICS, WEAPONS, type BuyItemId } from "../game/config";
+import { STREAK_INFO } from "../game/killstreaks";
 import type { Game } from "../game/engine";
 import type { HudState } from "../game/store";
 import { cn } from "../utils/cn";
@@ -95,9 +96,10 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
       case "gasmask": return hud.gasMask >= 11 ? "FITTED" : null;
       case "selfrevive": return hud.hasSelfRevive ? "CARRIED" : null;
       case "uav": return hud.uavCharges >= 3 ? "MAX STACK" : null;
-      case "airstrike": return hud.strikeHeld > 0 ? "EQUIPPED — PRESS 5" : null;
-      case "counter": return hud.counterActive ? "ONLINE" : null;
-      case "redeploy": return !hud.duos ? "DUOS ONLY" : !hud.redeployReady ? "NO DEAD SQUADMATE" : null;
+      case "airstrike": return hud.streak === "jet" ? "EQUIPPED - PRESS 5" : hud.streak ? "SLOT FULL" : null;
+      case "counterdrone": return hud.droneActive ? "DRONE ONLINE" : hud.streak ? "SLOT FULL" : null;
+      case "mortar": return hud.streak ? "SLOT FULL" : null;
+      case "loadout": return hud.streak ? "SLOT FULL" : null;
       default: return null;
     }
   };
@@ -326,31 +328,86 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
       )}
       {hud.inGas && <div className="gas-vignette" />}
       {hud.lowHp > 0 && <div className="lowhp-vignette" style={{ opacity: hud.lowHp }} />}
-      {/* designator binoculars: green rangefinder reticle */}
-      {hud.binoc && hud.phase === "playing" && (
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-          <div className="relative h-44 w-44 rounded-full border-2 border-emerald-300/80 shadow-[inset_0_0_36px_rgba(52,255,140,0.22)]">
-            <div className="absolute left-1/2 top-1 h-3 w-0.5 -translate-x-1/2 bg-emerald-300/90" />
-            <div className="absolute bottom-1 left-1/2 h-3 w-0.5 -translate-x-1/2 bg-emerald-300/90" />
-            <div className="absolute left-1 top-1/2 h-0.5 w-3 -translate-y-1/2 bg-emerald-300/90" />
-            <div className="absolute right-1 top-1/2 h-0.5 w-3 -translate-y-1/2 bg-emerald-300/90" />
-            <div className="absolute left-1/2 top-1/2 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-emerald-300" />
+      {/* designator binoculars: rangefinder reticle with lock states */}
+      {hud.binoc && hud.phase === "playing" && (() => {
+        const sky = hud.binocState === "sky";
+        const locked = hud.binocState === "locked";
+        const ringCls = sky
+          ? "border-red-400/90 shadow-[inset_0_0_36px_rgba(255,60,40,0.28)]"
+          : locked
+            ? "border-emerald-300/90 shadow-[inset_0_0_36px_rgba(52,255,140,0.22)]"
+            : "border-amber-300/80 shadow-[inset_0_0_36px_rgba(255,200,80,0.18)]";
+        const tickCls = sky ? "bg-red-300/90" : locked ? "bg-emerald-300/90" : "bg-amber-300/90";
+        const textCls = sky ? "text-red-300" : locked ? "text-emerald-300" : "text-amber-300";
+        const label =
+          hud.strikeCd > 0
+            ? `AIRSPACE COOLDOWN ${hud.strikeCd}S`
+            : sky
+              ? "OUT OF RANGE - AIM AT A SURFACE"
+              : hud.streak === "mortar"
+                ? `CLUSTER MORTAR - CLICK TO MARK - ${hud.binocDist}M`
+                : locked
+                  ? `TARGET LOCKED - ${hud.binocDist}M - CLICK TO FIRE`
+                  : `PRECISION JET STRIKE - ${hud.binocDist}M - CLICK TO LOCK`;
+        return (
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+            <div className={`relative h-44 w-44 rounded-full border-2 ${ringCls}`}>
+              <div className={`absolute left-1/2 top-1 h-3 w-0.5 -translate-x-1/2 ${tickCls}`} />
+              <div className={`absolute left-1/2 top-1 h-3 w-0.5 -translate-x-1/2 ${tickCls}`} />
+              <div className={`absolute bottom-1 left-1/2 h-3 w-0.5 -translate-x-1/2 ${tickCls}`} />
+              <div className={`absolute left-1 top-1/2 h-0.5 w-3 -translate-y-1/2 ${tickCls}`} />
+              <div className={`absolute right-1 top-1/2 h-0.5 w-3 -translate-y-1/2 ${tickCls}`} />
+              <div className={`absolute left-1/2 top-1/2 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full ${tickCls}`} />
+            </div>
+            <div className={`text-shadow absolute left-1/2 top-[calc(50%+104px)] -translate-x-1/2 whitespace-nowrap font-display text-lg tracking-widest ${textCls}`}>
+              {label}
+            </div>
           </div>
-          <div className="text-shadow absolute left-1/2 top-[calc(50%+104px)] -translate-x-1/2 whitespace-nowrap font-display text-lg tracking-widest text-emerald-300">
-            {hud.strikeCd > 0 ? `AIRSPACE COOLDOWN ${hud.strikeCd}S` : `PRECISION JET STRIKE — CLICK TO LOCK · ${hud.binocDist}M`}
-          </div>
+        );
+      })()}
+
+      {/* strike radio banner (squelch-prefaced confirmation) */}
+      {hud.banner && hud.phase === "playing" && (
+        <div className="pointer-events-none absolute left-1/2 top-[15%] -translate-x-1/2 whitespace-nowrap rounded-sm border border-emerald-300/70 bg-black/70 px-3 py-1 shadow-[0_0_18px_rgba(60,255,150,0.25)]">
+          <span className="font-display text-sm tracking-widest text-emerald-200">{hud.banner.text}</span>
         </div>
       )}
 
-      {/* jet-strike equipment chip + Buy Station prompt */}
-      {hud.phase === "playing" && !hud.binoc && hud.strikeHeld > 0 && (
-        <div className="text-shadow absolute bottom-[21%] left-1/2 -translate-x-1/2 whitespace-nowrap rounded-sm border border-emerald-300/50 bg-black/55 px-2 py-0.5 text-xs font-bold tracking-widest text-emerald-200">
-          [5] JET STRIKE READY
+      {/* enemy counter-radar jam: friendlies stay, hostiles go dark */}
+      {hud.radarJammed && hud.phase === "playing" && (
+        <div className="pointer-events-none absolute left-1/2 top-[7.5%] -translate-x-1/2 animate-pulse whitespace-nowrap rounded-sm border border-red-400/80 bg-black/70 px-3 py-1">
+          <span className="font-display text-sm tracking-widest text-red-300">RADAR JAMMED</span>
+        </div>
+      )}
+
+      {/* slot-5 streak chip, bottom-right */}
+      {hud.phase === "playing" && !hud.binoc && hud.streak && (
+        <div className={`text-shadow absolute bottom-[21%] right-[7%] flex items-center gap-2 whitespace-nowrap rounded-sm border bg-black/60 px-2.5 py-1 text-xs font-bold tracking-widest ${
+          hud.streak === "jet"
+            ? "border-amber-300/70 text-amber-200"
+            : hud.streak === "mortar"
+              ? "border-orange-400/70 text-orange-200"
+              : hud.streak === "loadout"
+                ? "border-teal-300/70 text-teal-200"
+                : "border-cyan-300/70 text-cyan-200"
+        }`}>
+          <span className="rounded bg-white/15 px-1.5 py-0.5">5</span>
+          <span>{STREAK_INFO[hud.streak].name}</span>
+          {(hud.streak === "jet" || hud.streak === "mortar") && hud.strikeCd > 0 ? (
+            <span className="text-orange-300">CD {hud.strikeCd}S</span>
+          ) : (
+            <span className="text-emerald-300">READY</span>
+          )}
         </div>
       )}
       {hud.phase === "playing" && hud.nearCrate && !hud.buyOpen && (
         <div className="text-shadow absolute bottom-[29%] left-1/2 -translate-x-1/2 whitespace-nowrap rounded-sm border border-[#35d8f2]/60 bg-black/55 px-2 py-0.5 text-xs font-bold tracking-widest text-[#9beaff]">
           [F] MUNITIONS CRATE — REFILL
+        </div>
+      )}
+      {hud.phase === "playing" && hud.nearLoadoutCrate && !hud.loadoutPicker && (
+        <div className="text-shadow absolute bottom-[25%] left-1/2 -translate-x-1/2 whitespace-nowrap rounded-sm border border-teal-300/60 bg-black/55 px-2 py-0.5 text-xs font-bold tracking-widest text-teal-200">
+          [F] LOADOUT DROP - CHOOSE KIT
         </div>
       )}
       {hud.phase === "playing" && hud.buyNear >= 0 && !hud.buyOpen && (
@@ -509,7 +566,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
             </ul>
           )}
           {hud.uavActive && <div className="mt-1 rounded-sm bg-[#0d3b22]/80 px-2 py-0.5 text-xs font-bold tracking-widest text-[#7dffb0]">{hud.advancedUav ? "ADVANCED UAV" : "UAV ONLINE"}</div>}
-          {hud.counterActive && <div className="mt-1 rounded-sm bg-[#3b1d0d]/80 px-2 py-0.5 text-xs font-bold tracking-widest text-[#ffb45a]">COUNTER-UAV</div>}
+          {hud.droneActive && <div className="mt-1 rounded-sm bg-[#3b1d0d]/80 px-2 py-0.5 text-xs font-bold tracking-widest text-[#ffb45a]">COUNTER-RADAR ACTIVE</div>}
           {hud.stimActive && <div className="rounded-sm bg-[#07303b]/80 px-2 py-0.5 text-xs font-bold tracking-widest text-[#4df3ff]">STIM SURGE</div>}
           {hud.spectating && <div className="mt-1 rounded-sm bg-black/55 px-2 py-0.5 text-xs font-bold tracking-widest text-[#2ee6ff]">SPECTATING {hud.spectating}</div>}
         </div>
@@ -925,7 +982,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
                 >
                   <span>
                     <span className="block text-sm font-bold text-white">
-                      {i < 6 && <span className="mr-1.5 inline-block rounded bg-emerald-300/20 px-1 text-[10px] font-bold text-emerald-200">[{i + 1}]</span>}
+                      {i < 9 && <span className="mr-1.5 inline-block rounded bg-emerald-300/20 px-1 text-[10px] font-bold text-emerald-200">[{i + 1}]</span>}
                       {item.label}
                     </span>
                     <span className="block text-[11px] font-semibold text-white/55">{item.desc}{why ? ` · ${why}` : ""}</span>
@@ -935,7 +992,39 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
               );
             })}
           </div>
-          <div className="mt-2 text-[11px] font-bold tracking-widest text-white/45">1–6 QUICK BUY · F / ESC TO CLOSE</div>
+          <div className="mt-2 text-[11px] font-bold tracking-widest text-white/45">1-9 QUICK BUY - F / ESC TO CLOSE</div>
+        </div>
+      )}
+
+      {hud.loadoutPicker && hud.phase === "playing" && (
+        <div className="pointer-events-auto absolute left-1/2 top-1/2 w-[min(380px,92vw)] -translate-x-1/2 -translate-y-1/2 border border-teal-300/60 bg-black/90 p-3 shadow-2xl">
+          <div className="flex items-baseline justify-between">
+            <span className="font-display text-xl tracking-wider text-[#35e8c8]">LOADOUT DROP</span>
+            <span className="text-[11px] font-bold tracking-widest text-white/60">CHOOSE A SAVED KIT</span>
+          </div>
+          <div className="mt-2 space-y-1">
+            {[0, 1, 2].map((i) => {
+              const slot = hud.loadout?.customSlots?.[i];
+              return (
+                <button
+                  key={i}
+                  type="button"
+                  disabled={!slot}
+                  onClick={() => game.applyLoadoutSlot(i)}
+                  className="flex w-full items-center justify-between gap-2 border border-white/15 bg-white/5 px-2 py-1.5 text-left transition-colors hover:border-teal-300/70 disabled:opacity-40"
+                >
+                  <span>
+                    <span className="block text-sm font-bold text-white">{slot ? slot.name : `SLOT ${i + 1} - EMPTY`}</span>
+                    <span className="block text-[11px] font-semibold text-white/55">
+                      {slot ? `${WEAPONS[slot.primary].name} + ${WEAPONS[slot.secondary].name} - full ammo` : "Save kits in the lobby Gunsmith"}
+                    </span>
+                  </span>
+                  <span className="font-bold text-teal-300">{slot ? "EQUIP" : "-"}</span>
+                </button>
+              );
+            })}
+          </div>
+          <div className="mt-2 text-[11px] font-bold tracking-widest text-white/45">CLICK TO EQUIP - F / ESC TO CLOSE</div>
         </div>
       )}
 

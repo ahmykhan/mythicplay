@@ -101,6 +101,12 @@ export interface MapData {
   contractTerminal?: { x: number; z: number } | null;
   /** next circle revealed by INTEL RECON: gold dashed instead of white */
   nextReveal?: boolean;
+  /** live streak icons: 0 jet (with heading), 1 mortar danger zone, 2 loadout crate */
+  streakIcons?: { kind: number; x: number; z: number; yaw: number }[];
+  /** counter-radar drones aloft (mine = owned by the local player) */
+  drones?: { x: number; z: number; mine: boolean }[];
+  /** enemy counter-drone jamming: static over the map, no foe icons */
+  jammed?: boolean;
   stations?: { x: number; z: number }[];
   /** an enemy Counter-UAV is scrambling this minimap (compass stays readable) */
   scrambled?: boolean;
@@ -331,6 +337,84 @@ export function drawMinimap(canvas: HTMLCanvasElement, d: MapData, full: boolean
     }
   }
 
+  // live streak icons: jets (heading triangles), mortar danger zone, loadout crate
+  if (d.streakIcons) {
+    const t = d.time ?? 0;
+    for (const ic of d.streakIcons) {
+      const x = sx(ic.x);
+      const y = sy(ic.z);
+      if (ic.kind === 1) {
+        const r = Math.max(4, 16 * s);
+        if (x < -r || y < -r || x > w + r || y > h + r) continue;
+        const pulse = 0.55 + 0.3 * Math.sin(t * 7);
+        g.fillStyle = `rgba(255,60,40,${0.10 * pulse + 0.05})`;
+        g.beginPath();
+        g.arc(x, y, r, 0, Math.PI * 2);
+        g.fill();
+        g.strokeStyle = `rgba(255,70,45,${pulse})`;
+        g.lineWidth = 2;
+        g.stroke();
+        g.fillStyle = "#ff5040";
+        g.beginPath();
+        g.arc(x, y, 3, 0, Math.PI * 2);
+        g.fill();
+      } else if (ic.kind === 2) {
+        if (x < -12 || y < -12 || x > w + 12 || y > h + 12) continue;
+        const blink = 0.6 + 0.4 * Math.sin(t * 5);
+        g.save();
+        g.translate(x, y);
+        g.rotate(Math.PI / 4);
+        g.fillStyle = `rgba(53,232,200,${blink})`;
+        const r2 = full ? 6 : 7;
+        g.fillRect(-r2 / 1.4, -r2 / 1.4, r2 * 1.4, r2 * 1.4);
+        g.strokeStyle = "#0b2e28";
+        g.lineWidth = 1;
+        g.strokeRect(-r2 / 1.4, -r2 / 1.4, r2 * 1.4, r2 * 1.4);
+        g.restore();
+      } else {
+        if (x < -14 || y < -14 || x > w + 14 || y > h + 14) continue;
+        g.save();
+        g.translate(x, y);
+        g.rotate(-ic.yaw);
+        g.fillStyle = "#ffb52e";
+        g.beginPath();
+        g.moveTo(0, -8);
+        g.lineTo(5.4, 6);
+        g.lineTo(0, 2.6);
+        g.lineTo(-5.4, 6);
+        g.closePath();
+        g.fill();
+        g.strokeStyle = "#3a2400";
+        g.lineWidth = 1;
+        g.stroke();
+        g.restore();
+      }
+    }
+  }
+
+  // counter-radar drones aloft: twin-rotor diamond (cyan mine, orange rival)
+  if (d.drones) {
+    for (const dr of d.drones) {
+      const x = sx(dr.x);
+      const y = sy(dr.z);
+      if (x < -10 || y < -10 || x > w + 10 || y > h + 10) continue;
+      g.save();
+      g.translate(x, y);
+      g.fillStyle = dr.mine ? "#53d8ff" : "#ff8a3a";
+      g.beginPath();
+      g.moveTo(0, -5);
+      g.lineTo(5, 0);
+      g.lineTo(0, 5);
+      g.lineTo(-5, 0);
+      g.closePath();
+      g.fill();
+      g.strokeStyle = "rgba(0,0,0,0.6)";
+      g.lineWidth = 1;
+      g.stroke();
+      g.restore();
+    }
+  }
+
   if (d.stations) {
     // supply-cart glyph on a dark green chip (both maps share this pass)
     const cart = new Path2D(CART_PATH);
@@ -444,7 +528,7 @@ export function drawMinimap(canvas: HTMLCanvasElement, d: MapData, full: boolean
     g.beginPath();
     g.arc(w / 2, h / 2, R, 0, Math.PI * 2);
     g.stroke();
-    for (const f of d.foes) {
+    for (const f of d.jammed ? [] : d.foes) {
       const x = sx(f.x);
       const y = sy(f.z);
       if (x < -8 || x > w + 8 || y < -8 || y > h + 8) continue;
@@ -483,9 +567,9 @@ export function drawMinimap(canvas: HTMLCanvasElement, d: MapData, full: boolean
   if (d.scrambled) {
     // Counter-UAV static: enemy returns smear into noise, friendlies stay put
     const t = d.time ?? 0;
-    g.fillStyle = "rgba(10,14,10,0.35)";
+    g.fillStyle = d.jammed ? "rgba(8,10,12,0.55)" : "rgba(10,14,10,0.35)";
     g.fillRect(0, 0, w, h);
-    for (let i = 0; i < 90; i++) {
+    for (let i = 0; i < (d.jammed ? 170 : 90); i++) {
       const px = (Math.abs(Math.sin(i * 12.9898 + t * 7.3)) * 43758.5453) % 1;
       const py = (Math.abs(Math.sin(i * 78.233 + t * 5.1)) * 12543.21) % 1;
       g.globalAlpha = 0.25 + 0.5 * Math.abs(Math.sin(i * 3.7 + t * 9));
@@ -496,7 +580,7 @@ export function drawMinimap(canvas: HTMLCanvasElement, d: MapData, full: boolean
     g.fillStyle = "#ff8a5e";
     g.font = "800 11px sans-serif";
     g.textAlign = "center";
-    g.fillText("COUNTER-UAV", w / 2, 14);
+    g.fillText(d.jammed ? "RADAR JAMMED" : "COUNTER-UAV", w / 2, 14);
   }
 
   g.strokeStyle = "#fff";

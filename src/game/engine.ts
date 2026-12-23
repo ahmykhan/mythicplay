@@ -11,7 +11,7 @@ import { InfilDirector } from "./infil";
 import { friendKey, friendTag, PresenceService, roomInviteLink, type FriendEntry } from "./friends";
 import { drawCompass, drawGasHaze, drawGasMask, drawMinimap, drawVehicleHud, type MapData } from "./hudDraw";
 import { Input, type Action } from "./input";
-import { loadLoadout, saveLoadout, type Loadout } from "./loadout";
+import { applyCustomSlot, loadLoadout, saveLoadout, type Loadout } from "./loadout";
 import { LocalPlayer, type LocalFrame } from "./local";
 import { Match, flashDuration } from "./match";
 import { createContractRadio, createMunitionsCrate, createPlane, createPod, createUplinkTerminal, LOOT_COLORS, type MunitionsCrate, type PodDevice } from "./models";
@@ -183,6 +183,8 @@ export class Game {
   private winner: string | null = null;
   private mapOpen = false;
   private buyOpen = false;
+  private loadoutPickerOpen = false;
+  private banner: { text: string; until: number } | null = null;
   private buyStationIdx = -1;
   private buyNearIdx = -1;
   private readonly radios: { x: number; z: number; beacon: THREE.Mesh; phase: number }[] = [];
@@ -261,7 +263,7 @@ export class Game {
       online: "off", busy: false, roomCode: "", lobby: [], myId: 0, lobbyMode: "ffa", botCount: 10, ping: 0,
       voiceOn: false, voiceError: null, voiceChannel: "all", voiceTalking: false, voicePeers: [],
       friends: [], friendsBusy: false, friendInvite: null, joinCode: roomCodeFromUrl(),
-      mode: "campaign", level: 1, themeName: "", score: 0, kills: 0, alive: 0, teamsAlive: 0, health: 100, armor: 0, armorAbs: 0, plateFlash: 0, uavActive: false, stimActive: false, stims: 0, uavCharges: 0, cash: 0, gasMask: 0, hasSelfRevive: false, counterActive: false, strikeHeld: 0, strikeCd: 0, binoc: false, binocDist: 0, contractKind: "", contractT: 0, contractBars: 0, contractProg: -1, buyNear: -1, advancedUav: false, uavStack: 0, trophies: 1, perk1: "", perk2: "", perk3: "", fieldKind: "silent", fieldFrac: 1, silentT: 0, scannerBat: 1, nearCrate: false, scannerUp: false, buyOpen: false, buyStation: "", duos: false, redeployReady: false, respawnIn: -1, stamina: 1, armorBreakAt: 0, inGas: false, helmet: false,
+      mode: "campaign", level: 1, themeName: "", score: 0, kills: 0, alive: 0, teamsAlive: 0, health: 100, armor: 0, armorAbs: 0, plateFlash: 0, uavActive: false, stimActive: false, stims: 0, uavCharges: 0, cash: 0, gasMask: 0, hasSelfRevive: false, counterActive: false, strikeHeld: 0, streak: null, binocState: "none", banner: null, radarJammed: false, droneActive: false, loadoutPicker: false, nearLoadoutCrate: false, strikeCd: 0, binoc: false, binocDist: 0, contractKind: "", contractT: 0, contractBars: 0, contractProg: -1, buyNear: -1, advancedUav: false, uavStack: 0, trophies: 1, perk1: "", perk2: "", perk3: "", fieldKind: "silent", fieldFrac: 1, silentT: 0, scannerBat: 1, nearCrate: false, scannerUp: false, buyOpen: false, buyStation: "", duos: false, redeployReady: false, respawnIn: -1, stamina: 1, armorBreakAt: 0, inGas: false, helmet: false,
       medkits: 0, frags: 0, smokes: 0, molotovs: 0, flashes: 0, knives: 0, knifeInv: 0, flash: 0, infilStage: 0, inPlane: 0, fallSpeed: 0, airDive: 0, lethal: "frag", tactical: "smoke", weapon: "rifle", arsenal: [], reload: -1, heal: -1, scoped: false, optic: "reddot", scopeK: 0, scopeSwayX: 0, scopeSwayY: 0, aimK: 0,
       aiming: false, stance: 0, lean: 0, air: GROUND, altitude: 0, canJump: false, vehicle: null, speed: 0,
       sliding: false, sprintLock: false, buyPrompt: false,
@@ -308,11 +310,23 @@ export class Game {
       sendHit: (victim, part, x, y, z) => this.request({ k: "knifeHit", victim, part, x, y, z }),
     });
     this.knives.setPodHook((pos, owner) => this.tryPodIntercept(pos, owner, "knife"));
-    this.pickups.onStrikeBoom = (x, z) => {
+    this.pickups.onStrikeBoom = (owner, x, z) => {
       const d = Math.hypot(x - this.camera.position.x, z - this.camera.position.z);
-      const vol = clamp(1 - d / 160, 0.05, 1);
-      this.audio.airstrikeBrrrt(vol, this.panTo(x, z), d);
-      if (this.local) this.local.shake = Math.max(this.local.shake, clamp(1 - d / 32, 0, 0.9));
+      const mine = this.local !== null && owner === this.local.me.id;
+      const vol = mine ? 1 : clamp(1 - d / 260, 0.25, 1);
+      this.audio.airstrikeBrrrt(vol, this.panTo(x, z), mine ? 0 : d);
+      if (this.local) this.local.shake = Math.max(this.local.shake, clamp(1 - d / 65, 0, 0.9) * (mine ? 1 : 0.8));
+    };
+    this.pickups.onMortarWhistle = (owner, x, y, z) => {
+      const d = Math.hypot(x - this.camera.position.x, y - this.camera.position.y, z - this.camera.position.z);
+      const mine = this.local !== null && owner === this.local.me.id;
+      this.audio.mortarWhistle(mine ? 0.95 : clamp(1 - d / 320, 0.22, 1), this.panTo(x, z), mine ? 0 : d);
+    };
+    this.pickups.onMortarImpact = (owner, x, y, z) => {
+      const d = Math.hypot(x - this.camera.position.x, y - this.camera.position.y, z - this.camera.position.z);
+      const mine = this.local !== null && owner === this.local.me.id;
+      this.audio.mortarImpact(mine ? 1 : clamp(1 - d / 280, 0.3, 1), this.panTo(x, z), mine ? 0 : d);
+      if (this.local) this.local.shake = Math.max(this.local.shake, clamp(1 - d / 42, 0, 0.7));
     };
     // Tactical Contracts: 8 amber radios across the POIs + the intel uplink terminal
     for (const spot of contractRadioSpots(this.world.pois)) {
@@ -701,6 +715,9 @@ export class Game {
     this.local = null;
     this.setup = null;
     this.pickups.reset();
+    this.loadoutPickerOpen = false;
+    this.banner = null;
+    this.store.set({ loadoutPicker: false, banner: null });
     for (const p of this.pods.values()) this.disposeGroup(p.dev.group);
     this.pods.clear();
     for (const c of this.munCrates.values()) this.disposeGroup(c.dev.group);
@@ -1356,7 +1373,41 @@ export class Game {
     this.store.set({ buyOpen: open, buyStation: open && idx >= 0 ? BUY_STATIONS[idx].name : "" });
   }
 
+  private setLoadoutPicker(open: boolean) {
+    this.loadoutPickerOpen = open;
+    if (open) {
+      this.input.exitLock();
+      this.audio.swap();
+    } else if (!this.store.get().touch) {
+      this.input.requestLock();
+    }
+    this.store.set({ loadoutPicker: open });
+  }
+
+  /** Picker choice: swap the local kit to a saved Custom Loadout, consume the crate. */
+  applyLoadoutSlot(i: number) {
+    const local = this.local;
+    const saved = this.loadout.customSlots[i];
+    if (!local || !saved || !this.loadoutPickerOpen) return;
+    local.applyLoadoutFull(applyCustomSlot(this.loadout, saved));
+    this.pickups.takeStreakCrate();
+    this.setLoadoutPicker(false);
+    this.pushPop(`LOADOUT EQUIPPED \u2014 ${saved.name}`, "info");
+  }
+
   /** Menu click: guests spend optimistically, the host re-validates (buyFail refunds). */
+  /** True while an enemy Counter-Radar Drone is jamming this player's radar. */
+  private enemyDroneJamming(): boolean {
+    const me = this.local?.me;
+    if (!me) return false;
+    for (const d of this.pickups.drones.values()) {
+      if (d.owner === me.id) continue;
+      const oa = this.actors[d.owner];
+      if (!oa || oa.teamId !== me.teamId) return true;
+    }
+    return false;
+  }
+
   buyItem(item: BuyItemId) {
     const local = this.local;
     if (!local || !this.buyOpen) return;
@@ -1372,7 +1423,6 @@ export class Game {
       me.cash -= price;
     }
     this.request({ k: "buy", item });
-    if (item === "redeploy") this.setBuyOpen(false);
   }
 
   /** Munitions Crate at a bullet endpoint (izquierda→right AABB around the box). */
@@ -1866,7 +1916,7 @@ export class Game {
         }
         break;
       case "airstrike": {
-        this.pickups.callAirstrike(e.id, e.x, e.z, e.yaw, e.at);
+        this.pickups.callAirstrike(e.id, e.x, e.y, e.z, e.yaw, e.at);
         if (me) {
           const fx = Math.sin(e.yaw);
           const fz = Math.cos(e.yaw);
@@ -1881,7 +1931,59 @@ export class Game {
             this.announce("AIRSPACE ALERT", "INCOMING JET STRIKE — take cover!", "warn");
           }
           const d = Math.hypot(dx, dz);
-          this.audio.jetFlyby(clamp(1 - d / 220, 0.06, 1), this.panTo(e.x, e.z), d);
+          const mine = e.id === me.id;
+          this.audio.jetFlyby(mine ? 1 : clamp(1 - d / 300, 0.3, 1), this.panTo(e.x, e.z), mine ? 0 : d);
+        }
+        break;
+      }
+      case "mortarStrike": {
+        this.pickups.callMortar(e.id, e.x, e.y, e.z, e.at);
+        if (me) {
+          const d = Math.hypot(me.pos.x - e.x, me.pos.z - e.z);
+          if (e.id === me.id) this.announce("MORTAR BARRAGE INBOUND", "18 shells on your mark", "warn");
+          else if (d < 80) this.announce("MORTAR BARRAGE INBOUND", "Take cover!", "warn");
+        }
+        break;
+      }
+      case "loadoutDrop": {
+        this.pickups.callLoadoutDrop(e.x, e.y, e.z, e.at);
+        if (me) {
+          const d = Math.hypot(me.pos.x - e.x, me.pos.z - e.z);
+          const mine = e.id === me.id;
+          this.audio.loadoutFlare(mine ? 1 : clamp(1 - d / 260, 0.25, 1), this.panTo(e.x, e.z), mine ? 0 : d);
+        }
+        break;
+      }
+      case "loadoutLanded": {
+        if (me) {
+          const d = Math.hypot(me.pos.x - e.x, me.pos.z - e.z);
+          const mine = e.id === me.id;
+          this.audio.loadoutLand(mine ? 1 : clamp(1 - d / 300, 0.3, 1), this.panTo(e.x, e.z), mine ? 0 : d);
+          if (d < 30) this.local!.shake = Math.max(this.local!.shake, clamp(1 - d / 30, 0, 0.6));
+        }
+        break;
+      }
+      case "droneLaunched": {
+        this.pickups.addDrone(e.id, e.owner, e.x, e.y, e.z, e.at);
+        break;
+      }
+      case "droneDestroyed": {
+        this.pickups.removeDrone(e.id);
+        this.scratchV.set(e.x, e.y, e.z);
+        this.effects.burst(this.scratchV, 0xff8c3a, 26, 7, 0.18);
+        this.effects.burst(this.scratchV, 0x2e2620, 16, 5, 0.15);
+        this.effects.muzzle(this.scratchV, 3.6, true);
+        if (me) {
+          const d = Math.hypot(me.pos.x - e.x, me.pos.z - e.z);
+          this.audio.boom(clamp(1 - d / 220, 0.15, 1), this.panTo(e.x, e.z));
+          if (e.by === me.id) this.pushPop("+100  DRONE DESTROYED", "elim");
+        }
+        break;
+      }
+      case "radioBanner": {
+        if (me && e.id === me.id) {
+          this.banner = { text: e.text, until: this.mt + 3.4 };
+          this.audio.radioSquelch(0.85);
         }
         break;
       }
@@ -2431,8 +2533,14 @@ export class Game {
     const setup = this.setup!;
     const local = this.local;
     if (this.input.consume("pause")) {
-      this.pause();
-      if (this.store.get().phase === "paused") return;
+      if (local && local.binoc) {
+        local.cancelBinoc(); // Esc = free binocular cancel, no pause menu
+      } else if (this.loadoutPickerOpen) {
+        this.setLoadoutPicker(false);
+      } else {
+        this.pause();
+        if (this.store.get().phase === "paused") return;
+      }
     }
     if (this.input.consume("mute")) this.updateSettings({ muted: !this.store.get().settings.muted });
     if (this.input.consume("map")) this.toggleMap();
@@ -2446,10 +2554,8 @@ export class Game {
     const buyIdx = this.nearBuyStation(2.6);
     this.buyNearIdx = buyIdx;
     if (this.buyOpen) {
-      const quick: Action[] = ["slot1", "slot2", "slot3", "slot4"];
-      for (let qi = 0; qi < 4; qi++) if (this.input.consume(quick[qi])) this.buyItem(BUY_MENU[qi].id);
-      if (this.input.consume("optic")) this.buyItem(BUY_MENU[4].id);
-      if (this.input.consume("buy")) this.buyItem(BUY_MENU[5].id);
+      const quick: Action[] = ["slot1", "slot2", "slot3", "slot4", "streak", "buy", "buy7", "buy8", "buy9"];
+      for (let qi = 0; qi < 9; qi++) if (this.input.consume(quick[qi])) this.buyItem(BUY_MENU[qi].id);
     }
     const doorWins = this.local !== null && this.local.doorTarget() >= 0;
     if (!this.buyOpen && buyIdx >= 0 && (this.input.consume("buy") || (!doorWins && this.input.consume("use")))) {
@@ -2458,6 +2564,15 @@ export class Game {
       const wide = this.nearBuyStation(3.2, this.buyStationIdx);
       if (wide !== this.buyStationIdx || (!doorWins && this.input.consume("use"))) this.setBuyOpen(false);
     }
+    // F at a landed Tactical Loadout crate opens the loadout picker overlay
+    if (this.local && !this.loadoutPickerOpen && !this.buyOpen) {
+      const ld = this.pickups.loadoutDropState;
+      const me = this.local.me;
+      if (ld && ld.landed && !me.downed && me.veh < 0 && Math.hypot(ld.x - me.pos.x, ld.y - me.pos.y, ld.z - me.pos.z) < 3.1 && this.local.doorTarget() < 0 && this.input.consume("use")) {
+        this.setLoadoutPicker(true);
+      }
+    }
+    if (this.loadoutPickerOpen && this.input.consume("use")) this.setLoadoutPicker(false);
     // F opens the airdrop when standing next to it (but a targeted door wins F)
     if (this.local && this.pickups.airdrop?.state === "landed") {
       const d = this.pickups.airdrop;
@@ -2679,6 +2794,22 @@ export class Game {
       }
       if (crateHit) this.audio.crateHum(clamp((1 - crateD / 14) * (crateHit.gold ? 1.35 : 1), 0, 1), this.panTo(crateHit.x, crateHit.z));
       else this.audio.crateHum(0);
+      // counter-radar drone hum bed (nearest drone aloft)
+      {
+        let humLevel = 0;
+        let humPan = 0;
+        const cam = this.camera.position;
+        for (const d of this.pickups.drones.values()) {
+          const dd = Math.hypot(d.group.position.x - cam.x, d.group.position.y - cam.y, d.group.position.z - cam.z);
+          if (dd >= 110) continue;
+          const lv = clamp(1 - dd / 110, 0, 1);
+          if (lv > humLevel) {
+            humLevel = lv;
+            humPan = this.panTo(d.group.position.x, d.group.position.z);
+          }
+        }
+        this.audio.droneHum(humLevel, humPan);
+      }
     }
     this.pickups.update(dt, this.mt);
     this.pickups.updateTrophies(this.vehicles);
@@ -2784,7 +2915,8 @@ export class Game {
     }
 
     const foeList = this.actors.filter((a) => a !== me && a.alive && a.team !== me.team && !(a.phantom && a.speed > 0.6));
-    const scrambled = foeList.some((a) => a.counterT > 0 && a.pos.distanceTo(me.pos) < 60);
+    const jammed = this.enemyDroneJamming();
+    const scrambled = jammed || foeList.some((a) => a.counterT > 0 && a.pos.distanceTo(me.pos) < 60);
     const uavFoes = local.uavActive
       ? foeList.map((a, i) => {
           let x = a.pos.x;
@@ -2829,6 +2961,9 @@ export class Game {
       contractTerminal: this.contract?.kind === "intel" ? { x: this.contract.tx, z: this.contract.tz } : null,
       nextReveal: this.nextReveal,
       scrambled,
+      jammed,
+      streakIcons: this.pickups.streakMapIcons(this.mt),
+      drones: [...this.pickups.drones.values()].map((d) => ({ x: d.group.position.x, z: d.group.position.z, mine: d.owner === me.id })),
       time: this.mt,
     };
     if (o.minimap) drawMinimap(o.minimap, data, false);
@@ -3162,6 +3297,15 @@ export class Game {
       uavCharges: local.uavCharges,
       cash: Math.max(0, Math.floor(me.cash)),
       strikeHeld: local.strikeHeld,
+      streak: local.streak,
+      binocState: local.binocState,
+      banner: this.banner && this.mt < this.banner.until ? this.banner : null,
+      radarJammed: this.enemyDroneJamming(),
+      droneActive: [...this.pickups.drones.values()].some((d) => d.owner === me.id),
+      nearLoadoutCrate: (() => {
+        const ld = this.pickups.loadoutDropState;
+        return !!ld && ld.landed && Math.hypot(ld.x - me.pos.x, ld.y - me.pos.y, ld.z - me.pos.z) < 3.1;
+      })(),
       strikeCd: Math.ceil(local.strikeCdT),
       binoc: local.binoc,
       binocDist: Math.round(local.binocDist),

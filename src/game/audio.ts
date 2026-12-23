@@ -79,7 +79,8 @@ const ALL_SLOTS = [
   "cash_pickup", "buy_confirm", "contract_accept", "contract_complete", "jet_flyby", "airstrike_brrrt",
   "arena_buzzer", "arena_win", "redeploy_alert", "self_revive_loop", "alert_sense",
   "scanner_sweep", "scanner_ping", "silent_step_on", "pod_deploy", "pod_intercept", "crate_deploy",
-  "tire_pop", "tire_flat_loop",
+  "tire_pop", "tire_flat_loop", "mortar_whistle", "mortar_impact", "loadout_flare", "loadout_land",
+  "drone_hum_loop", "radio_squelch",
   "low_hp_breath_loop", "breath_recover", "slide_gravel", "zip_attach", "zip_detach", "zip_motor_loop",
 ];
 /** Loaded first so combat audio is ready immediately after unlock. */
@@ -88,7 +89,7 @@ const PRIORITY_SLOTS = [
   "hit_flesh", "hit_armor", "armor_break", "hit_headshot", "kill_confirm", "squad_wipe",
   "bolt_click", "footstep_concrete", "footstep_dirt", "explosion_close", "explosion_far",
 ];
-const LOOP_SLOTS = new Set(["suv_idle", "suv_rev", "atv_loop", "tire_skid", "tire_flat_loop", "low_hp_breath_loop", "fire_loop", "crate_hum", "plane_interior_loop", "plane_exterior_loop", "skydive_wind_loop", "chute_flutter_loop", "self_revive_loop", "zip_motor_loop"]);
+const LOOP_SLOTS = new Set(["suv_idle", "suv_rev", "atv_loop", "tire_skid", "tire_flat_loop", "low_hp_breath_loop", "fire_loop", "crate_hum", "plane_interior_loop", "plane_exterior_loop", "skydive_wind_loop", "chute_flutter_loop", "self_revive_loop", "zip_motor_loop", "drone_hum_loop"]);
 const COMBAT_SLOTS = new Set([
   "gun_ar", "gun_ump", "gun_smg", "gun_shotgun", "gun_sniper", "gun_pistol", "gun_suppressed",
   "hit_flesh", "hit_armor", "armor_break", "hit_headshot", "kill_confirm", "squad_wipe",
@@ -96,6 +97,10 @@ const COMBAT_SLOTS = new Set([
   "knife_throw", "knife_impact_flesh", "knife_impact_hard", "melee_swing", "melee_hit",
 ]);
 const MAX_COMBAT_VOICES = 24;
+/** Slots exempt from the combat-voice cull (streak signatures must always land). */
+const PRIORITY_AUDIO_SLOTS = new Set([
+  "jet_flyby", "airstrike_brrrt", "explosion_close", "mortar_whistle", "mortar_impact", "loadout_land", "radio_squelch",
+]);
 
 interface Burst {
   dur: number;
@@ -395,7 +400,8 @@ export class AudioEngine {
     if (!dest) return false;
     const dist = o.dist ?? 0;
     const combat = o.combat ?? COMBAT_SLOTS.has(slot);
-    if (combat) {
+    const priority = PRIORITY_AUDIO_SLOTS.has(slot);
+    if (combat && !priority) {
       if (this.combatVoices.size >= MAX_COMBAT_VOICES) {
         // cull the farthest bot voice first; local (dist 0) voices win
         let farSrc: AudioBufferSourceNode | null = null;
@@ -462,7 +468,7 @@ export class AudioEngine {
       wg.connect(conv);
     }
     src.start(t);
-    if (combat) {
+    if (combat && !priority) {
       this.combatVoices.set(src, { dist });
       src.onended = () => this.combatVoices.delete(src);
     }
@@ -942,6 +948,46 @@ export class AudioEngine {
   /** Zipline/ascender/balloon motor bed: level 0..1, playback rate tracks ride speed. */
   zipMotor(level: number, pan = 0, rate = 1) {
     this.loopBed("zip_motor_loop", level, pan, "zipMotor", 0.55, rate);
+  }
+
+  /** Falling mortar shell scream (vol/pan/dist from the shell). */
+  mortarWhistle(vol = 1, pan = 0, dist = 0) {
+    if (!this.play("mortar_whistle", vol, pan, { dist })) {
+      this.burst({ dur: 0.7, gain: 0.3 * vol, freq: 2600, sweep: 700, type: "bandpass", q: 6, pan });
+    }
+  }
+
+  /** Mortar shell concussion (vol/pan/dist from the impact). */
+  mortarImpact(vol = 1, pan = 0, dist = 0) {
+    if (!this.play("mortar_impact", vol, pan, { dist })) {
+      this.burst({ dur: 0.7, gain: 0.55 * vol, freq: 150, type: "lowpass", pan });
+    }
+  }
+
+  /** Loadout canister pop + smoke hiss (vol/pan/dist from the marker). */
+  loadoutFlare(vol = 1, pan = 0, dist = 0) {
+    if (!this.play("loadout_flare", vol, pan, { dist })) {
+      this.burst({ dur: 0.9, gain: 0.14 * vol, freq: 3200, type: "highpass", pan });
+    }
+  }
+
+  /** Armored crate slam (vol/pan/dist from the touchdown). */
+  loadoutLand(vol = 1, pan = 0, dist = 0) {
+    if (!this.play("loadout_land", vol, pan, { dist })) {
+      this.burst({ dur: 0.45, gain: 0.6 * vol, freq: 160, type: "lowpass", pan });
+    }
+  }
+
+  /** Headset static click-burst that prefaces streak radio banners. */
+  radioSquelch(vol = 0.8) {
+    if (!this.play("radio_squelch", vol, 0, {})) {
+      this.burst({ dur: 0.18, gain: 0.25 * vol, freq: 2800, type: "bandpass", q: 1.2 });
+    }
+  }
+
+  /** Counter-radar drone twin-rotor hum bed (level 0..1, spatial pan). */
+  droneHum(level: number, pan = 0) {
+    this.loopBed("drone_hum_loop", level, pan, "droneHum", 0.4);
   }
 
   /** Carabiner clack on cable attach (vol by proximity, audible ≤35 m). */

@@ -465,30 +465,30 @@ export const MOVE = {
 
 /* ------------------------------------------------------------ Buy Stations */
 
-export type BuyItemId = "plate" | "refill" | "gasmask" | "airstrike" | "uav" | "selfrevive" | "counter" | "redeploy" | "fieldup";
+export type BuyItemId = "plate" | "refill" | "gasmask" | "counterdrone" | "airstrike" | "mortar" | "uav" | "selfrevive" | "loadout";
 
 export const BUY_PRICES: Record<BuyItemId, number> = {
   plate: 1500,
   refill: 2000,
   gasmask: 3000,
   selfrevive: 4000,
+  loadout: 6000,
   uav: 4000,
-  counter: 3500,
+  counterdrone: 3000,
   airstrike: 3500,
-  redeploy: 4000,
-  fieldup: 2000,
+  mortar: 3500,
 };
 
 export const BUY_MENU: { id: BuyItemId; label: string; desc: string }[] = [
   { id: "plate", label: "Armor Plate Bundle (×3)", desc: "refills plates to max (press 4)" },
   { id: "refill", label: "Munitions Refill", desc: "max ammo + lethals/tacticals restocked" },
   { id: "gasmask", label: "Gas Mask", desc: "fresh 12s filter, auto-equips in gas" },
+  { id: "counterdrone", label: "Counter-Radar Drone", desc: "35 s jammer drone - rivals go dark (press 5)" },
   { id: "airstrike", label: "Precision Jet Strike", desc: "equip twin-jet strike — press 5 + LMB to lock" },
+  { id: "mortar", label: "Cluster Mortar Barrage", desc: "18 shells in a 16 m zone (press 5)" },
   { id: "uav", label: "Recon UAV", desc: "charge — U to launch (3 stacked = Advanced)" },
-  { id: "selfrevive", label: "Self-Revive Kit", desc: "hold F while downed" },
-  { id: "counter", label: "Counter-UAV", desc: "scrambles enemy minimaps nearby" },
-  { id: "redeploy", label: "Squadmate Redeploy", desc: "Duos — send a dead mate back in" },
-  { id: "fieldup", label: "Field Upgrade", desc: "random upgrade, fully charged (X)" },
+  { id: "selfrevive", label: "Self-Revive Kit", desc: "Get up once on your own" },
+  { id: "loadout", label: "Tactical Loadout Drop", desc: "Full kit drop - any saved loadout (press 5)" },
 ];
 
 /** Fixed Buy Station kiosks (roadside offsets from their POI centres). */

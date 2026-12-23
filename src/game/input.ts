@@ -1,7 +1,7 @@
 export type Action =
   | "reload" | "jump" | "crouch" | "prone" | "heal" | "lethal" | "tactical" | "use" | "plate" | "melee" | "inventory" | "ping"
-  | "slot1" | "slot2" | "slot3" | "slot4" | "next" | "prev" | "pause" | "map" | "inspect" | "stim" | "uav" | "voiceChannel" | "optic"
-  | "seat1" | "seat2" | "seat3" | "seat4" | "trophy" | "vehicle" | "buy" | "mute" | "field" | "perf";
+  | "slot1" | "slot2" | "slot3" | "slot4" | "next" | "prev" | "pause" | "map" | "inspect" | "stim" | "uav" | "voiceChannel" | "streak"
+  | "seat1" | "seat2" | "seat3" | "seat4" | "trophy" | "vehicle" | "buy" | "buy7" | "buy8" | "buy9" | "mute" | "field" | "perf";
 
 const KEY_ACTIONS: Record<string, Action> = {
   KeyR: "reload",
@@ -15,7 +15,7 @@ const KEY_ACTIONS: Record<string, Action> = {
   KeyL: "stim",
   KeyU: "uav",
   KeyY: "voiceChannel",
-  Digit5: "optic",
+  Digit5: "streak",
   KeyT: "tactical",
   KeyN: "trophy",
   KeyF: "use",
@@ -23,6 +23,9 @@ const KEY_ACTIONS: Record<string, Action> = {
   // when not ADS (local gates it), so leaning never climbs in by accident
   KeyE: "vehicle",
   Digit6: "buy",
+  Digit7: "buy7",
+  Digit8: "buy8",
+  Digit9: "buy9",
   Digit0: "mute",
   Digit4: "plate",
   // V = melee (gun-butt / combat blade); B becomes push-to-talk (see HELD_KEYS)

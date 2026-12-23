@@ -6,7 +6,8 @@ import type { AudioEngine } from "./audio";
 import { MAX_ARMOR, MOVE, OPTICS, PLATE_ARMOR, WEAPONS, ATTACHMENT_OPTIC, OPTIC_ATTACHMENT, damageAt, effectiveDef, opticLegal, WEAPON_ORDER, type BuyItemId, type LevelConfig, type OpticId, type OpticSlot, type WeaponAttachments, type WeaponDef, type WeaponId } from "./config";
 import type { Effects } from "./effects";
 import { gunSkinGeometry, type OutfitDef } from "./cosmetics";
-import { box, buildOptic, createBinoculars, createBioScanner, createKnifeHandViewmodel, createStimViewmodel, gunParts, merge, MUZZLE_Z, type BioScanner, type GunPart } from "./models";
+import { box, buildOptic, createBinoculars, createBioScanner, createKnifeHandViewmodel, createSignalCanister, createStimViewmodel, gunParts, merge, MUZZLE_Z, type BioScanner, type GunPart } from "./models";
+import { AIRSPACE_CD, BINOC_RANGE, type StreakId } from "./killstreaks";
 import { FIELD_KILL_CREDIT, FIELD_RECHARGE, SILENT_STEP_DUR, type FieldKind } from "./fieldUpgrades";
 import type { Action, Input } from "./input";
 import type { LootType } from "./models";
@@ -188,9 +189,9 @@ function buildHandNade() {
 export class LocalPlayer {
   readonly me: Actor;
   private readonly d: LocalDeps;
-  readonly loadout: Loadout;
-  readonly perk: Perk;
-  readonly slots: WeaponId[];
+  loadout: Loadout;
+  perk: Perk;
+  slots: WeaponId[];
   private optics: Record<WeaponId, OpticId>;
   private attachments: Record<WeaponId, { optic: OpticSlot; muzzle: "standard" | "suppressor" | "compensator"; mag: "standard" | "extended_mag" | "fast_hands" }>;
   private sandboxGuns: boolean;
@@ -322,6 +323,17 @@ export class LocalPlayer {
   strikeCdT = 0;
   binoc = false;
   binocDist = 0;
+  /** slot-5 streak held ("jet" mirrors strikeHeld); exactly one at a time */
+  streak: StreakId | null = null;
+  /** binocular lock state for the HUD reticle ("range" = far lock, amber) */
+  binocState: "none" | "range" | "locked" | "sky" = "none";
+  private binocPoint = new THREE.Vector3();
+  private prevAim = false;
+  /** loadout canister raised in hand (5 equips, LMB tosses) + toss anim timer */
+  loadoutRaised = false;
+  private canisterT = 0;
+  private fireBlockT = 0;
+  private canisterVm: THREE.Mesh | null = null;
   private binocVm: THREE.Mesh | null = null;
   private prevFire = false;
   /** self-revive injector held in view while the F-hold channels */
@@ -535,6 +547,10 @@ export class LocalPlayer {
     this.binocVm = createBinoculars();
     this.binocVm.visible = false;
     this.view.add(this.binocVm);
+    this.canisterVm = createSignalCanister();
+    this.canisterVm.visible = false;
+    this.canisterVm.scale.setScalar(1.6);
+    this.view.add(this.canisterVm);
     this.scannerVm = createBioScanner(this.sleeveColor);
     this.scannerVm.view.visible = false;
     this.view.add(this.scannerVm.view);
@@ -792,7 +808,20 @@ export class LocalPlayer {
     }
     if (loot === "strike") {
       this.strikeHeld = 1;
+      this.streak = "jet";
       return "PRECISION JET STRIKE [5]";
+    }
+    if (loot === "mortar") {
+      this.streak = "mortar";
+      return "CLUSTER MORTAR [5]";
+    }
+    if (loot === "drone") {
+      this.streak = "drone";
+      return "COUNTER-RADAR DRONE [5]";
+    }
+    if (loot === "loadout") {
+      this.streak = "loadout";
+      return "TACTICAL LOADOUT DROP [5]";
     }
     if (loot === "armor") return "+50 ARMOR VEST";
     if (loot === "helmet") return "LEVEL 3 HELMET";
@@ -820,6 +849,106 @@ export class LocalPlayer {
     this.d.audio.swap();
   }
 
+  /** Lower the designator binoculars for free: weapon + FOV restored, no charge spent. */
+  cancelBinoc() {
+    if (!this.binoc) return;
+    this.binoc = false;
+    this.binocState = "none";
+    this.prevAim = false;
+    this.d.pickups?.clearDesignators();
+    this.d.audio.swap();
+  }
+
+  /** Cycle this weapon's fitting through the Gunsmith optics legal for its class. */
+  private cycleOptic() {
+    const me = this.me;
+    const legal: OpticSlot[] = (["iron", "reflex", "optic2x", "scope4x", "sniper8x"] as OpticSlot[]).filter((o) => opticLegal(WEAPONS[me.weapon], o));
+    const cur = this.attachments[me.weapon].optic;
+    const nextSlot = legal[(legal.indexOf(cur) + 1) % legal.length];
+    this.attachments[me.weapon] = { ...this.attachments[me.weapon], optic: nextSlot };
+    this.optics[me.weapon] = ATTACHMENT_OPTIC[nextSlot];
+    this.applyViewWeapon(me.weapon);
+    this.syncAttachmentState(me.weapon);
+    this.d.audio.swap();
+    this.d.say(OPTICS[ATTACHMENT_OPTIC[nextSlot]].name, "optic fitted", "info");
+  }
+
+  /** Toss the red signal canister to the aimed ground/rooftop point (host drops the crate). */
+  private tossCanister() {
+    const me = this.me;
+    this.aimBasis();
+    const eye = this.v1.set(me.pos.x, me.pos.y + eyeHeight(me.stanceT), me.pos.z);
+    const hit = this.d.world.raycastHit(eye, this.forward, 48, 0, true);
+    let tx = eye.x + this.forward.x * 18;
+    let tz = eye.z + this.forward.z * 18;
+    let ty = this.d.world.getHeight(tx, tz);
+    if (hit) {
+      tx = eye.x + this.forward.x * hit.t;
+      ty = eye.y + this.forward.y * hit.t;
+      tz = eye.z + this.forward.z * hit.t;
+    }
+    const dx = tx - me.pos.x, dz = tz - me.pos.z;
+    const dh = Math.hypot(dx, dz);
+    if (dh > 45) {
+      tx = me.pos.x + (dx / dh) * 45;
+      tz = me.pos.z + (dz / dh) * 45;
+    }
+    this.d.req({ k: "loadoutCall", x: tx, y: ty, z: tz });
+    this.streak = null;
+    this.loadoutRaised = false;
+    this.canisterT = 0.45;
+    this.fireBlockT = 0.3;
+    this.d.audio.swap();
+    this.d.say("LOADOUT MARKED", "Crate inbound", "info");
+  }
+
+  /**
+   * Mid-match full kit swap from a saved Custom Loadout (Loadout Drop picker):
+   * both weapons with full Gunsmith fits, 3 perks and full ammunition.
+   */
+  applyLoadoutFull(next: Loadout) {
+    const me = this.me;
+    this.binoc = false;
+    this.binocState = "none";
+    this.loadoutRaised = false;
+    this.d.pickups?.clearDesignators();
+    this.loadout = next;
+    this.field = next.field;
+    this.perk = next.perk;
+    this.slots = loadoutSlots(next, false);
+    for (const id of WEAPON_ORDER) {
+      const att = { ...next.attachments[id] };
+      if (!opticLegal(WEAPONS[id], att.optic)) att.optic = "reflex";
+      this.attachments[id] = att;
+      this.optics[id] = ATTACHMENT_OPTIC[att.optic];
+      this.reserve[id] = WEAPONS[id].maxReserve;
+      this.mag[id] = this.effDef(id).mag;
+    }
+    me.weapon = next.primary;
+    this.frags = 0;
+    this.smokes = 0;
+    this.molotovs = 0;
+    this.flashes = 0;
+    this.knives = 0;
+    const grantNade = (kind: Nade, base: number) => {
+      if (kind === "frag") this.frags += base;
+      else if (kind === "smoke") this.smokes += base;
+      else if (kind === "molotov") this.molotovs += base;
+      else if (kind === "knife") this.knives = Math.min(2, this.knives + base);
+      else this.flashes += base;
+    };
+    grantNade(next.lethal, 2);
+    if (next.tactical !== "scanner") grantNade(next.tactical, 1);
+    this.reloadT = 0;
+    this.throwT = 0;
+    this.switchT = 0.24;
+    this.switchDur = this.switchT;
+    this.aimT = 0;
+    this.applyViewWeapon(me.weapon);
+    this.syncAttachmentState(me.weapon);
+    this.d.audio.swap();
+  }
+
   refill() {
     for (const id of WEAPON_ORDER) {
       this.reserve[id] = WEAPONS[id].maxReserve;
@@ -840,7 +969,11 @@ export class LocalPlayer {
   setDuelLoadout(weapon: WeaponId, nade: "frag" | "flash") {
     const me = this.me;
     this.binoc = false;
+    this.binocState = "none";
+    this.loadoutRaised = false;
+    this.streak = null;
     this.strikeHeld = 0;
+    this.d.pickups?.clearDesignators();
     this.slots[0] = weapon;
     me.weapon = weapon;
     this.mag[weapon] = this.effDef(weapon).mag;
@@ -914,9 +1047,10 @@ export class LocalPlayer {
       case "uav":
         this.uavCharges = Math.min(3, this.uavCharges + 1);
         return "+1 UAV CHARGE";
-      case "counter":
-        this.counterT = 20;
-        return "COUNTER-UAV ONLINE";
+      case "counterdrone":
+        this.streak = "drone";
+        this.counterT = 0;
+        return "COUNTER-RADAR DRONE \u2014 PRESS 5";
       case "refill": {
         for (const id of this.slots) {
           this.reserve[id] = this.effDef(id).maxReserve;
@@ -931,11 +1065,14 @@ export class LocalPlayer {
       }
       case "airstrike":
         this.strikeHeld = 1;
-        return "JET STRIKE EQUIPPED — PRESS 5";
-      case "redeploy":
-        return "SQUADMATE REDEPLOYING";
-      case "fieldup":
-        return "FIELD UPGRADE ACQUIRED";
+        this.streak = "jet";
+        return "JET STRIKE EQUIPPED \u2014 PRESS 5";
+      case "mortar":
+        this.streak = "mortar";
+        return "MORTAR BARRAGE \u2014 PRESS 5";
+      case "loadout":
+        this.streak = "loadout";
+        return "LOADOUT DROP \u2014 PRESS 5";
     }
   }
 
@@ -2287,31 +2424,69 @@ export class LocalPlayer {
     this.meleeT = Math.max(0, this.meleeT - dt);
     this.meleeRoll = damp(this.meleeRoll, 0, 9, dt);
     this.strikeCdT = Math.max(0, this.strikeCdT - dt);
+    this.canisterT = Math.max(0, this.canisterT - dt);
+    this.fireBlockT = Math.max(0, this.fireBlockT - dt);
     if (!me.downed) this.d.audio.setSelfRevive(false);
+    const firingNow = input.firing();
+    const fireEdge = firingNow && !this.prevFire;
+    this.prevFire = firingNow;
+    const designating = this.streak === "jet" || this.streak === "mortar";
     if (this.binoc) {
       this.aimT = 0;
-      if (this.switchT > 0 || this.throwT > 0 || f.blocked || me.veh >= 0 || this.strikeHeld <= 0) {
-        this.binoc = false;
+      if (this.switchT > 0 || this.throwT > 0 || f.blocked || me.veh >= 0 || !designating || this.strikeCdT > 0) {
+        this.cancelBinoc();
       } else {
         this.aimBasis();
         const eye = this.v1.set(me.pos.x, me.pos.y + eyeHeight(me.stanceT), me.pos.z);
-        const hit = this.d.world.raycastHit(eye, this.forward, 220);
-        this.binocDist = hit ? hit.t : 220;
-        const firingNow = input.firing();
-        if (firingNow && !this.prevFire) {
-          // LMB designator lock: furthest point = 220 m down the ray
-          const t = this.binocDist;
-          const px = eye.x + this.forward.x * t;
-          const pz = eye.z + this.forward.z * t;
-          this.d.req({ k: "strikeCall", x: px, z: pz, yaw: this.yaw });
-          this.strikeHeld = 0;
-          this.strikeCdT = 12;
-          this.binoc = false;
-          this.d.audio.swap();
-          this.d.say("STRIKE DESIGNATED", "Twin jets inbound — 2.4s", "warn");
+        // solid-surface rangefind: terrain + structures only (bullet-flagged
+        // colliders skipped: glass, triggers, foliage, cables never block)
+        const hit = this.d.world.raycastHit(eye, this.forward, BINOC_RANGE, 0, true);
+        if (hit) {
+          const t = hit.t;
+          this.binocPoint.set(eye.x + this.forward.x * t, eye.y + this.forward.y * t, eye.z + this.forward.z * t);
+          this.binocDist = Math.round(t);
+          this.binocState = t > 235 ? "range" : "locked";
+          if (this.streak === "jet") {
+            this.d.pickups?.showJetDesignator(this.binocPoint.x, this.binocPoint.y, this.binocPoint.z, this.yaw);
+          } else {
+            this.d.pickups?.showMortarDesignator(this.binocPoint.x, this.binocPoint.y, this.binocPoint.z);
+          }
+        } else {
+          this.binocDist = BINOC_RANGE;
+          this.binocState = "sky";
+          this.d.pickups?.clearDesignators();
         }
-        this.prevFire = firingNow;
+        // LMB locks the exact surface point; nothing fires into the sky
+        if (fireEdge && this.binocState !== "sky") {
+          const pt = this.binocPoint;
+          if (this.streak === "jet") {
+            this.d.req({ k: "strikeCall", x: pt.x, y: pt.y, z: pt.z, yaw: this.yaw });
+            this.streak = null;
+            this.strikeHeld = 0;
+            this.strikeCdT = AIRSPACE_CD;
+            this.d.say("JET STRIKE DESIGNATED", "Twin jets inbound", "warn");
+          } else if (this.streak === "mortar") {
+            this.d.req({ k: "mortarCall", x: pt.x, y: pt.y, z: pt.z });
+            this.streak = null;
+            this.strikeCdT = AIRSPACE_CD;
+            this.d.say("MORTAR MARKED", "Barrage inbound", "warn");
+          }
+          this.binoc = false;
+          this.binocState = "none";
+          this.d.pickups?.clearDesignators();
+          this.d.audio.swap();
+        }
+        // RMB cancels the designator for free (weapon + FOV restored)
+        const aimingNow = input.aiming();
+        if (aimingNow && !this.prevAim) this.cancelBinoc();
+        this.prevAim = aimingNow;
       }
+    }
+    if (this.loadoutRaised) {
+      this.aimT = 0;
+      if (fireEdge) this.tossCanister();
+      this.loadoutRaised = this.streak === "loadout" && this.loadoutRaised && !f.blocked && me.veh < 0 && !me.downed;
+      if (this.streak !== "loadout") this.loadoutRaised = false;
     }
     if (this.knives < 2 && this.d.knives && !f.blocked && me.veh < 0 && this.grounded) {
       if (this.d.knives.tryRecover(me.pos.x, me.pos.y + 0.5, me.pos.z)) {
@@ -2370,21 +2545,29 @@ export class LocalPlayer {
     if (input.consume("reload")) this.startReload();
     if (input.consume("inspect") && !f.blocked) this.startInspect();
     if (input.consume("ping") && !f.blocked) this.placePing();
-    const opticTap = input.consume("optic") && !f.blocked;
-    if (opticTap && this.strikeHeld > 0 && this.aimT < 0.3) {
-      this.binoc = !this.binoc;
-      this.d.audio.swap();
-    } else if (opticTap) {
-      // cycle this weapon's fitting through the Gunsmith optics legal for its class
-      const legal: OpticSlot[] = (["iron", "reflex", "optic2x", "scope4x", "sniper8x"] as OpticSlot[]).filter((o) => opticLegal(WEAPONS[me.weapon], o));
-      const cur = this.attachments[me.weapon].optic;
-      const nextSlot = legal[(legal.indexOf(cur) + 1) % legal.length];
-      this.attachments[me.weapon] = { ...this.attachments[me.weapon], optic: nextSlot };
-      this.optics[me.weapon] = ATTACHMENT_OPTIC[nextSlot];
-      this.applyViewWeapon(me.weapon);
-      this.syncAttachmentState(me.weapon);
-      audio.swap();
-      this.d.say(OPTICS[ATTACHMENT_OPTIC[nextSlot]].name, "optic fitted", "info");
+    const streakTap = input.consume("streak") && !f.blocked;
+    if (streakTap) {
+      if (this.binoc) {
+        this.cancelBinoc(); // 5 again = cancel the designator (free)
+      } else if (this.streak === "jet" || this.streak === "mortar") {
+        if (this.strikeCdT > 0) {
+          this.d.say("AIRSPACE COOLDOWN", `${Math.ceil(this.strikeCdT)}s`, "warn");
+        } else if (this.aimT < 0.3) {
+          this.binoc = true;
+          this.binocState = "range";
+          this.d.audio.swap();
+        }
+      } else if (this.streak === "loadout") {
+        this.loadoutRaised = !this.loadoutRaised;
+        if (this.loadoutRaised) this.d.audio.swap();
+      } else if (this.streak === "drone") {
+        this.d.req({ k: "droneLaunch" });
+        this.streak = null;
+        this.d.audio.swap();
+        this.d.say("COUNTER-RADAR DEPLOYED", "Jammer airborne", "info");
+      } else {
+        this.cycleOptic(); // slot 5 empty: 5 keeps its legacy optic-cycling job
+      }
     }
     this.updateThrowInput(dt, f);
     if (input.consume("melee") && !f.blocked) this.melee();
@@ -2401,7 +2584,7 @@ export class LocalPlayer {
       input.sprintLocked = false;
     }
     if (def.fireMode === "burst3" && !input.firing()) this.burstLeft = 3;
-    this.firing = !f.blocked && !this.binoc && wantsFire && this.sprintOut <= 0 && this.raiseT > 0.7 && this.mantleT <= 0 && this.zipStowT <= 0;
+    this.firing = !f.blocked && !this.binoc && !this.loadoutRaised && this.fireBlockT <= 0 && wantsFire && this.sprintOut <= 0 && this.raiseT > 0.7 && this.mantleT <= 0 && this.zipStowT <= 0;
     if (this.firing) {
       this.heal = -1;
       this.stopPlating();
@@ -3289,6 +3472,23 @@ export class LocalPlayer {
         }
       }
     }
+    // shots connecting with a Counter-Radar Drone (host owns its HP)
+    if (this.d.pickups && this.d.pickups.drones.size > 0) {
+      const eye = this.d.camera.position;
+      const wallT = world.raycast(eye, this.forward, def.range, 0, true);
+      for (const d of this.d.pickups.drones.values()) {
+        const dx = d.group.position.x - eye.x, dy = d.group.position.y - eye.y, dz = d.group.position.z - eye.z;
+        const t = dx * this.forward.x + dy * this.forward.y + dz * this.forward.z;
+        if (t <= 0 || t >= wallT) continue;
+        const px = eye.x + this.forward.x * t, py = eye.y + this.forward.y * t, pz = eye.z + this.forward.z * t;
+        if (Math.hypot(px - d.group.position.x, py - d.group.position.y, pz - d.group.position.z) > 1.9) continue;
+        const dd = Math.hypot(dx, dy, dz);
+        this.d.req({ k: "droneHit", id: d.id, dmg: damageAt(def, dd) });
+        effects.burst(this.v1.copy(d.group.position), 0xffc46b, 7, 3.2, 0.06);
+        this.d.marker("hit");
+        break;
+      }
+    }
     if (struck.size) this.d.stats.hits++;
     for (const [vi, hit] of vehDmg) {
       if (hit.dmg > 0) this.d.marker("veh");
@@ -4028,10 +4228,20 @@ export class LocalPlayer {
     if (this.handNade) this.handNade.visible = this.throwHold !== null || this.throwT > 0.25;
     if (this.binocVm) {
       this.binocVm.visible = this.binoc;
-      this.viewGun.visible = !this.binoc;
+      this.viewGun.visible = !this.binoc && !this.loadoutRaised;
       if (this.binoc) {
         this.binocVm.position.set(this.swayX * 0.02, -0.045 + this.swayY * 0.012, -0.4);
         this.binocVm.rotation.set(this.swayY * 0.05, this.swayX * 0.06, 0);
+      }
+    }
+    if (this.canisterVm) {
+      const showC = this.loadoutRaised || this.canisterT > 0;
+      this.canisterVm.visible = showC;
+      if (showC) {
+        const u = this.canisterT > 0 ? 1 - this.canisterT / 0.45 : 0;
+        const arc = Math.sin(clamp(u, 0, 1) * Math.PI);
+        this.canisterVm.position.set(0.26 + this.swayX * 0.015, -0.22 + arc * 0.15 + this.swayY * 0.01, -0.48 - arc * 0.2);
+        this.canisterVm.rotation.set(-0.4 + arc * 1.6, 0.15, -0.2);
       }
     }
     if (this.handKnife) {

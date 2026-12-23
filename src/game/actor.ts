@@ -5,6 +5,7 @@ import { BOT_VARIANTS } from "./cosmetics";
 import { createParachute, type SoldierKind } from "./models";
 import { Soldier } from "./soldier";
 import type { ActorSeed } from "./types";
+import type { StreakId } from "./killstreaks";
 import { clamp, damp, lerp } from "./utils";
 import { PLAY_RADIUS, WATER_Y, type World } from "./world";
 
@@ -131,7 +132,15 @@ export class Actor {
   cash = 0;
   /** Precision Jet Strike equipped (bought, not yet called) + airspace cooldown stamp */
   strikeHeld = false;
+  /** slot-5 killstreak held (jet/mortar/loadout/drone) - exactly one at a time */
+  streak: StreakId | null = null;
   strikeReadyAt = 0;
+  /** Active retail counter-drone (id 0 = none): orbit centre + launch time */
+  droneId = 0;
+  droneCx = 0;
+  droneCy = 0;
+  droneCz = 0;
+  droneAt = 0;
   /** 1v1 Detention Arena second chance already spent */
   arenaUsed = false;
   /** 3-slot perk ids ("" = none; host mirrors these into damage/loot logic) */

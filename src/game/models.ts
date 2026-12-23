@@ -1109,8 +1109,137 @@ export function createAirdropCrate() {
   return mesh;
 }
 
-export type LootType = "ammo" | "medkit" | "armor" | "helmet" | "frag" | "smoke" | "molotov" | "flash" | "plate" | "stim" | "gasmask" | "cash" | "trophy" | "knife" | "fieldup" | "scanner" | "selfrevive" | "strike";
-export const LOOT_COLORS: Record<LootType, number> = { ammo: 0xf2b41e, medkit: 0xff4a4a, armor: 0x48a8ff, helmet: 0x8fe06a, frag: 0xff8a1f, smoke: 0xd8d8d8, molotov: 0xff7a2a, flash: 0xf2f2f2, plate: 0x6fb7ff, stim: 0x35e0ff, gasmask: 0xb8e62e, cash: 0x7dff6a, trophy: 0x53d8ff, knife: 0xffc23d, fieldup: 0x35d8f2, scanner: 0x35f2a0, selfrevive: 0x8fe06a, strike: 0xffb52e };
+/** Twin-engine strike jet (Precision Jet Strike): sleek fuselage, swept
+ *  wings, twin tails, twin nacelles with flickering afterburner cones. */
+export function createStrikeJet() {
+  const x90: V3 = [Math.PI / 2, 0, 0];
+  const body = 0x6a7168;
+  const dark = 0x40463f;
+  const geo = merge([
+    cyl(1.05, 1.05, 9, body, [0, 0, 0.8], x90, 12),            // main fuselage
+    cyl(0.12, 1.05, 3.4, body, [0, 0, 6.9], x90, 12),          // nose cone
+    cyl(1.05, 0.72, 2.6, dark, [0, 0.05, -4.9], x90, 12),      // tapered rear
+    box(0.95, 0.5, 2.1, 0x18222e, [0, 0.92, 3.6], [0.14, 0, 0]), // canopy glass
+    box(0.7, 0.3, 0.9, body, [0, 0.95, 2.2]),                  // spine hump
+    box(4.8, 0.2, 2.3, body, [-2.75, -0.15, -0.7], [0, 0.52, 0]), // port swept wing
+    box(4.8, 0.2, 2.3, body, [2.75, -0.15, -0.7], [0, -0.52, 0]),  // starboard swept wing
+    cyl(0.42, 0.28, 2.3, dark, [-5.15, -0.05, 0.35], x90, 8),  // port wingtip tank
+    cyl(0.42, 0.28, 2.3, dark, [5.15, -0.05, 0.35], x90, 8),   // starboard wingtip tank
+    box(0.16, 2.3, 1.5, body, [-0.95, 1.35, -5.3], [0, 0, 0.4]),  // twin tail fins (canted)
+    box(0.16, 2.3, 1.5, body, [0.95, 1.35, -5.3], [0, 0, -0.4]),
+    box(3.6, 0.16, 1.15, body, [0, 0.35, -5.9]),               // horizontal stabilizer
+    cyl(0.55, 0.5, 3.6, dark, [-1.2, -0.1, -1.3], x90, 10),    // engine nacelles
+    cyl(0.55, 0.5, 3.6, dark, [1.2, -0.1, -1.3], x90, 10),
+    box(1.5, 0.5, 1.6, dark, [0, -0.75, -0.4]),                // belly stores pylon
+  ]);
+  const mat = new THREE.MeshLambertMaterial({ vertexColors: true });
+  const group = new THREE.Group();
+  group.add(new THREE.Mesh(geo, mat));
+  // afterburner flames (flickered by spin)
+  const flameMat = new THREE.MeshBasicMaterial({ color: 0xff8b2a, transparent: true, opacity: 0.85, depthWrite: false });
+  const flameGeo = new THREE.ConeGeometry(0.42, 3.4, 10);
+  flameGeo.rotateX(-Math.PI / 2);
+  const flames = [-1.2, 1.2].map((x) => {
+    const f = new THREE.Mesh(flameGeo, flameMat);
+    f.position.set(x, -0.1, -4.9);
+    group.add(f);
+    return f;
+  });
+  // wingtip strobes (red port / green starboard) + tail light
+  const strobe = (color: number, x: number, y: number, z: number) => {
+    const m = new THREE.Mesh(new THREE.SphereGeometry(0.13, 8, 6), new THREE.MeshBasicMaterial({ color }));
+    m.position.set(x, y, z);
+    group.add(m);
+    return m;
+  };
+  const stL = strobe(0xff2a22, -5.5, -0.05, 0.4);
+  const stR = strobe(0x2aff66, 5.5, -0.05, 0.4);
+  strobe(0xf4f6ff, 0, 0.5, -6.4);
+  let t = 0;
+  const spin = (dt: number) => {
+    t += dt;
+    const flicker = 0.85 + 0.3 * Math.sin(t * 47) * Math.sin(t * 31 + 1.7);
+    for (const f of flames) f.scale.set(1, 1, flicker);
+    // double-flash strobe pattern
+    const ph = t % 1.4;
+    const on = ph < 0.06 || (ph > 0.16 && ph < 0.22);
+    stL.visible = stR.visible = on;
+  };
+  return { group, spin };
+}
+
+/** Counter-radar drone: armored twin-rotor body, red strobe, antenna mast. */
+export function createRadarDrone() {
+  const x90: V3 = [Math.PI / 2, 0, 0];
+  const geo = merge([
+    box(1.5, 0.55, 2.1, 0x39424a, [0, 0, 0]),                  // hull
+    box(1.1, 0.35, 1.1, 0x232a30, [0, 0.42, 0.2]),             // sensor turret
+    cyl(0.16, 0.2, 0.5, 0x14181c, [0, 0.42, 0.85], x90, 8),    // camera barrel
+    box(0.18, 0.3, 1.7, 0x2c343b, [-1.35, 0.05, 0]),           // rotor arms
+    box(0.18, 0.3, 1.7, 0x2c343b, [1.35, 0.05, 0]),
+    box(0.5, 0.18, 1.5, 0x596066, [0, -0.35, -0.6]),           // fin
+    cyl(0.03, 0.03, 0.9, 0x9aa2a8, [0.45, 0.75, -0.7], [0, 0, -0.25], 6), // antenna
+  ]);
+  const mat = new THREE.MeshLambertMaterial({ vertexColors: true });
+  const group = new THREE.Group();
+  const bodyMesh = new THREE.Mesh(geo, mat);
+  bodyMesh.castShadow = true;
+  group.add(bodyMesh);
+  // spinning rotor discs on both arms
+  const rotorGeo = merge([
+    box(2.9, 0.04, 0.3, 0x15181b, [0, 0, 0]),
+    box(0.3, 0.04, 2.9, 0x15181b, [0, 0, 0]),
+    cyl(0.16, 0.16, 0.22, 0xb33a26, [0, -0.05, 0], undefined, 8),
+  ]);
+  const rotorMat = new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, opacity: 0.8 });
+  const rotors = [-1.45, 1.45].map((x) => {
+    const m = new THREE.Mesh(rotorGeo, rotorMat);
+    m.position.set(x, 0.42, 0);
+    group.add(m);
+    return m;
+  });
+  const strobeMat = new THREE.MeshBasicMaterial({ color: 0xff2418 });
+  const strobe = new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 6), strobeMat);
+  strobe.position.set(0, 0.72, -0.5);
+  group.add(strobe);
+  let t = 0;
+  const spin = (dt: number) => {
+    t += dt;
+    rotors[0].rotation.y -= dt * 38;
+    rotors[1].rotation.y += dt * 38;
+    const blink = (t % 0.9) < 0.12;
+    strobeMat.color.setHex(blink ? 0xff5a3a : 0x7a1408);
+  };
+  return { group, spin };
+}
+
+/** Tactical Loadout Drop crate: olive armored box, amber lid band, teal beacon. */
+export function createLoadoutCrate() {
+  const geo = merge([
+    box(1.9, 1.25, 1.9, 0x5a6136, [0, 0.625, 0]),
+    box(2.04, 0.4, 2.04, 0xd98a1f, [0, 1.32, 0]),
+    box(0.16, 1.3, 2.0, 0x2e331f, [0.72, 0.65, 0]),
+    box(0.16, 1.3, 2.0, 0x2e331f, [-0.72, 0.65, 0]),
+    box(2.0, 0.16, 2.0, 0x2e331f, [0, 0.08, 0]),
+    box(0.55, 0.3, 0.04, 0x35e8c8, [0, 0.8, 0.97]),
+  ]);
+  const mesh = new THREE.Mesh(geo, characterMaterial);
+  mesh.castShadow = true;
+  return mesh;
+}
+
+/** Red signal canister (Loadout Drop marker in hand / on the ground). */
+export function createSignalCanister() {
+  const geo = merge([
+    cyl(0.07, 0.075, 0.24, 0xc22418, [0, 0.12, 0], undefined, 10),
+    cyl(0.045, 0.055, 0.07, 0xb8bcc0, [0, 0.27, 0], undefined, 8),
+    cyl(0.078, 0.078, 0.03, 0x7a150c, [0, 0.03, 0], undefined, 10),
+  ]);
+  return new THREE.Mesh(geo, characterMaterial);
+}
+
+export type LootType = "ammo" | "medkit" | "armor" | "helmet" | "frag" | "smoke" | "molotov" | "flash" | "plate" | "stim" | "gasmask" | "cash" | "trophy" | "knife" | "fieldup" | "scanner" | "selfrevive" | "strike" | "mortar" | "drone" | "loadout";
+export const LOOT_COLORS: Record<LootType, number> = { ammo: 0xf2b41e, medkit: 0xff4a4a, armor: 0x48a8ff, helmet: 0x8fe06a, frag: 0xff8a1f, smoke: 0xd8d8d8, molotov: 0xff7a2a, flash: 0xf2f2f2, plate: 0x6fb7ff, stim: 0x35e0ff, gasmask: 0xb8e62e, cash: 0x7dff6a, trophy: 0x53d8ff, knife: 0xffc23d, fieldup: 0x35d8f2, scanner: 0x35f2a0, selfrevive: 0x8fe06a, strike: 0xffb52e, mortar: 0xff7a2a, drone: 0x53d8ff, loadout: 0x35e8c8 };
 
 const lootCache = new Map<LootType, Geo>();
 const ringGeometry = new THREE.RingGeometry(0.46, 0.6, 28);
@@ -1528,6 +1657,29 @@ export function createLoot(type: LootType) {
         box(0.52, 0.06, 0.16, 0xffb52e, [-0.2, 0.3, 0], [0, 0, 0.5]),
         box(0.52, 0.06, 0.16, 0xffb52e, [0.2, 0.3, 0], [0, 0, -0.5]),
         box(0.1, 0.18, 0.1, 0xd98a1e, [0, 0.24, 0]),
+      ]);
+    } else if (type === "mortar") {
+      // mortar marker: bipod tube + two shells
+      geo = merge([
+        cyl(0.09, 0.11, 0.55, 0x39424a, [0, 0.24, 0], [0.5, 0, 0.35]),
+        cyl(0.05, 0.05, 0.34, 0x8a5a1e, [-0.18, 0.1, 0.12], [0.4, 0, 0.2]),
+        cyl(0.05, 0.05, 0.34, 0x8a5a1e, [0.18, 0.1, 0.12], [0.4, 0, -0.2]),
+        cyl(0.16, 0.18, 0.08, 0x2c2c30, [0, 0.04, 0]),
+      ]);
+    } else if (type === "drone") {
+      // counter-radar drone pickup: mini twin-rotor hull
+      geo = merge([
+        box(0.34, 0.14, 0.5, 0x39424a, [0, 0.2, 0]),
+        cyl(0.26, 0.26, 0.03, 0x15181b, [-0.32, 0.3, 0]),
+        cyl(0.26, 0.26, 0.03, 0x15181b, [0.32, 0.3, 0]),
+        ball(0.06, 0xff2418, [0, 0.32, -0.15]),
+      ]);
+    } else if (type === "loadout") {
+      // loadout drop pickup: mini olive crate with amber lid
+      geo = merge([
+        box(0.52, 0.34, 0.52, 0x5a6136, [0, 0.17, 0]),
+        box(0.56, 0.12, 0.56, 0xd98a1f, [0, 0.4, 0]),
+        box(0.14, 0.12, 0.02, 0x35e8c8, [0, 0.2, 0.27]),
       ]);
     } else if (type === "frag" || type === "smoke") {
       const body = type === "frag" ? 0x3d4a2a : 0x8d949c;

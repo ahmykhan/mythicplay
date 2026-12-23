@@ -497,6 +497,30 @@ function zipMotorLoop(name) {
   return normalize(loopXfade(out, dur, xf), -10);
 }
 
+function droneHumLoop(name) {
+  const r = mulberry(hashStr(name));
+  const dur = 1.4;
+  const xf = 0.3;
+  const N = secs(dur + xf);
+  const out = new Float32Array(N);
+  const pk = pink(r, N);
+  const w = white(r, N);
+  // twin-rotor buzz: two blade-pass pulse trains (~23 Hz + ~26 Hz) beating
+  // against a shared frame resonance, plus a quiet electric motor whine.
+  seg(out, flat(bp(pk, 850, 1.3), 0.06), 0, 0.55);   // frame buzz body
+  seg(out, flat(bp(pk, 1700, 2.0), 0.06), 0, 0.3);   // second harmonic bite
+  seg(out, flat(bp(w, 3400, 1.2), 0.08), 0, 0.14);   // rotor tip hiss
+  seg(out, flat(sineConst(188, dur + xf, { attack: 0.05, tau: 1e9 }), 0.05), 0, 0.12); // motor whine
+  seg(out, flat(lp(pk, 220), 0.06), 0, 0.25);        // downwash thrum
+  for (let i = 0; i < N; i++) {
+    const t = i / SR;
+    const blade1 = 0.72 + 0.28 * Math.sin(TAU * 23 * t) + 0.1 * Math.sin(TAU * 46 * t + 0.7);
+    const blade2 = 0.72 + 0.28 * Math.sin(TAU * 26.3 * t + 1.9) + 0.1 * Math.sin(TAU * 52.6 * t);
+    out[i] *= (blade1 + blade2) * 0.62;
+  }
+  return normalize(loopXfade(out, dur, xf), -11);
+}
+
 function planeInteriorLoop(name) {
   const r = mulberry(hashStr(name));
   const dur = 6;
@@ -1209,6 +1233,72 @@ self_revive_loop: () => selfReviveLoop("self_revive_loop"),
     grains(o, r, { at: 0.01, count: 5, fMin: 2200, fMax: 4800, dur: 0.08, g: 0.3, q: 3 });
   }),
   zip_motor_loop: () => zipMotorLoop("zip_motor_loop"),
+  mortar_whistle: () => oneShot("mortar_whistle", 0.75, (o, r) => {
+    const dur = 0.75;
+    const N = secs(dur);
+    const w = white(r, N);
+    // falling-shell scream: resonant sweep 3400→850 Hz with tumble wobble,
+    // hard cut at the end (the sample is timed to the impact frame).
+    for (let i = 0; i < N; i++) {
+      const t = i / SR;
+      const u = t / dur;
+      const f = 3400 * Math.pow(850 / 3400, u * u * 0.85 + u * 0.15);
+      const wob = 1 + 0.03 * Math.sin(TAU * 9 * t + u * 4);
+      const envv = Math.min(1, t / 0.12) * (t < dur - 0.02 ? 1 : 0.12);
+      const s1 = Math.sin(TAU * f * wob * t);
+      const s2 = Math.sin(TAU * f * 2.02 * wob * t);
+      o[i] += (s1 * 0.5 + s2 * 0.14) * envv;
+      o[i] += w[i] * 0.05 * envv; // airframe wind rush under the scream
+    }
+  }),
+  mortar_impact: () => oneShot("mortar_impact", 0.95, (o, r) => {
+    const br = brown(r, secs(0.95));
+    // bass concussion: sub thump + lowpassed brown roar
+    thud(o, r, { f: 58, dur: 0.34, g: 1.0 });
+    seg(o, env(lp(br, 130), { attack: 0.001, tau: 0.3 }), 0, 0.9);
+    seg(o, env(bp(br, 320, 0.8), { attack: 0.001, tau: 0.18 }), 0.002, 0.5);
+    grains(o, r, { at: 0.005, count: 26, fMin: 1800, fMax: 7000, dur: 0.28, g: 0.4, q: 2 }); // dirt crackle
+    tick(o, r, { at: 0.001, f: 2400, q: 0.8, dur: 0.03, g: 0.4, type: "highpass" });
+  }),
+  loadout_flare: () => oneShot("loadout_flare", 1.6, (o, r) => {
+    const w = white(r, secs(1.6));
+    // canister pop, then a sustained chemical-smokegenerator hiss
+    seg(o, env(hp(w, 1500), { attack: 0.0005, tau: 0.02 }), 0, 0.9);
+    tick(o, r, { f: 2100, q: 2.5, dur: 0.05, g: 0.6 });
+    thud(o, r, { f: 340, dur: 0.07, g: 0.4 });
+    seg(o, env(bp(w, 3900, 0.7), { attack: 0.06, tau: 0.85 }), 0.015, 0.55); // generator hiss
+    seg(o, env(bp(w, 1500, 1.0), { attack: 0.05, tau: 0.7 }), 0.015, 0.3);   // smoke body
+    grains(o, r, { at: 0.03, count: 10, fMin: 2600, fMax: 6500, dur: 0.12, g: 0.2, q: 3 }); // grit in the jet
+  }),
+  loadout_land: () => oneShot("loadout_land", 0.55, (o, r) => {
+    const w = white(r, secs(0.55));
+    // armored crate slam: deep thud + steel clang ring + latch rattle
+    thud(o, r, { f: 85, dur: 0.22, g: 1.0 });
+    seg(o, env(lp(w, 500), { attack: 0.001, tau: 0.12 }), 0, 0.6); // dust burst body
+    seg(o, env(bp(w, 2350, 6), { attack: 0.0008, tau: 0.16 }), 0.001, 0.55); // clang partial
+    seg(o, env(bp(w, 3650, 8), { attack: 0.0008, tau: 0.1 }), 0.002, 0.35);
+    tick(o, r, { at: 0.045, f: 2900, q: 4, dur: 0.04, g: 0.5 });  // latch slap
+    grains(o, r, { at: 0.05, count: 12, fMin: 2400, fMax: 6800, dur: 0.14, g: 0.45, q: 3 }); // rattle
+    thud(o, r, { at: 0.12, f: 140, dur: 0.08, g: 0.35 });          // settling knock
+  }),
+  drone_hum_loop: () => droneHumLoop("drone_hum_loop"),
+  radio_squelch: () => oneShot("radio_squelch", 0.22, (o, r) => {
+    const w = white(r, secs(0.22));
+    // headset squelch tail: gated static burst with click edges
+    let gate = 1;
+    let hold = 0;
+    for (let i = 0; i < o.length; i++) {
+      if (--hold <= 0) {
+        gate = r() < 0.42 ? 0.15 + r() * 0.5 : 0.75 + r() * 0.25;
+        hold = 40 + (r() * 260) | 0;
+      }
+      o[i] = w[i] * gate;
+    }
+    const b = bp(o, 2600, 0.8);
+    o.set(b);
+    tick(o, r, { f: 3200, q: 1.5, dur: 0.02, g: 0.7 }); // squelch click open
+    tick(o, r, { at: 0.19, f: 2400, q: 1.5, dur: 0.025, g: 0.55 }); // click shut
+  }),
   crate_open: () => oneShot("crate_open", 1.05, (o, r) => {
     tick(o, r, { f: 1600, q: 2, dur: 0.03, g: 0.6 });
     thud(o, r, { at: 0.05, f: 230, dur: 0.14, g: 0.7 });
@@ -1239,7 +1329,7 @@ self_revive_loop: () => selfReviveLoop("self_revive_loop"),
   }),
 };
 
-const LOOPS = new Set(["suv_idle", "suv_rev", "atv_loop", "tire_skid", "tire_flat_loop", "low_hp_breath_loop", "fire_loop", "crate_hum", "plane_interior_loop", "plane_exterior_loop", "skydive_wind_loop", "chute_flutter_loop", "zip_motor_loop"]);
+const LOOPS = new Set(["suv_idle", "suv_rev", "atv_loop", "tire_skid", "tire_flat_loop", "low_hp_breath_loop", "fire_loop", "crate_hum", "plane_interior_loop", "plane_exterior_loop", "skydive_wind_loop", "chute_flutter_loop", "zip_motor_loop", "drone_hum_loop"]);
 const SLOTS = Object.keys(RENDERERS).sort();
 
 /* ------------------------------------------------------------------ output */
