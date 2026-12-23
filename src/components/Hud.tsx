@@ -874,7 +874,12 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
       {playing && hud.vehicle === "driving" && (
         <div className="text-shadow absolute left-1/2 top-[62%] -translate-x-1/2 text-center">
           <span className="font-display text-4xl">{hud.speed}</span> <span className="text-xs font-bold">KM/H</span>
-          {!touch && <div className="text-xs font-bold text-white/70">E to get out · Shift to boost</div>}
+          {!touch && <div className="text-xs font-bold text-white/70">E to get out · Shift to boost · Tab switch seat</div>}
+          {touch && (
+            <button type="button" onClick={() => game.input.press("inventory")} className="pointer-events-auto mt-1 whitespace-nowrap rounded-sm bg-pubg px-4 py-1 font-display text-lg text-black">
+              SWITCH SEAT
+            </button>
+          )}
         </div>
       )}
 
