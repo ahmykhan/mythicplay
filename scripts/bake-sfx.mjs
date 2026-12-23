@@ -663,6 +663,77 @@ function airstrikeBrrrt(name) {
   });
 }
 
+/* ------------------------------------------------------ downed/arena/surge
+ * Self-revive syringe hold, detention buzzer/win sting and the surge
+ * redeploy alert: pulsed resonant bands, heartbeat thuds under a hiss
+ * bed and metallic chirps — filtered-noise physical models only. */
+function arenaBuzzer(name) {
+  return oneShot(name, 0.75, (o, r) => {
+    const w = white(r, secs(0.75));
+    const br = brown(r, secs(0.75));
+    // gritty steel-gate klaxon: rapid resonant pulses over a buzz body
+    for (let i = 0; i < 11; i++) {
+      seg(o, env(bp(w, 620, 1.6), { attack: 0.002, tau: 0.018 }), i * 0.055, 0.75);
+      seg(o, env(bp(w, 1240, 2.2), { attack: 0.002, tau: 0.014 }), i * 0.055 + 0.008, 0.45);
+    }
+    seg(o, env(bp(br, 180, 1.4), { attack: 0.004, tau: 0.3 }), 0, 0.7);
+    seg(o, env(lp(br, 420), { attack: 0.01, tau: 0.25 }), 0, 0.55);
+    tick(o, r, { at: 0, f: 900, q: 1.2, dur: 0.03, g: 0.7 });               // gate slam
+  });
+}
+
+function arenaWin(name) {
+  return oneShot(name, 0.85, (o, r) => {
+    const w = white(r, secs(0.85));
+    const br = brown(r, secs(0.85));
+    // punchy tactical percussion sting: low thumps + rising metallic pings
+    thud(o, r, { at: 0, f: 120, dur: 0.3, g: 0.95 });
+    thud(o, r, { at: 0.09, f: 95, dur: 0.35, g: 0.8 });
+    seg(o, env(bp(w, 1560, 4), { attack: 0.001, tau: 0.09 }), 0.02, 0.55);
+    seg(o, env(bp(w, 2090, 4), { attack: 0.001, tau: 0.1 }), 0.12, 0.5);
+    seg(o, env(bp(w, 2790, 4), { attack: 0.001, tau: 0.13 }), 0.22, 0.45);
+    seg(o, env(hp(w, 3400), { attack: 0.002, tau: 0.06 }), 0, 0.4);         // impact sizzle
+    seg(o, env(lp(br, 300), { attack: 0.01, tau: 0.3 }), 0, 0.65);
+    tick(o, r, { at: 0.3, f: 2600, q: 3, dur: 0.04, g: 0.4 });              // latch of victory
+  });
+}
+
+function selfReviveLoop(name) {
+  const r = mulberry(hashStr(name));
+  const dur = 1.2;
+  const xf = 0.3;
+  const N = secs(dur + xf);
+  const out = new Float32Array(N);
+  const w = white(r, N);
+  const br = brown(r, N);
+  // steady injector hiss bed (wraps seamlessly through the crossfade)
+  seg(out, env(lp(w, 1700), { attack: 0.06, tau: 3 }), 0, 0.5);
+  seg(out, env(bp(br, 220, 1.1), { attack: 0.04, tau: 2 }), 0, 0.4);
+  // heartbeat-pulse tension: twin low thuds per cycle
+  for (const at of [0.08, 0.66]) {
+    seg(out, flat(sineConst(54, 0.16, { attack: 0.004, tau: 0.07 }), at), at, 0.85);
+    seg(out, flat(sineConst(58, 0.12, { attack: 0.004, tau: 0.06 }), at + 0.16), at + 0.16, 0.55);
+  }
+  seg(out, env(bp(w, 3200, 2), { attack: 0.02, tau: 0.5 }), 0.3, 0.16);     // pressurised hiss shimmer
+  return normalize(loopXfade(out, dur, xf), -9);
+}
+
+function redeployAlert(name) {
+  return oneShot(name, 0.65, (o, r) => {
+    const w = white(r, secs(0.65));
+    // urgent metallic radio siren: three rising chirps + static edge
+    const chirp = (at, f0, f1, g) => {
+      seg(o, env(bp(w, f0, 3), { attack: 0.002, tau: 0.05 }), at, g);
+      seg(o, env(bp(w, f1, 3), { attack: 0.002, tau: 0.06 }), at + 0.05, g * 0.9);
+    };
+    chirp(0, 1350, 1850, 0.6);
+    chirp(0.16, 1350, 1850, 0.65);
+    chirp(0.32, 1500, 2200, 0.7);
+    seg(o, env(hp(w, 2400), { attack: 0.002, tau: 0.03 }), 0, 0.35);        // radio static edge
+    seg(o, env(bp(w, 440, 1.4), { attack: 0.003, tau: 0.09 }), 0.02, 0.4);
+  });
+}
+
 /* --------------------------------------------------------------- one-shots */
 
 function oneShot(name, dur, render) {
@@ -790,6 +861,7 @@ const RENDERERS = {
   suv_rev: () => engineLoop("suv_rev", { pps: 120, formantF: 430, formantG: 0.45, puffHz: 900, jitter: 0.02 }),
   atv_loop: () => engineLoop("atv_loop", { pps: 47, formantF: 500, formantG: 0.35, puffHz: 800, barkF: 720, jitter: 0.05, missEvery: 7 }),
   tire_skid: () => tireSkidLoop("tire_skid"),
+self_revive_loop: () => selfReviveLoop("self_revive_loop"),
   car_crash: () => oneShot("car_crash", 0.85, (o, r) => {
     thud(o, r, { f: 300, dur: 0.3, g: 1.0 });
     const w = white(r, secs(0.4));
@@ -813,6 +885,9 @@ const RENDERERS = {
   plane_exterior_loop: () => planeExteriorLoop("plane_exterior_loop"),
   skydive_wind_loop: () => skydiveWindLoop("skydive_wind_loop"),
   chute_flutter_loop: () => chuteFlutterLoop("chute_flutter_loop"),
+  arena_buzzer: () => arenaBuzzer("arena_buzzer"),
+  arena_win: () => arenaWin("arena_win"),
+  redeploy_alert: () => redeployAlert("redeploy_alert"),
   cash_pickup: () => cashPickup("cash_pickup"),
   buy_confirm: () => buyConfirm("buy_confirm"),
   contract_accept: () => contractAccept("contract_accept"),

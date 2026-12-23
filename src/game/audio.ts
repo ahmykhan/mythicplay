@@ -77,6 +77,7 @@ const ALL_SLOTS = [
   "ramp_hydraulic", "jump_horn", "chute_open", "chute_cut", "land_heavy",
   "knife_throw", "knife_impact_flesh", "knife_impact_hard", "knife_pickup", "melee_swing", "melee_hit",
   "cash_pickup", "buy_confirm", "contract_accept", "contract_complete", "jet_flyby", "airstrike_brrrt",
+  "arena_buzzer", "arena_win", "redeploy_alert", "self_revive_loop",
 ];
 /** Loaded first so combat audio is ready immediately after unlock. */
 const PRIORITY_SLOTS = [
@@ -84,7 +85,7 @@ const PRIORITY_SLOTS = [
   "hit_flesh", "hit_armor", "armor_break", "hit_headshot", "kill_confirm", "squad_wipe",
   "bolt_click", "footstep_concrete", "footstep_dirt", "explosion_close", "explosion_far",
 ];
-const LOOP_SLOTS = new Set(["suv_idle", "suv_rev", "atv_loop", "tire_skid", "fire_loop", "crate_hum", "plane_interior_loop", "plane_exterior_loop", "skydive_wind_loop", "chute_flutter_loop"]);
+const LOOP_SLOTS = new Set(["suv_idle", "suv_rev", "atv_loop", "tire_skid", "fire_loop", "crate_hum", "plane_interior_loop", "plane_exterior_loop", "skydive_wind_loop", "chute_flutter_loop", "self_revive_loop"]);
 const COMBAT_SLOTS = new Set([
   "gun_ar", "gun_ump", "gun_smg", "gun_shotgun", "gun_sniper", "gun_pistol", "gun_suppressed",
   "hit_flesh", "hit_armor", "armor_break", "hit_headshot", "kill_confirm", "squad_wipe",
@@ -969,6 +970,32 @@ export class AudioEngine {
     if (!this.play("chute_cut", 0.9, 0, {})) {
       this.burst({ dur: 0.05, gain: 0.3, freq: 2600, type: "highpass" });
     }
+  }
+
+  /** Detention gate buzzer klaxon (duel start). */
+  arenaBuzzer() {
+    if (!this.play("arena_buzzer", 1, 0, {})) {
+      this.burst({ dur: 0.5, gain: 0.35, freq: 620, type: "bandpass", q: 1.6 });
+    }
+  }
+
+  /** Duel victory percussion sting. */
+  arenaWin() {
+    if (!this.play("arena_win", 1, 0, {})) {
+      this.burst({ dur: 0.4, gain: 0.4, freq: 200, type: "lowpass" });
+    }
+  }
+
+  /** Urgent metallic chirp: arena closed / surge disabled. */
+  redeployAlert() {
+    if (!this.play("redeploy_alert", 0.95, 0, {})) {
+      this.burst({ dur: 0.3, gain: 0.3, freq: 1800, type: "bandpass", q: 3 });
+    }
+  }
+
+  /** Self-revive syringe hold loop (hiss + heartbeat bed), on/off. */
+  setSelfRevive(on: boolean) {
+    this.loopBed("self_revive_loop", on ? 1 : 0, 0, "revive", 0.55);
   }
 
   /** Crisp cash-bundle rustle + chime (own pickup). */

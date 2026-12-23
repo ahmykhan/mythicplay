@@ -114,6 +114,10 @@ export class Actor {
   /** Precision Jet Strike equipped (bought, not yet called) + airspace cooldown stamp */
   strikeHeld = false;
   strikeReadyAt = 0;
+  /** 1v1 Detention Arena second chance already spent */
+  arenaUsed = false;
+  /** hidden reserve bot held back for Detention Arena duels */
+  arenaReserve = false;
   /** Counter-UAV seconds remaining (mirror field — the owner decrements it) */
   counterT = 0;
   lastShot = -99;

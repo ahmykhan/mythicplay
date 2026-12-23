@@ -44,6 +44,8 @@ export interface LocalDeps {
   pickups?: Pickups;
   /** world throwing-knife simulation (silent walk-over recovery) */
   knives?: Knives;
+  /** SURGE REDEPLOY: aerial spectate centre while the countdown runs */
+  aerialSpectate?: () => { x: number; z: number } | null;
   say: (title: string, sub: string, tone: "info" | "warn") => void;
   stats: { shots: number; hits: number; platesUsed: number };
 }
@@ -293,6 +295,9 @@ export class LocalPlayer {
   binocDist = 0;
   private binocVm: THREE.Mesh | null = null;
   private prevFire = false;
+  /** self-revive injector held in view while the F-hold channels */
+  private reviveVis = false;
+  private aerialLook: THREE.Vector3 | null = null;
   private handKnife: THREE.Mesh | null = null;
   private meleeDur = 0.44;
   private meleeKind = "";
@@ -726,6 +731,57 @@ export class LocalPlayer {
     this.knives = 2;
     this.reloadT = 0;
     this.d.audio.heal();
+  }
+
+  /** Detention Arena: swap to the mirrored duel loadout (host picks the weapon). */
+  setDuelLoadout(weapon: WeaponId, nade: "frag" | "flash") {
+    const me = this.me;
+    this.binoc = false;
+    this.strikeHeld = 0;
+    this.slots[0] = weapon;
+    me.weapon = weapon;
+    this.mag[weapon] = this.effDef(weapon).mag;
+    this.reserve[weapon] = this.effDef(weapon).maxReserve;
+    this.plates = 0;
+    this.medkits = 0;
+    this.frags = nade === "frag" ? 1 : 0;
+    this.flashes = nade === "flash" ? 1 : 0;
+    this.smokes = 0;
+    this.molotovs = 0;
+    this.knives = 0;
+    this.applyViewWeapon(weapon);
+  }
+
+  /** Hard teleport (arena gates / sky redeploy): position + velocity reset. */
+  teleportReset(x: number, y: number, z: number, yaw?: number) {
+    this.me.pos.set(x, y, z);
+    if (yaw !== undefined) this.yaw = yaw;
+    this.pitch = 0;
+    this.velX = 0;
+    this.velZ = 0;
+    this.vy = 0;
+    this.grounded = false;
+    this.lungeT = 0;
+    this.binoc = false;
+  }
+
+  /** Hold a duelist at their gate during the arena countdown (yaw reset, pitch kept). */
+  pinPosition(x: number, y: number, z: number, yaw: number) {
+    this.me.pos.set(x, y, z);
+    this.yaw = yaw;
+    this.velX = 0;
+    this.velZ = 0;
+    this.vy = 0;
+  }
+
+  /** SURGE REDEPLOY relaunch kit: starter SMG topped up + 2 plates. */
+  resetSurgeGear() {
+    this.slots[0] = "smg";
+    this.me.weapon = "smg";
+    this.mag.smg = this.effDef("smg").mag;
+    this.reserve.smg = this.effDef("smg").maxReserve;
+    this.plates = 2;
+    this.applyViewWeapon("smg");
   }
 
   /** Credit a host-paid tactical contract reward (cash + bonus plates). */
@@ -1211,17 +1267,20 @@ export class LocalPlayer {
   /** Downed players crawl toward their team-mates. */
   /** 0..1 hold-F self-revive progress while downed with a kit, else -1 */
   get selfReviveProgress() {
-    return this.me.downed && this.me.hasSelfRevive ? clamp(this.selfReviveT / 5.5, 0, 1) : -1;
+    return this.me.downed && this.me.hasSelfRevive ? clamp(this.selfReviveT / 4, 0, 1) : -1;
   }
 
   private updateDowned(dt: number, f: LocalFrame) {
     const me = this.me;
     const { input, world } = this.d;
     input.sprintLocked = false;
-    // Last Stand: hold F for 5.5s with a self-revive kit to get back up at 40 HP
-    if (me.hasSelfRevive && !f.blocked && input.useHeld()) {
+    // Last Stand: hold F for 4.0s with a self-revive kit to get back up at 40 HP
+    const reviving = me.hasSelfRevive && !f.blocked && input.useHeld();
+    this.reviveVis = reviving;
+    this.d.audio.setSelfRevive(reviving);
+    if (reviving) {
       this.selfReviveT += dt;
-      if (this.selfReviveT >= 5.5) {
+      if (this.selfReviveT >= 4) {
         this.selfReviveT = 0;
         me.downed = false;
         me.hasSelfRevive = false; // the kit is consumed
@@ -1230,6 +1289,8 @@ export class LocalPlayer {
         me.bleed = 0;
         me.bleedoutTimer = 0;
         me.revive = 0;
+        this.reviveVis = false;
+        this.d.audio.setSelfRevive(false);
         this.d.say("BACK UP", "Self-revive complete", "info");
         this.d.audio.heal();
       }
@@ -1240,9 +1301,9 @@ export class LocalPlayer {
     const fx = Math.sin(this.yaw);
     const fz = Math.cos(this.yaw);
     if (moving > 0.05) {
-      world.moveCircle(me.pos, (fx * move.y - fz * move.x) * 1.2 * dt, (fz * move.y + fx * move.x) * 1.2 * dt, 0.45, 0.7);
+      world.moveCircle(me.pos, (fx * move.y - fz * move.x) * 2.2 * dt, (fz * move.y + fx * move.x) * 2.2 * dt, 0.45, 0.7);
     }
-    me.speed = moving > 0.05 ? 1.2 : 0;
+    me.speed = moving > 0.05 ? 2.2 : 0;
     me.mx = moving > 0.05 ? move.x / moving : 0;
     me.mz = moving > 0.05 ? move.y / moving : 1;
     me.yaw = this.yaw;
@@ -1727,6 +1788,7 @@ export class LocalPlayer {
     this.meleeT = Math.max(0, this.meleeT - dt);
     this.meleeRoll = damp(this.meleeRoll, 0, 9, dt);
     this.strikeCdT = Math.max(0, this.strikeCdT - dt);
+    if (!me.downed) this.d.audio.setSelfRevive(false);
     if (this.binoc) {
       this.aimT = 0;
       if (this.switchT > 0 || this.throwT > 0 || f.blocked || me.veh >= 0 || this.strikeHeld <= 0) {
@@ -2761,7 +2823,7 @@ export class LocalPlayer {
     me.poseTac = this.tacSprint;
     me.posePlating = this.plateT >= 0 && me.veh < 0;
     me.plateProg = me.posePlating ? this.plateAnim.progress : -1;
-    const pivot = this.v1.set(me.pos.x, me.pos.y + eyeHeight(me.stanceT) - this.slideK * 0.3, me.pos.z);
+    const pivot = this.v1.set(me.pos.x, me.pos.y + (me.downed ? 0.62 : eyeHeight(me.stanceT)) - this.slideK * 0.3, me.pos.z);
     // subtle procedural head-bob while moving on foot (fades out in ADS)
     if (onFoot && this.grounded) {
       const bk = clamp(me.speed / 8, 0, 1) * (1 - this.aimT * 0.75);
@@ -2789,7 +2851,7 @@ export class LocalPlayer {
         cam.y += 1.15 * this.landBlend;
         cam.y = Math.max(cam.y, world.getHeight(cam.x, cam.z) + 0.2);
       }
-      this.view.visible = !scoped && this.landBlend <= 0.25;
+      this.view.visible = !scoped && this.landBlend <= 0.25 && !me.downed;
       me.soldier.root.visible = !scoped && this.landBlend > 0.25;
     } else if (passenger) {
       // first person from the seat head position; me.pos already rides the
@@ -2815,13 +2877,27 @@ export class LocalPlayer {
     } else {
       const offset = this.v2.copy(this.forward);
       if (!me.alive) {
-        // spectate the killer / last living team-mate if one was assigned
-        const spec = this.spectateId >= 0 ? this.d.actors[this.spectateId] : null;
-        const sp = spec?.alive ? spec.pos : me.pos;
-        this.orbit += dt * 0.35;
-        const a = this.yaw + this.orbit;
-        offset.set(-Math.sin(a) * 4.6, 1.3, -Math.cos(a) * 4.6);
-        pivot.set(sp.x, sp.y + 1.2, sp.z);
+        const aerial = this.d.aerialSpectate?.() ?? null;
+        if (aerial) {
+          // SURGE REDEPLOY: slow aerial orbit over the safe zone while the
+          // 8 s countdown runs (camera handled by the lookAt override below)
+          this.orbit += dt * 0.14;
+          const gy = world.getHeight(aerial.x, aerial.z);
+          (this.aerialLook ??= new THREE.Vector3()).set(aerial.x, gy + 2, aerial.z);
+          // aim the shared rig: pivot at zone centre, offset up-and-out to
+          // the aerial orbit radius (lookAt override below tracks the centre)
+          pivot.set(aerial.x, gy + 2, aerial.z);
+          offset.set(Math.sin(this.orbit) * 85, 103, Math.cos(this.orbit) * 85);
+        } else {
+          this.aerialLook = null;
+          // spectate the killer / last living team-mate if one was assigned
+          const spec = this.spectateId >= 0 ? this.d.actors[this.spectateId] : null;
+          const sp = spec?.alive ? spec.pos : me.pos;
+          this.orbit += dt * 0.35;
+          const a = this.yaw + this.orbit;
+          offset.set(-Math.sin(a) * 4.6, 1.3, -Math.cos(a) * 4.6);
+          pivot.set(sp.x, sp.y + 1.2, sp.z);
+        }
       } else if (me.air === PLANE) {
         offset.multiplyScalar(-24);
         offset.y += 4;
@@ -2855,9 +2931,13 @@ export class LocalPlayer {
       this.shake = damp(this.shake, 0, 10, dt);
     }
     if (!me.alive) {
-      const spec = this.spectateId >= 0 ? this.d.actors[this.spectateId] : null;
-      const sp = spec?.alive ? spec.pos : me.pos;
-      camera.lookAt(sp.x, sp.y + 0.9, sp.z);
+      if (this.aerialLook) {
+        camera.lookAt(this.aerialLook.x, this.aerialLook.y, this.aerialLook.z);
+      } else {
+        const spec = this.spectateId >= 0 ? this.d.actors[this.spectateId] : null;
+        const sp = spec?.alive ? spec.pos : me.pos;
+        camera.lookAt(sp.x, sp.y + 0.9, sp.z);
+      }
     }
     else {
       camera.lookAt(infilDrive ? this.v2.copy(f.infilCam!.look) : this.v2.copy(cam).add(this.forward));
@@ -3078,7 +3158,13 @@ export class LocalPlayer {
     }
     // stim syringe: rises from bottom-right, jabs in at ~65% of the 0.65s animation
     const stimP = this.stimAnimT > 0 ? 1 - this.stimAnimT / 0.65 : -1;
-    this.stimVm.visible = stimP >= 0;
+    this.stimVm.visible = stimP >= 0 || this.reviveVis;
+    if (this.reviveVis && stimP < 0) {
+      // left-hand injector pressed to the arm, jabbing pulses while F is held
+      const jab = 0.5 + 0.5 * Math.sin(this.t * 16);
+      this.stimVm.position.set(lerp(0.36, 0.1, 0.7), lerp(-0.38, -0.24, 0.7) + jab * 0.012, lerp(-0.52, -0.4, 0.7) - jab * 0.03);
+      this.stimVm.rotation.set(lerp(0.9, 0.15, 0.7), lerp(-0.7, -1.15, 0.7), lerp(0.5, 0.2, 0.7));
+    }
     if (stimP >= 0) {
       const raise = smooth(clamp(stimP / 0.55, 0, 1));
       const jab = stimP > 0.55 && stimP < 0.85 ? Math.sin(((stimP - 0.55) / 0.3) * Math.PI) : 0;

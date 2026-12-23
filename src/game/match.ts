@@ -1,5 +1,25 @@
 import * as THREE from "three";
 import { Actor, CHUTE, FALL, GROUND, PLANE, bodyHeight } from "./actor";
+import {
+  DUEL_COUNTDOWN, DUEL_FLAG_AT, DUEL_FLAG_RING, DUEL_RING_HOLD, DUEL_TIME_LIMIT, DUEL_WEAPONS,
+  arenaCenter, arenaGate, clampToArena,
+} from "./detentionArena";
+
+interface DuelState {
+  humanId: number;
+  botId: number;
+  idx: number;
+  startAt: number;
+  flagAt: number;
+  spawned: boolean;
+  ringTime: number;
+  hx: number;
+  hz: number;
+  gx: number;
+  gz: number;
+  cx: number;
+  cz: number;
+}
 import { Bot, BOT_HEALTH, type BotContext } from "./bot";
 import {
   BUY_PRICES, BUY_STATIONS, MAX_ARMOR, PLATE_ARMOR, RESURGENCE_CRATE_BONUS, RESURGENCE_KILL_BONUS,
@@ -47,6 +67,8 @@ export class Match {
   private readonly respawnTimers = new Map<number, number>();
   /** scheduled Precision Airstrikes (damage lands as the jets pass the centre) */
   private readonly strikes: { owner: number; x: number; z: number; yaw: number; hitAt: number }[] = [];
+  /** active Detention Arena duels, keyed by the human fighter's actor id */
+  private readonly duels = new Map<number, DuelState>();
   private trophySeq = 1;
   private readonly tmpV = new THREE.Vector3();
   private readonly tmpV2 = new THREE.Vector3();
@@ -162,6 +184,7 @@ export class Match {
 
   damage(target: Actor, amount: number, by: Actor | null, head: boolean, weapon: string, piercing = false) {
     if (this.over || !target.alive || target.air === PLANE) return;
+    if (this.inCountdown(target) || (by && this.inCountdown(by))) return; // gates still locked
     if (by && by !== target && by.team === target.team) return;
     if (head && target.helmet) amount *= 0.65;
     // armor absorbs damage first (in full); only the overflow reaches HP
@@ -192,13 +215,16 @@ export class Match {
     const hasReviver = target.hasSelfRevive || this.d.actors.some(
       (o) => o !== target && o.teamId === target.teamId && o.alive && !o.downed,
     );
-    if (hasReviver && !target.downed) {
+    // ~20% of bots knocked at close-mid range crawl for 5 s — finisher window
+    const botDown =
+      target.bot && by !== null && by !== target && by.pos.distanceTo(target.pos) < 25 && Math.random() < 0.2;
+    if ((hasReviver || botDown) && !target.downed && !this.inArena(target)) {
       target.downed = true;
       target.downedOnce = true;
       target.lifeState = "downed";
       target.hp = 1;
-      target.bleed = 45;
-      target.bleedoutTimer = 45;
+      target.bleed = target.hasSelfRevive ? 18 : botDown ? 5 : 45;
+      target.bleedoutTimer = target.bleed;
       target.revive = 0;
       target.veh = -1;
       this.d.emit({ k: "downed", id: target.id });
@@ -208,6 +234,7 @@ export class Match {
   }
 
   private kill(target: Actor, by: Actor | null, head: boolean, weapon: string) {
+    if (this.tryArenaGate(target, by)) return;
     target.alive = false;
     target.downed = false;
     target.lifeState = "eliminated";
@@ -245,8 +272,8 @@ export class Match {
     // Resurgence: the killer's dead team-mates redeploy sooner; the victim
     // joins the queue while the match is still in its early circles
     if (by && by !== target) this.reduceRespawn(by.teamId, RESURGENCE_KILL_BONUS, by.id);
-    if (this.d.setup.resurgence && !this.over && this.d.zone.phaseIndex <= RESURGENCE_LAST_PHASE) {
-      this.respawnTimers.set(target.id, RESURGENCE_TIME);
+    if ((this.d.setup.resurgence || this.d.setup.surge) && !this.over && this.d.zone.phaseIndex <= RESURGENCE_LAST_PHASE) {
+      this.respawnTimers.set(target.id, this.d.setup.surge ? 8 : RESURGENCE_TIME);
     }
   }
 
@@ -482,6 +509,198 @@ export class Match {
     }
   }
 
+  /* ------------------------------------------------- 1v1 Detention Arena
+   * First full elimination (standard BR, before Circle 4, >=5 alive, once
+   * per fighter) diverts into a mirrored duel at the off-map arena instead
+   * of ending the match. The host owns the whole loop: reserve-bot rival,
+   * countdown pins, overtime flag ring, win/lose resolution.
+   */
+
+  private inArena(a: Actor): boolean {
+    for (const d of this.duels.values()) if (d.humanId === a.id || d.botId === a.id) return true;
+    return false;
+  }
+
+  private inCountdown(a: Actor): boolean {
+    for (const d of this.duels.values()) {
+      if ((d.humanId === a.id || d.botId === a.id) && this.time < d.startAt) return true;
+    }
+    return false;
+  }
+
+  private tryArenaGate(target: Actor, by: Actor | null): boolean {
+    void by;
+    // a duel bot dying = the human won the duel
+    for (const d of this.duels.values()) {
+      if (d.botId === target.id) {
+        this.winDuel(d);
+        return true;
+      }
+    }
+    // the human duelist dying = duel lost (normal kill flow continues)
+    for (const d of this.duels.values()) {
+      if (d.humanId === target.id) {
+        this.loseDuel(d);
+        return false;
+      }
+    }
+    if (target.bot || target.arenaUsed || this.d.setup.surge || this.d.setup.mode !== "campaign") return false;
+    if (this.d.zone.phaseIndex > RESURGENCE_LAST_PHASE) return false; // arena closed at Circle 4
+    if (this.aliveCount() < 5) return false;
+    return this.startDuel(target);
+  }
+
+  private startDuel(human: Actor): boolean {
+    const usedIdx = new Set([...this.duels.values()].map((d) => d.idx));
+    let idx = -1;
+    for (let i = 0; i < 3; i++) if (!usedIdx.has(i)) { idx = i; break; }
+    if (idx < 0) return false;
+    const bot = this.d.actors.find((a) => a.bot && a.arenaReserve && !a.alive && !this.inArena(a));
+    if (!bot) return false;
+    const weapon = DUEL_WEAPONS[Math.floor(Math.random() * DUEL_WEAPONS.length)];
+    const nade: "frag" | "flash" = Math.random() < 0.5 ? "frag" : "flash";
+    const ga = arenaGate(idx, "a");
+    const gb = arenaGate(idx, "b");
+    const c = arenaCenter(idx);
+    human.arenaUsed = true;
+    human.hp = 100;
+    human.armor = 0;
+    human.helmet = false;
+    human.downed = false;
+    human.lifeState = "alive";
+    human.veh = -1;
+    human.seat = -1;
+    human.speed = 0;
+    human.weapon = weapon;
+    human.air = GROUND;
+    human.pos.set(ga.x, 0, ga.z);
+    human.yaw = ga.yaw;
+    bot.alive = true;
+    bot.lifeState = "alive";
+    bot.hp = 100;
+    bot.armor = 0;
+    bot.helmet = false;
+    bot.downed = false;
+    bot.gasMask = 0;
+    bot.cash = 0;
+    bot.weapon = weapon;
+    bot.air = GROUND;
+    bot.pos.set(gb.x, 0, gb.z);
+    bot.yaw = gb.yaw;
+    bot.deadFor = 0;
+    const b = this.bots.get(bot.id);
+    if (b) {
+      b.target = human;
+      b.hear(human.pos, 1);
+    }
+    const startAt = this.time + DUEL_COUNTDOWN;
+    this.duels.set(human.id, {
+      humanId: human.id,
+      botId: bot.id,
+      idx,
+      startAt,
+      flagAt: startAt + DUEL_FLAG_AT,
+      spawned: false,
+      ringTime: 0,
+      hx: ga.x,
+      hz: ga.z,
+      gx: gb.x,
+      gz: gb.z,
+      cx: c.x,
+      cz: c.z,
+    });
+    this.d.emit({
+      k: "arenaStart", id: human.id, bot: bot.id, idx, weapon, nade,
+      x: ga.x, z: ga.z, yaw: ga.yaw, at: this.time,
+    });
+    return true;
+  }
+
+  private despawnDuelBot(bot: Actor) {
+    bot.alive = false;
+    bot.lifeState = "eliminated";
+    bot.air = PLANE;
+    bot.pos.set(2200, -100, 2200);
+    bot.speed = 0;
+    const b = this.bots.get(bot.id);
+    if (b) b.target = null;
+  }
+
+  private winDuel(d: DuelState) {
+    this.duels.delete(d.humanId);
+    const human = this.d.actors[d.humanId];
+    const bot = this.d.actors[d.botId];
+    if (bot) this.despawnDuelBot(bot);
+    if (!human) return;
+    human.hp = 100;
+    human.armor = Math.min(MAX_ARMOR, PLATE_ARMOR * 2);
+    human.cash += 1500;
+    human.downed = false;
+    human.lifeState = "alive";
+    const { world, zone } = this.d;
+    let spot = world.randomOpenPoint(zone.current.x, zone.current.z, 0, Math.max(4, zone.current.r * 0.6));
+    spot ??= new THREE.Vector3(zone.current.x, world.getHeight(zone.current.x, zone.current.z), zone.current.z);
+    human.pos.set(spot.x, Math.max(spot.y, world.getHeight(spot.x, spot.z)) + 112, spot.z);
+    human.air = FALL;
+    human.veh = -1;
+    this.d.emit({ k: "arenaEnd", id: human.id, bot: bot?.id ?? -1, win: true, x: human.pos.x, y: human.pos.y, z: human.pos.z });
+  }
+
+  private loseDuel(d: DuelState) {
+    this.duels.delete(d.humanId);
+    const bot = this.d.actors[d.botId];
+    if (bot) this.despawnDuelBot(bot);
+    this.d.emit({ k: "arenaEnd", id: d.humanId, bot: d.botId, win: false });
+  }
+
+  private duelTick(dt: number) {
+    if (this.duels.size === 0) return;
+    for (const d of [...this.duels.values()]) {
+      const human = this.d.actors[d.humanId];
+      const bot = this.d.actors[d.botId];
+      if (!human || !bot || !human.alive || !bot.alive) {
+        this.duels.delete(d.humanId);
+        continue;
+      }
+      if (this.time < d.startAt) {
+        // countdown: both fighters pinned to their gates
+        human.pos.set(d.hx, 0, d.hz);
+        bot.pos.set(d.gx, 0, d.gz);
+      }
+      clampToArena(human.pos, d.idx);
+      clampToArena(bot.pos, d.idx);
+      human.pos.y = 0;
+      bot.pos.y = 0;
+      const b = this.bots.get(bot.id);
+      if (b && this.time >= d.startAt && !b.target) b.target = human;
+      if (!d.spawned && this.time >= d.flagAt) {
+        d.spawned = true;
+        this.d.emit({ k: "arenaFlag", x: d.cx, z: d.cz });
+      }
+      if (d.spawned) {
+        const inRing = Math.hypot(human.pos.x - d.cx, human.pos.z - d.cz) < DUEL_FLAG_RING;
+        if (inRing) {
+          d.ringTime += dt;
+          if (d.ringTime >= DUEL_RING_HOLD) {
+            this.winDuel(d);
+            continue;
+          }
+        } else {
+          d.ringTime = Math.max(0, d.ringTime - dt * 0.5);
+        }
+      }
+      if (this.time >= d.startAt + DUEL_TIME_LIMIT) {
+        const inRing = Math.hypot(human.pos.x - d.cx, human.pos.z - d.cz) < DUEL_FLAG_RING;
+        if (inRing && d.spawned) {
+          this.winDuel(d);
+        } else {
+          this.loseDuel(d);
+          this.kill(human, bot, false, "Detention Arena");
+        }
+      }
+    }
+  }
+
   /** Drop an eliminated fighter back in from the sky (Resurgence / Redeploy). */
   private respawnActor(a: Actor) {
     const { actors, world, zone } = this.d;
@@ -502,6 +721,10 @@ export class Match {
     a.bleed = 0;
     a.bleedoutTimer = 0;
     a.revive = 0;
+    if (this.d.setup.surge) {
+      a.cash = Math.max(500, a.cash); // Surge drops relaunch with at least $500
+      a.weapon = "smg";
+    }
     a.veh = -1;
     a.seat = -1;
     a.speed = 0;
@@ -515,7 +738,7 @@ export class Match {
   }
 
   private updateRespawns(dt: number) {
-    if (!this.d.setup.resurgence) return;
+    if (!this.d.setup.resurgence && !this.d.setup.surge) return;
     for (const [id, t] of [...this.respawnTimers]) {
       const a = this.d.actors[id];
       if (!a || a.alive || this.d.zone.phaseIndex > RESURGENCE_LAST_PHASE) {
@@ -570,6 +793,7 @@ export class Match {
   };
 
   private botShoot = (bot: Bot, target: Actor, hit: boolean, damage: number) => {
+    if (this.inCountdown(bot.actor)) return; // arena gates still locked
     const a = bot.actor;
     a.lastShot = this.time;
     const weapon = bot.actor.weapon;
@@ -705,6 +929,7 @@ export class Match {
     this.updateVehicles(dt);
 
     this.updateRespawns(dt);
+    this.duelTick(dt);
     this.applyAirstrikes(mt);
     const landing = mt > this.window[1];
     if (landing && zone.update(dt) === "shrink") {
@@ -767,12 +992,12 @@ export class Match {
         } else a.revive = Math.max(0, a.revive - dt);
         continue;
       }
-      if (landing && (a.air === GROUND || a.air === CHUTE) && !zone.contains(a.pos.x, a.pos.z)) {
+      if (landing && (a.air === GROUND || a.air === CHUTE) && !zone.contains(a.pos.x, a.pos.z) && !this.inArena(a)) {
         if (a.gasMask > 0) a.gasMask = Math.max(0, a.gasMask - dt); // filter burns down instead of health
         else this.damage(a, cfg.zoneDps * dt, null, false, "Blue Zone", true);
       }
       // HP regenerates after 5s out of combat (armor never does — plate up instead)
-      if (mt - a.lastHurt > 5 && a.hp < 100) a.hp = Math.min(100, a.hp + 12 * dt);
+      if (!this.inArena(a) && mt - a.lastHurt > 5 && a.hp < 100) a.hp = Math.min(100, a.hp + 12 * dt);
       if (a.bot) continue;
       if (a.air !== GROUND || a.veh >= 0) continue;
       // glowing supply crates pop their loot out when a fighter walks up to them

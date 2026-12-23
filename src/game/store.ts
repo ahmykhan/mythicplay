@@ -84,6 +84,8 @@ export interface Settings {
   brMode: "solos" | "duos";
   /** Resurgence: eliminated fighters redeploy after 12s in the early circles */
   resurgence: boolean;
+  /** match variant: BATTLE ROYALE (Detention Arena) or SURGE REDEPLOY (8s drops) */
+  variant: "br" | "surge";
   /** master volume 0..1 */
   volMaster: number;
   /** effects (SFX bus) volume 0..1 */
@@ -216,6 +218,12 @@ export interface HudState {
   plates: number;
   plating: number;
   downed: number;
+  /** 0..1 bleed-out remaining while downed (100 HP bar) */
+  bleedFrac: number;
+  /** Detention Arena: countdown/banner text ("" = none) */
+  arenaText: string;
+  /** full-screen fade 0..1 (arena transitions) */
+  fadeK: number;
   /** 0..1 hold-F self-revive progress while downed, or -1 */
   selfRevive: number;
   reviving: boolean;

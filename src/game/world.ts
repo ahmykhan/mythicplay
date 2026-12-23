@@ -429,6 +429,7 @@ export class World {
 
   /** Exact height of the rendered terrain mesh at (x, z). */
   getHeight(x: number, z: number) {
+    if (x > 2000 && z > 2000) return 0; // Detention Arena site: flat concrete plateau
     const gx = clamp((x + HALF) / CELL, 0, N - 0.001);
     const gz = clamp((z + HALF) / CELL, 0, N - 0.001);
     const i = gx | 0;

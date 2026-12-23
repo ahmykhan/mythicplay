@@ -963,6 +963,33 @@ export function MainMenu({ game, hud }: { game: Game; hud: HudState }) {
 
         <div className="flex w-full max-w-sm flex-col gap-2 portrait:mx-auto short:max-w-[300px] short:gap-1.5">
           <div className="flex gap-1.5">
+            <button
+              type="button"
+              onClick={() => game.updateSettings({ variant: "br" })}
+              className={cn(
+                "pointer-events-auto flex-1 rounded-full border py-1 font-display text-base tracking-wider transition active:scale-95",
+                hud.settings.variant !== "surge" ? "border-pubg bg-pubg text-neutral-900" : "border-white/30 bg-black/55 text-white/70",
+              )}
+            >
+              BATTLE ROYALE
+            </button>
+            <button
+              type="button"
+              onClick={() => game.updateSettings({ variant: "surge" })}
+              className={cn(
+                "pointer-events-auto flex-1 rounded-full border py-1 font-display text-base tracking-wider transition active:scale-95",
+                hud.settings.variant === "surge" ? "border-pubg bg-pubg text-neutral-900" : "border-white/30 bg-black/55 text-white/70",
+              )}
+            >
+              SURGE REDEPLOY
+            </button>
+          </div>
+          <p className="text-shadow text-center text-[11px] font-bold text-white/60">
+            {hud.settings.variant === "surge"
+              ? "Fast action — 8s redeploy drops until Circle 4"
+              : "First elimination fights a 1v1 Detention Arena to redeploy"}
+          </p>
+          <div className="flex gap-1.5">
             <button type="button" aria-label="Previous level" disabled={level <= 1} onClick={() => setLevel(level - 1)} className={arrow}>
               ‹
             </button>
@@ -1134,6 +1161,14 @@ export function LobbyScreen({ game, hud }: { game: Game; hud: HudState }) {
             <div className="mt-1 text-[11px] text-white/45">
               Hold <b className="text-white/70">V</b> to talk{hud.settings.openMic ? " (open mic on)" : " (push-to-talk)"} · <b className="text-white/70">Y</b> switches EVERYONE ⇄ TEAM
             </div>
+          </div>
+          <div className="flex gap-1.5">
+            <button type="button" onClick={() => game.updateSettings({ variant: "br" })} className={chip(hud.settings.variant !== "surge")}>
+              BATTLE ROYALE
+            </button>
+            <button type="button" onClick={() => game.updateSettings({ variant: "surge" })} className={chip(hud.settings.variant === "surge")}>
+              SURGE REDEPLOY
+            </button>
           </div>
           <div className="flex gap-1.5">
             <button type="button" onClick={() => game.setLobby({ mode: "ffa" })} className={chip(hud.lobbyMode === "ffa")}>

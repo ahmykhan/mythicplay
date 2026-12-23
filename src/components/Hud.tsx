@@ -724,16 +724,38 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
 
       {hud.respawnIn >= 0 && (
         <div className="absolute inset-x-0 top-[28%] text-center">
-          <div className="text-shadow font-display text-5xl tracking-wide text-[#7dff6a]">RESURGENCE</div>
+          <div className="text-shadow font-display text-5xl tracking-wide text-[#7dff6a]">
+            {hud.settings.variant === "surge" ? "SURGE REDEPLOY" : "RESURGENCE"}
+          </div>
           <div className="text-shadow mt-1 text-lg font-bold text-white/90">Redeploying in {hud.respawnIn}s</div>
         </div>
       )}
 
+      {hud.arenaText && (
+        <div className="pointer-events-none absolute inset-x-0 top-[24%] text-center">
+          <div className="text-shadow font-display text-8xl tracking-widest text-amber-400">{hud.arenaText}</div>
+          {hud.arenaText === "FIGHT!" && <div className="mt-1 text-sm font-bold tracking-[0.3em] text-amber-200/90">DETENTION ARENA</div>}
+        </div>
+      )}
+
+      {hud.fadeK > 0.01 && (
+        <div className="pointer-events-none absolute inset-0 bg-black" style={{ opacity: hud.fadeK }} />
+      )}
+
       {hud.downed >= 0 && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center bg-red-900/25">
+        <div
+          className="absolute inset-0 flex animate-pulse flex-col items-center justify-center"
+          style={{ background: "radial-gradient(ellipse at center, rgba(120,8,8,0.12) 35%, rgba(150,10,10,0.55) 100%)" }}
+        >
           <div className="font-display text-6xl text-[#ff6a55]">DOWNED</div>
-          <div className="text-lg font-bold">{hud.downed}s until you bleed out</div>
-          <div className="text-sm font-semibold text-white/80">{hud.selfRevive >= 0 ? `Hold F — self-revive ${Math.round(hud.selfRevive * 100)}%` : hud.reviving ? "A team-mate is reviving you…" : "Crawl to a team-mate"}</div>
+          <div className="text-lg font-bold text-white/95">{hud.downed}s until you bleed out</div>
+          {/* 100 HP bleed-out bar */}
+          <div className="mt-1 h-2 w-64 overflow-hidden rounded bg-black/60 outline outline-1 outline-red-500/50">
+            <div className="h-full bg-gradient-to-r from-red-700 to-red-400" style={{ width: `${Math.round(hud.bleedFrac * 100)}%` }} />
+          </div>
+          <div className="mt-1 text-sm font-bold tracking-widest text-white">
+            {hud.selfRevive >= 0 ? `HOLD [F] SELF-REVIVE — ${Math.round(hud.selfRevive * 100)}%` : hud.reviving ? "A team-mate is reviving you…" : "Crawl to a team-mate"}
+          </div>
           {hud.selfRevive >= 0 && (
             <div className="mt-1 h-1.5 w-48 overflow-hidden rounded bg-white/20"><div className="h-full bg-[#8fe06a]" style={{ width: `${hud.selfRevive * 100}%` }} /></div>
           )}

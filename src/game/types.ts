@@ -1,4 +1,4 @@
-import type { BuyItemId } from "./config";
+import type { BuyItemId, WeaponId } from "./config";
 import type { LootType, SoldierKind } from "./models";
 
 export type V3 = [number, number, number];
@@ -15,6 +15,8 @@ export interface ActorSeed {
   bot: boolean;
   /** lobby player id, -1 for bots */
   peer: number;
+  /** hidden Detention Arena reserve bot (never drops with the lobby) */
+  reserve?: boolean;
 }
 
 export interface Flight {
@@ -34,6 +36,8 @@ export interface MatchSetup {
   resurgence?: boolean;
   /** campaign duos format (enables Squadmate Redeploy) */
   duos?: boolean;
+  /** SURGE REDEPLOY variant: 8 s redeploys, no Detention Arena */
+  surge?: boolean;
 }
 
 /** Events decided by the host and applied by every client (including the host). */
@@ -64,6 +68,9 @@ export type Ev =
   | { k: "airstrike"; id: number; x: number; z: number; yaw: number; at: number }
   | { k: "flare"; x: number; y: number; z: number; yel?: boolean }
   | { k: "contractPaid"; id: number; amt: number; plates: number }
+  | { k: "arenaStart"; id: number; bot: number; idx: number; weapon: WeaponId; nade: "frag" | "flash"; x: number; z: number; yaw: number; at: number }
+  | { k: "arenaFlag"; x: number; z: number }
+  | { k: "arenaEnd"; id: number; bot: number; win: boolean; x?: number; y?: number; z?: number }
   | { k: "trophy"; id: number; owner: number; x: number; y: number; z: number; veh: number }
   | { k: "trophyHit"; id: number; left: number }
   | { k: "respawn"; id: number; x: number; y: number; z: number }
