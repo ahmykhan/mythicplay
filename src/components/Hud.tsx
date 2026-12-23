@@ -836,6 +836,11 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
           {hud.cratePrompt}
         </div>
       )}
+      {playing && hud.trainPrompt && !touch && (
+        <div className="absolute left-1/2 top-[69%] -translate-x-1/2 whitespace-nowrap rounded-sm border border-amber-200/50 bg-black/70 px-3 py-1 text-sm font-bold text-[#ffe9c4]">
+          {hud.trainPrompt}
+        </div>
+      )}
       {playing && hud.zipPrompt && !touch && (
         <div className="absolute left-1/2 top-[60%] -translate-x-1/2 whitespace-nowrap rounded-sm border border-orange-300/50 bg-black/70 px-3 py-1 text-sm font-bold text-[#ffe9d6]">
           {hud.zipPrompt}

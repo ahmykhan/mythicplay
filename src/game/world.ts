@@ -3,6 +3,7 @@ import type { Theme } from "./config";
 import { box, merge, paint } from "./models";
 import * as Tex from "./textures";
 import { buildZiplines, type BalloonState, type ZipAnchor } from "./ziplines";
+import { buildRailWorld, railMapPoints, type RailPath } from "./train";
 import { TAU, clamp, damp, fbm, hash2, lerp, mulberry32, pick, smoothstep } from "./utils";
 
 export const HALF = 300;
@@ -233,6 +234,7 @@ const POI_DEFS: { name: string; x: number; z: number; r: number; h?: number }[] 
   { name: "OLD FARM", x: -172, z: 162, r: 24 },
   { name: "EAST VILLAS", x: 218, z: 28, r: 24 },
   { name: "CROSSROADS", x: 0, z: 8, r: 16 },
+  { name: "TRAIN STATION", x: -52, z: -50, r: 28, h: 1.2 },
 ];
 
 /** Ring road through every POI (angular order) plus spokes into Crossroads. */
@@ -327,6 +329,8 @@ export class World {
   private gridReady = false;
   private readonly querySet = new Set<Collider>();
   readonly pois: Poi[];
+  /** rail loop spline + smoothed grades (built by train.ts during construction) */
+  readonly railPath: RailPath;
   readonly lootSpots: THREE.Vector3[] = [];
   readonly lootCrates: LootCrateSpot[] = [];
   readonly mapCanvas: HTMLCanvasElement;
@@ -377,6 +381,7 @@ export class World {
     this.buildHeights();
     this.buildTerrain();
     this.buildStructures();
+    this.railPath = buildRailWorld(this);
     this.zips = buildZiplines(this);
     this.flushStructures();
     this.buildVegetation();
@@ -566,6 +571,42 @@ export class World {
   /** Register a sloped walkable solid (stairs, gangplanks); mesh comes from buildStairs/block calls. */
   private addRamp(minX: number, maxX: number, minZ: number, maxZ: number, y0: number, y1: number, along: "x" | "z") {
     this.colliders.push({ t: "ramp", minX, maxX, minZ, maxZ, minY: Math.min(y0, y1) - 0.4, maxY: Math.max(y0, y1) + 0.05, y0, y1, along });
+  }
+
+  /* ---- public builder facades for train.ts (rail network / station) ---- */
+  railBlock(bucket: string, cx: number, cy: number, cz: number, w: number, h: number, d: number, color: number, collide = true) {
+    this.block(bucket, cx, cy, cz, w, h, d, color, collide);
+  }
+
+  railBeam(ax: number, ay: number, az: number, bx: number, by: number, bz: number, thick: number, bucket: string, color: number) {
+    this.beam(ax, ay, az, bx, by, bz, thick, bucket, color);
+  }
+
+  railRamp(minX: number, maxX: number, minZ: number, maxZ: number, y0: number, y1: number, along: "x" | "z") {
+    this.addRamp(minX, maxX, minZ, maxZ, y0, y1, along);
+  }
+
+  railCrate(x: number, z: number, gold: boolean, floorY: number, yaw = 0) {
+    this.lootCrate(x, z, gold, floorY, yaw);
+  }
+
+  railLootSpot(x: number, y: number, z: number) {
+    this.lootSpots.push(new THREE.Vector3(x, y, z));
+  }
+
+  railFootprint(x: number, z: number, w: number, d: number, color: number) {
+    this.footprints.push({ x, z, w, d, color, house: false });
+  }
+
+  /** True when (x,z) keeps the given clearance from the rail loop centreline. */
+  railClear(x: number, z: number, r: number) {
+    const pts = this.railPath.pts;
+    const r2 = r * r;
+    for (let i = 0; i < pts.length; i += 3) {
+      const dx = pts[i].x - x, dz = pts[i].z - z;
+      if (dx * dx + dz * dz < r2) return false;
+    }
+    return true;
   }
 
   /**
@@ -2625,7 +2666,7 @@ export class World {
     };
 
     const treeSpot = (x: number, z: number) => {
-      if (inPoi(x, z, -2) || roadDistance(x, z) < 4 || !clearOfShowcase(x, z) || this.isBlocked(x, z, 1.6)) return false;
+      if (inPoi(x, z, -2) || roadDistance(x, z) < 4 || !this.railClear(x, z, 5) || !clearOfShowcase(x, z) || this.isBlocked(x, z, 1.6)) return false;
       // clump trees into woods using low-frequency noise
       if (fbm(x * 0.04 + 7, z * 0.04 + 3, 2) < 0.47 && rng() > 0.18) return false;
       if (occupied.some(([px, pz]) => (px - x) ** 2 + (pz - z) ** 2 < 10)) return false;
@@ -3978,6 +4019,16 @@ export class World {
       g.moveTo(px(ax), pz(az));
       g.lineTo(px(bx), pz(bz));
     }
+    g.stroke();
+    // rail loop: crisp dark-grey line over the roads
+    g.strokeStyle = "#33333a";
+    g.lineWidth = 3;
+    g.beginPath();
+    railMapPoints(this.railPath, 3).forEach((p, i) => {
+      if (i === 0) g.moveTo(px(p.x), pz(p.z));
+      else g.lineTo(px(p.x), pz(p.z));
+    });
+    g.closePath();
     g.stroke();
     g.fillStyle = "rgba(30,62,28,0.75)";
     for (const [x, z] of this.treeDots) {

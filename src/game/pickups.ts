@@ -116,6 +116,7 @@ export interface LootCrate {
   icon: THREE.Mesh;
   lidMat: THREE.MeshStandardMaterial;
   beaconMat: THREE.MeshBasicMaterial;
+  group: THREE.Group;
 }
 
 export interface Airdrop {
@@ -233,7 +234,7 @@ export class Pickups {
       this.crateGroup.add(group);
       this.crates.push({
         id, x: spot.x, y: spot.y, z: spot.z, gold: spot.gold, yaw: spot.yaw, open: false, openT: 0,
-        lid, beacon, icon, lidMat, beaconMat,
+        lid, beacon, icon, lidMat, beaconMat, group,
       });
     });
     scene.add(this.crateGroup);
@@ -381,6 +382,71 @@ export class Pickups {
     if (!c || c.open) return;
     c.open = true;
     c.openT = 0;
+  }
+
+  /** The guaranteed legendary crate riding the freight train's flatbed. Its
+   *  world position is re-posed every frame from the host-synced train arc. */
+  trainCrateId = -1;
+
+  addTrainCrate(): number {
+    const id = this.crates.length;
+    const color = 0xffc233;
+    const group = new THREE.Group();
+    const lidGeo = new THREE.BoxGeometry(1.56, 0.14, 1.01);
+    lidGeo.translate(0, 0, 0.505);
+    const lidMat = new THREE.MeshStandardMaterial({
+      color: 0x6b4d16, emissive: color, emissiveIntensity: 0.75, roughness: 0.45, metalness: 0.35,
+    });
+    const lid = new THREE.Mesh(lidGeo, lidMat);
+    lid.position.set(0, 0.92, -0.505);
+    lid.castShadow = true;
+    const bandMat = new THREE.MeshBasicMaterial({ color });
+    const band = new THREE.Mesh(new THREE.BoxGeometry(1.58, 0.12, 0.05), bandMat);
+    band.position.set(0, 0.62, 0.49);
+    const band2 = new THREE.Mesh(new THREE.BoxGeometry(1.58, 0.12, 0.05), bandMat);
+    band2.position.set(0, 0.62, -0.49);
+    const trim = new THREE.Mesh(merge([
+      box(0.17, 0.84, 0.17, 0x3a2a0e, [-0.72, 0.42, -0.44]), box(0.17, 0.84, 0.17, 0x3a2a0e, [0.72, 0.42, -0.44]),
+      box(0.17, 0.84, 0.17, 0x3a2a0e, [-0.72, 0.42, 0.44]), box(0.17, 0.84, 0.17, 0x3a2a0e, [0.72, 0.42, 0.44]),
+      box(0.13, 0.26, 0.07, 0x8a959e, [-0.48, 0.68, 0.5]), box(0.13, 0.26, 0.07, 0x8a959e, [0.48, 0.68, 0.5]),
+    ]), characterMaterial);
+    const strip = new THREE.Mesh(
+      new THREE.BoxGeometry(0.62, 0.07, 0.04),
+      new THREE.MeshBasicMaterial({ color: 0xffe2a8 }),
+    );
+    strip.position.set(0, 0.72, 0.5);
+    const beaconMat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.5, depthWrite: false, side: THREE.DoubleSide });
+    const beacon = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.22, 0.85, 12, 1, true), beaconMat);
+    beacon.position.y = 1.35;
+    const icon = new THREE.Mesh(new THREE.OctahedronGeometry(0.19), new THREE.MeshBasicMaterial({ color }));
+    icon.position.y = 1.9;
+    group.add(lid, band, band2, trim, strip, beacon, icon);
+    this.crateGroup.add(group);
+    this.crates.push({
+      id, x: 0, y: 0, z: 0, gold: true, yaw: 0, open: false, openT: 0,
+      lid, beacon, icon, lidMat, beaconMat, group,
+    });
+    this.trainCrateId = id;
+    return id;
+  }
+
+  /** Re-pose a (moving) crate: used for the flatbed legendary crate. */
+  moveCrate(id: number, x: number, y: number, z: number, yaw: number) {
+    const c = this.crates[id];
+    if (!c) return;
+    c.x = x; c.y = y; c.z = z; c.yaw = yaw;
+    c.group.position.set(x, y, z);
+    c.group.rotation.y = yaw;
+  }
+
+  /** Close a crate again (flatbed legendary refresh, once per circle). */
+  resetCrate(id: number) {
+    const c = this.crates[id];
+    if (!c) return;
+    c.open = false;
+    c.openT = 0;
+    c.beacon.visible = true;
+    c.icon.visible = true;
   }
 
   takeAirdrop() {

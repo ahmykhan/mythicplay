@@ -84,6 +84,8 @@ export interface MapData {
   path: Flight | null;
   /** live transport position for the flight-line icon (while it is airborne) */
   plane?: { x: number; z: number; yaw: number };
+  /** live freight train locomotive position for the amber-white train icon */
+  train?: { x: number; z: number; yaw: number };
   /** recent nearby gunfire, for red blips */
   shots: { x: number; z: number; a: number; dy?: number }[];
   /** live counters for the full-map corner readout */
@@ -454,6 +456,35 @@ export function drawMinimap(canvas: HTMLCanvasElement, d: MapData, full: boolean
     g.lineTo(sx(d.path.bx), sy(d.path.bz));
     g.stroke();
     g.setLineDash([]);
+  }
+
+  // freight train: amber-white elongated icon along the (baked) dark rail line
+  if (d.train) {
+    const txp = sx(d.train.x);
+    const typ = sy(d.train.z);
+    if (txp > -24 && txp < w + 24 && typ > -24 && typ < h + 24) {
+      g.save();
+      g.translate(txp, typ);
+      g.rotate(-d.train.yaw); // screen x/z are mirrored vs the world (as the plane icon)
+      g.fillStyle = "#ffb648";
+      g.strokeStyle = "rgba(255,255,255,0.95)";
+      g.lineWidth = 1.4;
+      g.beginPath();
+      // locomotive nose up (-y local), body trailing down
+      g.moveTo(0, -11);
+      g.lineTo(4.2, -4);
+      g.lineTo(4.2, 9);
+      g.lineTo(2.4, 11.5);
+      g.lineTo(-2.4, 11.5);
+      g.lineTo(-4.2, 9);
+      g.lineTo(-4.2, -4);
+      g.closePath();
+      g.fill();
+      g.stroke();
+      g.fillStyle = "#ffffff";
+      g.fillRect(-2.4, -3, 4.8, 2);
+      g.restore();
+    }
   }
 
   if (d.plane) {

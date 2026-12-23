@@ -58,6 +58,11 @@ export type Ev =
   | { k: "hitfx"; id: number; by: number; amt: number; x: number; y: number; z: number; dx: number; dz: number; head: boolean; broke: boolean }
   | { k: "flashfx"; x: number; y: number; z: number; owner: number }
   | { k: "grant"; id: number; loot: LootType; amt?: number }
+  | { k: "trainHorn"; x: number; y: number; z: number }
+  | { k: "trainBrakeSfx"; on: boolean; x: number; y: number; z: number }
+  | { k: "trainHit"; id: number; dx: number; dz: number }
+  | { k: "trainAmmo"; id: number }
+  | { k: "crateReset"; id: number }
   | { k: "lootAdd"; items: [number, LootType, number, number, (boolean | undefined)?, (number | undefined)?][] }
   | { k: "lootDel"; id: number }
   | { k: "wepAdd"; id: number; w: string; atts: [string, string, string]; x: number; y: number; z: number; gold?: boolean }
@@ -139,7 +144,10 @@ export type Req =
   | { k: "fallDmg"; dmg: number }
   | { k: "openCrate"; id: number }
   | { k: "swapWep"; id: number; atts: [string, string, string] }
-  | { k: "balloonHit"; id: number; dmg: number };
+  | { k: "balloonHit"; id: number; dmg: number }
+  | { k: "trainHorn" }
+  | { k: "trainBrake" }
+  | { k: "trainAmmo" };
 
 export interface Snapshot {
   mt: number;
@@ -148,6 +156,8 @@ export interface Snapshot {
   v: number[][];
   /** door state flags, in world order: 0 closed, 1 ajar, 2 open, 3 broken, 4 bashed-open (outward) */
   d: number[];
+  /** freight train state: [track arc s, speed m/s, brake 0/1] (host-authoritative) */
+  ts: number[];
 }
 
 export interface LobbyPlayer {

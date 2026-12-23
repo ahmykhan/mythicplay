@@ -82,6 +82,7 @@ const ALL_SLOTS = [
   "tire_pop", "tire_flat_loop", "mortar_whistle", "mortar_impact", "loadout_flare", "loadout_land",
   "drone_hum_loop", "radio_squelch",
   "low_hp_breath_loop", "breath_recover", "slide_gravel", "zip_attach", "zip_detach", "zip_motor_loop",
+  "train_chug_loop", "train_horn", "train_brake",
 ];
 /** Loaded first so combat audio is ready immediately after unlock. */
 const PRIORITY_SLOTS = [
@@ -89,7 +90,7 @@ const PRIORITY_SLOTS = [
   "hit_flesh", "hit_armor", "armor_break", "hit_headshot", "kill_confirm", "squad_wipe",
   "bolt_click", "footstep_concrete", "footstep_dirt", "explosion_close", "explosion_far",
 ];
-const LOOP_SLOTS = new Set(["suv_idle", "suv_rev", "atv_loop", "tire_skid", "tire_flat_loop", "low_hp_breath_loop", "fire_loop", "crate_hum", "plane_interior_loop", "plane_exterior_loop", "skydive_wind_loop", "chute_flutter_loop", "self_revive_loop", "zip_motor_loop", "drone_hum_loop"]);
+const LOOP_SLOTS = new Set(["suv_idle", "suv_rev", "atv_loop", "tire_skid", "tire_flat_loop", "low_hp_breath_loop", "fire_loop", "crate_hum", "plane_interior_loop", "plane_exterior_loop", "skydive_wind_loop", "chute_flutter_loop", "self_revive_loop", "zip_motor_loop", "drone_hum_loop", "train_chug_loop"]);
 const COMBAT_SLOTS = new Set([
   "gun_ar", "gun_ump", "gun_smg", "gun_shotgun", "gun_sniper", "gun_pistol", "gun_suppressed",
   "hit_flesh", "hit_armor", "armor_break", "hit_headshot", "kill_confirm", "squad_wipe",
@@ -964,6 +965,25 @@ export class AudioEngine {
   /** Zipline/ascender/balloon motor bed: level 0..1, playback rate tracks ride speed. */
   zipMotor(level: number, pan = 0, rate = 1) {
     this.loopBed("zip_motor_loop", level, pan, "zipMotor", 0.55, rate);
+  }
+
+  /** Freight train rolling bed (locomotive): level 0..1 by distance (<=120 m), rate tracks speed. */
+  trainChug(level: number, pan = 0, rate = 1) {
+    this.loopBed("train_chug_loop", level, pan, "train", 0.62, rate);
+  }
+
+  /** Multi-tone air horn blast (vol/pan/dist from the locomotive). */
+  trainHorn(vol = 1, pan = 0, dist = 0) {
+    if (!this.play("train_horn", vol, pan, { dist })) {
+      this.burst({ dur: 0.9, gain: 0.25 * vol, freq: 233, sweep: 180, type: "bandpass", q: 1.2, pan });
+    }
+  }
+
+  /** Air-brake screech + release hiss (vol/pan/dist from the locomotive). */
+  trainBrakeSfx(vol = 1, pan = 0, dist = 0) {
+    if (!this.play("train_brake", vol, pan, { dist })) {
+      this.burst({ dur: 0.6, gain: 0.2 * vol, freq: 2600, sweep: 1500, type: "bandpass", q: 5, pan });
+    }
   }
 
   /** Falling mortar shell scream (vol/pan/dist from the shell). */

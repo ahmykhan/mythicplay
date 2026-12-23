@@ -241,6 +241,8 @@ export interface HudState {
   doorPrompt: string | null;
   /** "[F] OPEN SUPPLY CRATE" while standing at an unopened crate, else null */
   cratePrompt: string | null;
+  /** "[F] SOUND HORN" / "[F] BRAKE TRAIN" / "[F] REFILL AMMO" while at a train lever/station */
+  trainPrompt: string | null;
   /** "[F] USE ASCENDER" / "[F] RIDE ZIPLINE" / "[Space] DETACH" traversal prompt, else null */
   zipPrompt: string | null;
   /** ground-weapon card while aiming at one on the floor, else null */

@@ -19,6 +19,7 @@ import type { Nade, Perk, Req } from "./types";
 import { TAU, clamp, damp, lerp, rand, wrapAngle } from "./utils";
 import { WATER_Y, type World } from "./world";
 import { ZIP_GRAB_RANGE, balloonRayHit, zipDirAt, zipNearest, zipPointAt, type ZipAnchor } from "./ziplines";
+import { AMMO_LOCAL, CAR_LENGTHS, LEVER_BRAKE, LEVER_HORN, fromCarLocal, trainCarLocal, type RailFrame, type TrainRig } from "./train";
 
 const HEAL_TIME = 2.8;
 const SLIDE_CD = 2.5;
@@ -45,6 +46,8 @@ export interface LocalDeps {
   dmg: (pos: THREE.Vector3, amount: number, head: boolean) => void;
   door: (i: number, loud?: boolean, ajar?: boolean) => void;
   pickups?: Pickups;
+  /** freight train rig (carry/support/interact); absent in menus */
+  train?: TrainRig;
   /** world throwing-knife simulation (silent walk-over recovery) */
   knives?: Knives;
   /** Munitions Crate id at a bullet endpoint (-1 = none; host owns crate HP) */
@@ -300,6 +303,20 @@ export class LocalPlayer {
   /** F-key targets refreshed per frame: supply crate id / ground weapon id, -1 = none */
   crateTarget = -1;
   groundWepTarget = -1;
+  /** freight-train F target while aboard ("[F] SOUND HORN" etc), "" = none */
+  trainTargetKind: "" | "horn" | "brake" | "ammo" = "";
+  trainTargetLabel: string | null = null;
+  /** car the player is riding (-1 = on foot); exact per-tick deltaPos/deltaYaw carry */
+  private trainCar = -1;
+  private trainPrev: RailFrame[] = Array.from({ length: 5 }, () => ({ x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }));
+  private trainPrevInit = false;
+  private trainLostT = 0;
+  private trainVelX = 0;
+  private trainVelZ = 0;
+  private readonly trainFrameTmp: RailFrame = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 };
+  private readonly trainLocTmp = { x: 0, y: 0, z: 0 };
+  private readonly trainPtTmp = { x: 0, y: 0, z: 0 };
+  private readonly trainSupTmp = { top: 0, car: -1, ceiling: Infinity };
   private scannerDrawT = 0;
   private scannerPulseT = 0;
   private scannerNearest = Infinity;
@@ -1208,10 +1225,13 @@ export class LocalPlayer {
       this.updateVehicle(dt, f);
       if (me.veh >= 0 && me.seat > 0) this.updateWeapons(dt, f); // passengers keep their guns; the driver works the wheel
     }
-    else if (me.downed) this.updateDowned(dt, f);
     else {
-      this.updateMovement(dt, f);
-      this.updateWeapons(dt, f);
+      this.updateTrainCarry(dt); // riders inherit the consist's exact per-tick delta before own movement
+      if (me.downed) this.updateDowned(dt, f);
+      else {
+        this.updateMovement(dt, f);
+        this.updateWeapons(dt, f);
+      }
     }
     this.updateHealing(dt);
     this.updateScanner(dt, f);
@@ -1898,9 +1918,97 @@ export class LocalPlayer {
    *  collider can never block the [F] prompt or press. */
   /** Refresh F-key targets: unopened supply crates within 2.4 m (any facing)
    *  and the ground weapon under the crosshair within 3.4 m. */
+  /**
+   * Freight-train riding: refresh the mounted car from the moving support
+   * surfaces, shove a standing player out of a passing car's volume, and
+   * carry a rider by the car's exact per-tick deltaPos/deltaYaw (applied
+   * before own movement, so aiming/shooting/reloading/sliding never drift).
+   */
+  private updateTrainCarry(dt: number) {
+    const rig = this.d.train;
+    if (!rig) return;
+    const me = this.me;
+    const world = this.d.world;
+    const f = this.trainFrameTmp;
+    // refresh mounted state from the support surfaces at the current position
+    const sup = this.trainSupTmp;
+    const onTrain = rig.supportAt(me.pos.x, me.pos.y, me.pos.z, sup);
+    const staticG = world.supportHeight(me.pos.x, me.pos.z, me.pos.y);
+    if (onTrain && sup.top >= staticG - 0.05) {
+      this.trainCar = sup.car;
+      this.trainLostT = 0;
+    } else if (this.trainCar >= 0) {
+      this.trainLostT += dt;
+      if (this.trainLostT > 0.35) {
+        // left the consist: keep pace with the train's velocity as we step off
+        this.velX += this.trainVelX * 0.88;
+        this.velZ += this.trainVelZ * 0.88;
+        this.trainCar = -1;
+        this.trainLostT = 0;
+        this.trainVelX = 0;
+        this.trainVelZ = 0;
+      }
+    }
+    // side-swipe: shove a footing player out of a passing car's volume
+    if (this.trainCar < 0 && rig.sim.speed > 0.5) {
+      const loc = this.trainLocTmp;
+      for (let car = 0; car < 5; car++) {
+        trainCarLocal(rig.sim, car, me.pos.x, me.pos.y, me.pos.z, loc);
+        if (Math.abs(loc.x) < 1.82 && Math.abs(loc.z) < CAR_LENGTHS[car] / 2 && loc.y > -0.8 && loc.y < 0.8) {
+          rig.frame(car, f);
+          const p = this.trainPtTmp;
+          fromCarLocal(f, (loc.x >= 0 ? 1 : -1) * 1.82, loc.y, loc.z, p);
+          me.pos.x = p.x;
+          me.pos.z = p.z;
+        }
+      }
+    }
+    // exact deltaPos/deltaYaw carry for the mounted car
+    if (this.trainCar >= 0) {
+      rig.frame(this.trainCar, f);
+      const prev = this.trainPrev[this.trainCar];
+      if (this.trainPrevInit) {
+        const dyaw = wrapAngle(f.yaw - prev.yaw);
+        const rx = me.pos.x - prev.x, rz = me.pos.z - prev.z;
+        const ca = Math.cos(dyaw), sa = Math.sin(dyaw);
+        me.pos.x = f.x + rx * ca + rz * sa;
+        me.pos.z = f.z - rx * sa + rz * ca;
+        me.pos.y += f.y - prev.y;
+        this.yaw += dyaw;
+        me.yaw = this.yaw;
+        const inv = 1 / Math.max(dt, 0.001);
+        this.trainVelX = lerp(this.trainVelX, (f.x - prev.x) * inv, 0.3);
+        this.trainVelZ = lerp(this.trainVelZ, (f.z - prev.z) * inv, 0.3);
+      }
+    }
+    // refresh every car's previous frame for next tick's delta
+    for (let car = 0; car < 5; car++) {
+      rig.frame(car, f);
+      const pf = this.trainPrev[car];
+      pf.x = f.x; pf.y = f.y; pf.z = f.z; pf.yaw = f.yaw; pf.pitch = f.pitch;
+    }
+    this.trainPrevInit = true;
+  }
+
+  /** Locomotive strike impulse (host-validated): shove + hop off the player's feet. */
+  trainKnock(dx: number, dz: number, power: number) {
+    this.velX += dx * power;
+    this.velZ += dz * power;
+    if (this.me.air === FALL) {
+      this.airVel.x += dx * power * 0.8;
+      this.airVel.z += dz * power * 0.8;
+    }
+    if (this.grounded) this.vy = Math.max(this.vy, 3.4);
+    this.grounded = false;
+    this.stagger = Math.max(this.stagger, 0.45);
+    this.trainCar = -1; // knocked clear of the consist
+  }
+
   private updateInteractTargets() {
     this.crateTarget = -1;
     this.groundWepTarget = -1;
+    this.trainTargetKind = "";
+    this.trainTargetLabel = null;
     const me = this.me;
     const pk = this.d.pickups;
     if (!pk || !me.alive || me.downed || me.veh >= 0 || me.air !== GROUND) return;
@@ -1925,6 +2033,26 @@ export class LocalPlayer {
       if (len > 0.05 && (this.forward.x * dx + this.forward.z * dz) / len <= 0.78) continue;
       bd = dd;
       this.groundWepTarget = gw.id;
+    }
+    // freight-train levers + ammo station (only while aboard the consist)
+    const rig = this.d.train;
+    if (rig && this.trainCar >= 0) {
+      const pt = this.trainPtTmp;
+      let tbd = 2.7 * 2.7;
+      const lever = (car: number, lx: number, ly: number, lz: number) => {
+        rig.carPoint(car, lx, ly, lz, pt);
+        const dx = pt.x - me.pos.x, dy = pt.y - me.pos.y, dz = pt.z - me.pos.z;
+        return dx * dx + dy * dy + dz * dz;
+      };
+      const dHorn = lever(LEVER_HORN.car, LEVER_HORN.x, LEVER_HORN.y, LEVER_HORN.z);
+      if (dHorn < tbd) { tbd = dHorn; this.trainTargetKind = "horn"; this.trainTargetLabel = "[F] SOUND HORN"; }
+      const dBrake = lever(LEVER_BRAKE.car, LEVER_BRAKE.x, LEVER_BRAKE.y, LEVER_BRAKE.z);
+      if (dBrake < tbd) { tbd = dBrake; this.trainTargetKind = "brake"; this.trainTargetLabel = rig.sim.brake ? "[F] RESUME TRAIN" : "[F] BRAKE TRAIN"; }
+      const dAmmo = lever(AMMO_LOCAL.car, AMMO_LOCAL.x, AMMO_LOCAL.y, AMMO_LOCAL.z);
+      if (dAmmo < 3.0 * 3.0 && this.trainTargetKind === "") {
+        this.trainTargetKind = "ammo";
+        this.trainTargetLabel = "[F] REFILL AMMO";
+      }
     }
   }
 
@@ -2353,7 +2481,18 @@ export class LocalPlayer {
     }
     this.vy -= (this.vy > 0 ? MOVE.gravityUp : MOVE.gravityDown) * dt; // heavier fall than rise
     me.pos.y += this.vy * dt;
-    const ground = Math.max(world.supportHeight(me.pos.x, me.pos.z, me.pos.y), WATER_Y - 1.15); // wade, never sink
+    let ground = Math.max(world.supportHeight(me.pos.x, me.pos.z, me.pos.y), WATER_Y - 1.15); // wade, never sink
+    // moving-train surfaces (floors, roofs, crate tops, boarding ramp) plus interior ceilings
+    if (this.d.train) {
+      const sup = this.trainSupTmp;
+      if (this.d.train.supportAt(me.pos.x, me.pos.y, me.pos.z, sup)) {
+        if (sup.top > ground) ground = sup.top;
+        if (sup.ceiling < Infinity && me.pos.y > sup.ceiling - 1.72) {
+          me.pos.y = sup.ceiling - 1.72;
+          if (this.vy > 0) this.vy = 0;
+        }
+      }
+    }
     if (me.pos.y <= ground || (this.grounded && this.vy <= 0 && me.pos.y - ground < 0.45)) {
       if (!this.grounded && this.vy < -4) audio.land();
       if (!this.grounded) {
@@ -2418,6 +2557,12 @@ export class LocalPlayer {
     if (input.consume("use") && !f.blocked) {
       if (this.zipTargetId >= 0) {
         this.attachZip(world.zips[this.zipTargetId], this.zipTargetT);
+      } else if (this.trainTargetKind === "horn") {
+        this.d.req({ k: "trainHorn" });
+      } else if (this.trainTargetKind === "brake") {
+        this.d.req({ k: "trainBrake" });
+      } else if (this.trainTargetKind === "ammo") {
+        this.d.req({ k: "trainAmmo" });
       } else if (this.nearCrateId >= 0) {
         this.d.req({ k: "crateUse", id: this.nearCrateId }); // Munitions Crate refill (host grants once)
       } else if (this.groundWepTarget >= 0) {
