@@ -126,6 +126,7 @@ export class Bot {
       a.pos.copy(ctx.plane);
       if (ctx.mt >= this.jumpAt) {
         a.air = FALL;
+        a.skyFall = true; // plane-exit fall: auto-chute applies (roof falls don't)
         // step out of the rear ramp mouth (plane-local z ≈ -11) with a little spread
         const lx = rand(-1.4, 1.4);
         const lz = -11 + rand(-1, 1);
@@ -167,7 +168,7 @@ export class Bot {
       const d = Math.hypot(dx, dz);
       const k = d > 3 ? 1 / d : 0;
       a.yaw = Math.atan2(dx, dz);
-      if (descend(a, ctx.world, dt, dx * k, dz * k, 0, false, { autoHeight: 35 })) a.landedAt = ctx.time;
+      if (descend(a, ctx.world, dt, dx * k, dz * k, 0, false, { autoHeight: a.skyFall ? 35 : 0 })) a.landedAt = ctx.time;
       return;
     }
     this.perceive(dt, ctx);

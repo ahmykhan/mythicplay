@@ -760,7 +760,7 @@ export class LocalPlayer {
   /** In mid-air, on foot and high enough (4.5 m) to open the chute. */
   get canRedeploy() {
     const me = this.me;
-    return me.alive && !me.downed && me.air === GROUND && me.veh < 0 && !this.grounded && this.mantleT <= 0
+    return me.alive && !me.downed && me.air === GROUND && me.veh < 0 && !this.grounded && this.vy < -2.5 && this.mantleT <= 0
       && me.pos.y - this.d.world.supportHeight(me.pos.x, me.pos.z, me.pos.y) > 4.5;
   }
 
@@ -1187,6 +1187,7 @@ export class LocalPlayer {
         me.air = FALL;
         this.fallStartY = me.pos.y;
         this.skyFall = true;
+        me.skyFall = true;
         this.ejectRollT = 0.35;
       }
       this.state = "fall";
@@ -1496,7 +1497,7 @@ export class LocalPlayer {
     this.fallY = me.pos.y;
     const landed = descend(
       me, this.d.world, dt, fx * move.y - fz * move.x, fz * move.y + fx * move.x, dive,
-      this.chuteLock > 0, { autoHeight: 18, vel: this.airVel },
+      this.chuteLock > 0, { autoHeight: this.skyFall ? 18 : 0, vel: this.airVel },
     );
     this.checkBodyGlass(this.prevBodyPos, dt); // falling through a window shatters it on the way down
     this.airSink = sinkNow;
