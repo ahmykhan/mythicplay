@@ -99,7 +99,9 @@ export type Ev =
   | { k: "doorHit"; i: number; x: number; y: number; z: number; dx: number; dy: number; dz: number; frac: number; broke: boolean; lock: boolean }
   | { k: "doorState"; i: number; angle: number; bashed: boolean; broken?: boolean }
   | { k: "tirePop"; v: number; w: number; x: number; y: number; z: number }
-  | { k: "hitConfirm"; by: number; id: number; armorHit: boolean; armorBreak: boolean; headshot: boolean; killed: boolean };
+  | { k: "hitConfirm"; by: number; id: number; armorHit: boolean; armorBreak: boolean; headshot: boolean; killed: boolean }
+  | { k: "balloonDamage"; id: number; dmg: number }
+  | { k: "balloonDestroy"; id: number; readyAt: number };
 
 /** Requests a player sends to the host. */
 export type Req =
@@ -126,7 +128,8 @@ export type Req =
   | { k: "tireHit"; v: number; w: number; dmg: number; x: number; y: number; z: number }
   | { k: "fallDmg"; dmg: number }
   | { k: "openCrate"; id: number }
-  | { k: "swapWep"; id: number; atts: [string, string, string] };
+  | { k: "swapWep"; id: number; atts: [string, string, string] }
+  | { k: "balloonHit"; id: number; dmg: number };
 
 export interface Snapshot {
   mt: number;

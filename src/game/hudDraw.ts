@@ -111,6 +111,10 @@ export interface MapData {
   footprints?: readonly Footprint[];
   /** unopened supply crates, drawn as subtle blue/gold dots */
   crates?: readonly { x: number; z: number; gold: boolean; open?: boolean }[];
+  /** ascenders (double-chevron at the cable base) + ziplines (dotted run, end nodes) */
+  zips?: readonly { kind: "ascender" | "zip"; ax: number; az: number; bx: number; bz: number }[];
+  /** redeploy balloons; readyAt -1 = inflated, else the match time it re-inflates */
+  balloons?: readonly { x: number; z: number; readyAt: number }[];
 }
 
 /**
@@ -254,6 +258,77 @@ export function drawMinimap(canvas: HTMLCanvasElement, d: MapData, full: boolean
       g.stroke();
     }
     g.globalAlpha = 1;
+  }
+
+  if (d.zips) {
+    for (const z of d.zips) {
+      const ax = sx(z.ax);
+      const ay = sy(z.az);
+      const bx = sx(z.bx);
+      const by = sy(z.bz);
+      if (z.kind === "zip") {
+        g.strokeStyle = "rgba(240,140,40,0.9)";
+        g.lineWidth = full ? 1.6 : 1.2;
+        g.setLineDash([3, 3]);
+        g.beginPath();
+        g.moveTo(ax, ay);
+        g.lineTo(bx, by);
+        g.stroke();
+        g.setLineDash([]);
+        g.fillStyle = "#f07a24";
+        for (const [nx, ny] of [[ax, ay], [bx, by]] as const) {
+          g.beginPath();
+          g.arc(nx, ny, full ? 2.4 : 3, 0, Math.PI * 2);
+          g.fill();
+        }
+      } else {
+        // ascender: small vertical double-chevron at the cable base
+        if (ax < -8 || ay < -8 || ax > w + 8 || ay > h + 8) continue;
+        g.strokeStyle = "#ffb020";
+        g.lineWidth = full ? 1.8 : 1.4;
+        const cs = full ? 3.4 : 4.2;
+        for (const dy of [-cs * 0.7, cs * 0.7]) {
+          g.beginPath();
+          g.moveTo(ax - cs, ay + dy + cs * 0.55);
+          g.lineTo(ax, ay + dy - cs * 0.55);
+          g.lineTo(ax + cs, ay + dy + cs * 0.55);
+          g.stroke();
+        }
+      }
+    }
+  }
+
+  if (d.balloons) {
+    const t = d.time ?? 0;
+    for (const b of d.balloons) {
+      const x = sx(b.x);
+      const y = sy(b.z);
+      if (x < -16 || y < -16 || x > w + 16 || y > h + 16) continue;
+      const down = b.readyAt >= 0;
+      g.save();
+      g.translate(x, y);
+      g.globalAlpha = down ? 0.45 : 1;
+      g.fillStyle = down ? "#5a7d8c" : "#37c8e8";
+      g.beginPath();
+      g.ellipse(0, 0, full ? 6 : 7, full ? 3 : 3.4, 0, 0, Math.PI * 2);
+      g.fill();
+      g.strokeStyle = "#0b2e3a";
+      g.lineWidth = 1;
+      g.stroke();
+      g.fillStyle = "#f07a24";
+      g.fillRect(-(full ? 8.4 : 9.6), -1, full ? 2.4 : 3, 2);
+      g.restore();
+      g.globalAlpha = 1;
+      if (down) {
+        // recharge countdown ring around the dimmed marker
+        const f = Math.max(0, Math.min(1, 1 - (b.readyAt - t) / 45));
+        g.strokeStyle = "#37c8e8";
+        g.lineWidth = 2;
+        g.beginPath();
+        g.arc(x, y, full ? 9 : 11, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * f);
+        g.stroke();
+      }
+    }
   }
 
   if (d.stations) {

@@ -36,6 +36,7 @@ import { createStore, type FeedEntry, type FriendStatus, type HudState, type Pha
 import type { ActorSeed, Ev, FriendPresenceState, LobbyPlayer, MatchMode, Nade, MatchSetup, NetMsg, Req, Snapshot, TacticalId } from "./types";
 import { damp, clamp, lerp, mulberry32, wrapAngle } from "./utils";
 import { SHOWCASE, World } from "./world";
+import { balloonCentre } from "./ziplines";
 import { Zone } from "./zone";
 
 /** DOM nodes the game draws into directly every frame (cheaper than React state). */
@@ -141,6 +142,9 @@ export class Game {
   private last = performance.now();
   private wall = 0;
   private hudTimer = 0;
+  /** balloon ids currently venting destroy smoke (match-time deadlines) */
+  private readonly balloonSmoke = new Map<number, number>();
+  private readonly zipTmp = new THREE.Vector3();
   /** smoothed inside-gas proximity 0..1 (fog/HUD haze/hiss driver) */
   private gasK = 0;
   private uid = 1;
@@ -261,7 +265,7 @@ export class Game {
       medkits: 0, frags: 0, smokes: 0, molotovs: 0, flashes: 0, knives: 0, knifeInv: 0, flash: 0, infilStage: 0, inPlane: 0, fallSpeed: 0, airDive: 0, lethal: "frag", tactical: "smoke", weapon: "rifle", arsenal: [], reload: -1, heal: -1, scoped: false, optic: "reddot", scopeK: 0, scopeSwayX: 0, scopeSwayY: 0, aimK: 0,
       aiming: false, stance: 0, lean: 0, air: GROUND, altitude: 0, canJump: false, vehicle: null, speed: 0,
       sliding: false, sprintLock: false, buyPrompt: false,
-      doorPrompt: null, cratePrompt: null, groundWep: null, loadout: this.loadout, stateName: "idle",
+      doorPrompt: null, cratePrompt: null, zipPrompt: null, groundWep: null, loadout: this.loadout, stateName: "idle",
       plates: 0, plating: -1, downed: -1, bleedFrac: 0, lowHp: 0, chutePrompt: false, arenaText: "", fadeK: 0, selfRevive: -1, reviving: false, invOpen: false, team: [],
       zoneLabel: "", zoneWarn: false, outside: false, location: "", mapOpen: false, needsClick: false, dying: false, spectating: null,
       feed: [], toast: null, marker: null, sense: { left: 0, right: 0, bottom: 0 }, pop: [], results: null, menuOpen: false, sandboxGuns: this.sandboxGuns,
@@ -1753,6 +1757,29 @@ export class Game {
         }
         break;
       }
+      case "balloonDamage": {
+        const z = this.world.zips.find((zz) => zz.kind === "balloon" && zz.balloon === e.id);
+        if (z && me) {
+          balloonCentre(z, this.zipTmp);
+          if (this.zipTmp.distanceTo(me.pos) < 90) this.effects.burst(this.zipTmp, 0xffc46b, 8, 3.5, 0.08);
+        }
+        break;
+      }
+      case "balloonDestroy": {
+        const b = this.world.balloons[e.id];
+        if (b) {
+          b.ready = false;
+          b.readyAt = e.readyAt;
+        }
+        const z = this.world.zips.find((zz) => zz.kind === "balloon" && zz.balloon === e.id);
+        if (z) {
+          balloonCentre(z, this.zipTmp);
+          this.effects.puff(this.zipTmp, 0x3a3a3a, 6, 2.2, 1.2, 0.7, 2);
+          this.balloonSmoke.set(e.id, this.mt + 2.2);
+          if (me) this.audio.zipDetach(0.7, this.panTo(z.a.x, z.a.z), this.zipTmp.distanceTo(me.pos));
+        }
+        break;
+      }
       case "airdrop":
         this.pickups.callAirdrop(e.x, e.z, e.a);
         this.announce("AIRDROP INBOUND", "Follow the red smoke for top-tier loot", "good");
@@ -2521,6 +2548,7 @@ export class Game {
     }
 
     for (const a of this.actors) a.animate(dt, this.wall, this.camera.position);
+    this.updateZipVisuals();
     local?.updateCamera(dt, frame);
     // rebuild every vehicle's seats from actor claims, glue driven hulls to
     // their (interpolated/local) driver actor so car and driver never drift
@@ -2785,6 +2813,8 @@ export class Game {
       pois: this.world.pois,
       footprints: this.world.buildingFootprints(),
       crates: this.pickups.crates.filter((c) => !c.open).map((c) => ({ x: c.x, z: c.z, gold: c.gold, open: c.open })),
+      zips: this.world.zips.filter((z) => z.kind !== "balloon").map((z) => ({ kind: z.kind === "zip" ? ("zip" as const) : ("ascender" as const), ax: z.a.x, az: z.a.z, bx: z.b.x, bz: z.b.z })),
+      balloons: this.world.zips.filter((z) => z.kind === "balloon").map((z) => ({ x: z.a.x, z: z.a.z, readyAt: this.world.balloons[z.balloon]?.ready ? -1 : (this.world.balloons[z.balloon]?.readyAt ?? -1) })),
       shots: this.shotBlips.map((b) => ({ x: b.x, z: b.z, dy: b.y - me.pos.y, a: Math.max(0, 1.4 - (this.mt - b.t)) })),
       teamsAlive: new Set(this.actors.filter((a) => a.alive).map((a) => a.teamId)).size,
       aliveCount: this.actors.filter((a) => a.alive).length,
@@ -3045,6 +3075,54 @@ export class Game {
     this.store.set({ marker: { id: this.uid++, kind } });
   }
 
+  /** Balloon sway + destroy smoke, canopy visibility from mirrored state, spatial zip motor bed (≤35 m). */
+  private updateZipVisuals() {
+    const local = this.local;
+    const me = local?.me;
+    for (const z of this.world.zips) {
+      if (z.kind === "balloon" && z.sway) {
+        const bst = this.world.balloons[z.balloon];
+        if (bst && !bst.ready && this.mt >= bst.readyAt) bst.ready = true; // clients infer re-inflation from the host's readyAt
+        z.sway.visible = !!bst?.ready;
+        if (z.sway.visible) {
+          z.sway.rotation.x = Math.sin(this.mt * 0.23 + z.id * 2.1) * 0.024;
+          z.sway.rotation.z = Math.cos(this.mt * 0.19 + z.id * 1.3) * 0.024;
+        }
+        const until = this.balloonSmoke.get(z.balloon);
+        if (until) {
+          if (this.mt < until) {
+            balloonCentre(z, this.zipTmp);
+            this.effects.puff(this.zipTmp, 0x444444, 4.5, 1.6, 1.6, 0.55, 2.2);
+          } else this.balloonSmoke.delete(z.balloon);
+        }
+      }
+    }
+    if (me) {
+      let lv = 0;
+      let pan = 0;
+      let rate = 1;
+      for (const a of this.actors) {
+        if (!a.alive || !a.zipActive || a.zipId < 0) continue;
+        if (a === me) {
+          lv = 0.9;
+          pan = 0;
+          rate = 0.85 + (local!.zipRideSpd / 22) * 0.35;
+        } else {
+          const d = a.pos.distanceTo(me.pos);
+          if (d < 35) {
+            const l = 1 - d / 35;
+            if (l * 0.9 > lv) {
+              lv = l * 0.9;
+              pan = this.panTo(a.pos.x, a.pos.z);
+              rate = 1;
+            }
+          }
+        }
+      }
+      this.audio.zipMotor(lv, pan, rate);
+    }
+  }
+
   private pushHud() {
     this.hudTimer = 0.08;
     const local = this.local;
@@ -3177,6 +3255,7 @@ export class Game {
         return null;
       })(),
       cratePrompt: local.crateTarget >= 0 && me.alive && !me.downed && me.air === GROUND && me.veh < 0 ? "[F] OPEN SUPPLY CRATE" : null,
+      zipPrompt: local.zipPrompt,
       groundWep: (() => {
         if (local.groundWepTarget < 0) return null;
         const gw = this.pickups.weapons.get(local.groundWepTarget);

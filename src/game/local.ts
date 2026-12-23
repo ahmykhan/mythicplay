@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { Actor, CHUTE, FALL, GROUND, PLANE, bodyHeight, descend, eyeHeight } from "./actor";
+import { Actor, CHUTE, FALL, GROUND, PLANE, ZIP, bodyHeight, descend, eyeHeight } from "./actor";
 import { PLANE_SPEED } from "./flight";
 import { PlateAnimation } from "./plateAnim";
 import type { AudioEngine } from "./audio";
@@ -17,6 +17,7 @@ import { ARC_SEGMENTS, simulateArc, type Knives } from "./props";
 import type { Nade, Perk, Req } from "./types";
 import { TAU, clamp, damp, lerp, rand, wrapAngle } from "./utils";
 import { WATER_Y, type World } from "./world";
+import { ZIP_GRAB_RANGE, balloonRayHit, zipDirAt, zipNearest, zipPointAt, type ZipAnchor } from "./ziplines";
 
 const HEAL_TIME = 2.8;
 const SLIDE_CD = 2.5;
@@ -28,7 +29,7 @@ const GRAVITY = 9.8;
 
 export type PState =
   | "idle" | "walk" | "sprint" | "tacsprint" | "crouch" | "crouchwalk" | "slide" | "jump" | "fall"
-  | "mantle" | "ads" | "hipfire" | "reload" | "grenade" | "melee" | "downed" | "dead";
+  | "mantle" | "ads" | "hipfire" | "reload" | "grenade" | "melee" | "downed" | "dead" | "zip";
 
 export interface LocalDeps {
   input: Input;
@@ -389,6 +390,21 @@ export class LocalPlayer {
   private lowHpOn = false;
   /** seconds since the parachute was cut, during which it won't auto-reopen */
   private chuteLock = 0;
+  /** zipline/ascender/balloon interaction state */
+  zipTargetId = -1;
+  zipTargetT = 0;
+  /** HUD prompt text while a cable is in grab range or being ridden */
+  zipPrompt: string | null = null;
+  private zipNear = { t: 0, d: 0 };
+  private zipStowT = 0;
+  private zipGripK = 0;
+  private zipTilt = 0;
+  private zipTiltK = 0;
+  private zipRiseT = 0;
+  private zipAttachAt = -10;
+  private zipPrevHp = 0;
+  /** current ride speed (m/s) for audio pitch, 0 when not riding */
+  zipRideSpd = 0;
   /** 1 = third-person landing camera, 0 = first person; eases between the two on touchdown */
   private landBlend = 0;
   private wallK = 0;
@@ -981,6 +997,12 @@ export class LocalPlayer {
       this.state = "fall";
       return;
     }
+    if (me.air !== ZIP) this.updateZipTarget(); // prompt/target freshness in every other state
+    if (me.air === ZIP) {
+      this.updateZipRide(dt, f);
+      this.state = "zip";
+      return;
+    }
     if (me.air === FALL || me.air === CHUTE) {
       this.updateSkydive(dt, f);
       this.state = "fall";
@@ -1037,10 +1059,220 @@ export class LocalPlayer {
     this.pitch = clamp(this.pitch, this.me.air === GROUND ? -1.1 : -1.35, this.me.stance === 2 ? 0.6 : 0.95);
   }
 
+  /** Nearest grabbable cable within ZIP_GRAB_RANGE of the feet curve. */
+  private updateZipTarget() {
+    const me = this.me;
+    this.zipTargetId = -1;
+    if (!me.alive || me.downed || me.veh >= 0 || me.air === ZIP || me.air === PLANE) {
+      this.zipPrompt = null;
+      return;
+    }
+    let best = ZIP_GRAB_RANGE;
+    let bid = -1;
+    let bt = 0;
+    for (const z of this.d.world.zips) {
+      if (z.kind === "balloon" && !this.d.world.balloons[z.balloon]?.ready) continue;
+      zipNearest(z, me.pos.x, me.pos.y, me.pos.z, this.zipNear);
+      if (this.zipNear.d < best) {
+        best = this.zipNear.d;
+        bid = z.id;
+        bt = this.zipNear.t;
+      }
+    }
+    if (bid >= 0) {
+      this.zipTargetId = bid;
+      this.zipTargetT = bt;
+      const z = this.d.world.zips[bid];
+      this.zipPrompt = z.kind === "ascender" ? "[F] USE ASCENDER" : z.kind === "zip" ? "[F] RIDE ZIPLINE" : "[F] REDEPLOY BALLOON";
+    } else this.zipPrompt = null;
+  }
+
+  /** Snap onto a cable at curve parameter t0 (jump-then-F grabs work mid-air). */
+  private attachZip(z: ZipAnchor, t0: number) {
+    const me = this.me;
+    me.air = ZIP;
+    me.zipId = z.id;
+    me.zipT = clamp(t0, 0.02, 0.98);
+    me.zipDir = z.kind === "ascender" ? 1 : t0 < 0.5 ? 1 : -1;
+    me.zipActive = true;
+    zipPointAt(z, me.zipT, this.v1);
+    me.pos.copy(this.v1);
+    me.speed = me.zipDir > 0 ? z.speed : z.downSpeed;
+    me.yaw = this.yaw;
+    this.grounded = false;
+    this.vy = 0;
+    this.velX = 0;
+    this.velZ = 0;
+    this.fallStartY = 0;
+    this.mantleT = 0;
+    this.slideT = 0;
+    this.zipStowT = 0.14; // gun stows for a beat while the glove clamps on
+    this.zipAttachAt = this.t;
+    this.zipPrevHp = me.hp;
+    this.zipRideSpd = me.speed;
+    this.d.audio.zipAttach(1, 0, 0);
+    this.d.effects.burst(this.v2.set(me.pos.x, me.pos.y + 1.9, me.pos.z), 0x9aa4ac, 5, 1.3, 0.05);
+  }
+
+  /** Leave the cable. pop=true is the deliberate Space launch (rise + weapon snap-up). */
+  private detachZip(pop: boolean, keepMomentum = false) {
+    const me = this.me;
+    if (me.air !== ZIP) return;
+    let keepX = 0;
+    let keepZ = 0;
+    if (keepMomentum && me.zipId >= 0) {
+      const z = this.d.world.zips[me.zipId];
+      if (z) {
+        zipDirAt(z, me.zipT, this.v2);
+        const sp = (me.zipDir > 0 ? z.speed : z.downSpeed) * 0.55 * me.zipDir;
+        keepX = this.v2.x * sp;
+        keepZ = this.v2.z * sp;
+      }
+    }
+    me.air = FALL;
+    me.zipActive = false;
+    me.zipId = -1;
+    me.zipT = 0;
+    me.zipDir = 0;
+    this.zipPrompt = null;
+    this.zipRideSpd = 0;
+    this.zipGripK = 0;
+    this.chuteLock = 0.9; // no canopy snap for a beat after a pop-off
+    this.fallY = me.pos.y;
+    this.fallStartY = me.pos.y;
+    this.airVel.x = keepX;
+    this.airVel.z = keepZ;
+    this.zipRiseT = 0;
+    if (pop) {
+      this.zipRiseT = 0.55;
+      this.raiseT = Math.min(this.raiseT, 0.2); // weapon snaps back in ~0.18 s
+      this.airVel.x = Math.sin(this.yaw) * 2.5;
+      this.airVel.z = Math.cos(this.yaw) * 2.5;
+      this.d.audio.zipDetach(0.9, 0, 0);
+    }
+  }
+
+  /** Reached a cable end: ascender tops auto-vault the parapet; other ends stand or spill into a glide. */
+  private zipArrive(z: ZipAnchor, end: 0 | 1) {
+    const me = this.me;
+    const world = this.d.world;
+    this.zipRideSpd = 0;
+    zipPointAt(z, end, this.v1);
+    if (z.kind === "ascender" && end === 1) {
+      me.air = GROUND;
+      me.zipActive = false;
+      me.zipId = -1;
+      me.zipT = 0;
+      me.zipDir = 0;
+      this.zipPrompt = null;
+      this.mantleFrom.copy(me.pos);
+      this.mantleTo.copy(z.surfB); // +1.3 m inward, over the parapet
+      this.mantleArc = 1.3;
+      this.mantleDur = 0.26;
+      this.mantleT = 0.26;
+      this.mantleDrop = false;
+      this.grounded = false;
+      this.vy = 0;
+      this.velX = 0;
+      this.velZ = 0;
+      this.raiseT = Math.min(this.raiseT, 0.15);
+      this.zipGripK = 0;
+      this.d.audio.zipDetach(0.9, 0, 0);
+      return;
+    }
+    if (z.kind === "balloon" && end === 1) {
+      // top of the cable: launched into freefall (Space = chute, weapon out)
+      this.detachZip(true, true);
+      this.zipRiseT = 0.4;
+      return;
+    }
+    const ground = Math.max(world.supportHeight(this.v1.x, this.v1.z, this.v1.y + 0.5), WATER_Y - 1.15);
+    if (this.v1.y - ground < 1.4) {
+      me.air = GROUND;
+      me.zipActive = false;
+      me.zipId = -1;
+      me.zipT = 0;
+      me.zipDir = 0;
+      this.zipPrompt = null;
+      me.pos.set(this.v1.x, ground, this.v1.z);
+      this.grounded = true;
+      this.vy = 0;
+      this.velX = 0;
+      this.velZ = 0;
+      this.raiseT = Math.min(this.raiseT, 0.3);
+    } else {
+      this.detachZip(false, true);
+    }
+  }
+
+  /** Riding a cable (air === ZIP): locked to the curve, free look, gun out after the stow beat. */
+  private updateZipRide(dt: number, f: LocalFrame) {
+    const me = this.me;
+    const world = this.d.world;
+    const z = world.zips[me.zipId];
+    this.prevBodyPos.copy(me.pos);
+    this.zipStowT = Math.max(0, this.zipStowT - dt);
+    this.raiseT = damp(this.raiseT, 1, 12, dt);
+    if (!z || !me.alive || me.downed || me.veh >= 0) {
+      this.detachZip(false);
+      return;
+    }
+    if (z.kind === "balloon" && !world.balloons[z.balloon]?.ready) {
+      this.detachZip(false); // canopy shot away under you
+      return;
+    }
+    // shot off the cable: a fresh wound knocks the rider loose (brief attach grace)
+    if (me.hp < this.zipPrevHp - 0.5 && this.t - this.zipAttachAt > 0.25) {
+      this.detachZip(false);
+      return;
+    }
+    this.zipPrevHp = me.hp;
+    if (z.kind === "ascender" && me.zipDir > 0 && me.zipT > 0.9 && this.d.input.consume("use") && !f.blocked) me.zipDir = -1; // rappel down
+    if (this.d.input.consume("jump") && !f.blocked) {
+      this.detachZip(true); // Space pops off anywhere along the line
+      return;
+    }
+    const speed = me.zipDir > 0 ? z.speed : z.downSpeed;
+    this.zipRideSpd = speed;
+    me.zipT += (me.zipDir * speed * dt) / z.len;
+    if (me.zipT >= 1) {
+      this.zipArrive(z, 1);
+      return;
+    }
+    if (me.zipT <= 0) {
+      this.zipArrive(z, 0);
+      return;
+    }
+    zipPointAt(z, me.zipT, this.v1);
+    me.pos.set(this.v1.x, this.v1.y + Math.sin(this.t * 43 + me.zipId * 1.7) * 0.012, this.v1.z); // cable vibration hum
+    me.yaw = this.yaw;
+    me.pitch = this.pitch;
+    me.speed = speed;
+    me.zipActive = true;
+    this.grounded = false;
+    // camera lean: pendulum sway against the travel direction + look offset
+    zipDirAt(z, me.zipT, this.v2);
+    const travelYaw = Math.atan2(this.v2.x * me.zipDir, this.v2.z * me.zipDir);
+    this.zipTiltK = clamp(wrapAngle(this.yaw - travelYaw) * 0.1, -0.13, 0.13) + Math.sin(this.t * 2.1 + me.zipId) * 0.012;
+    this.zipPrompt = z.kind === "ascender" && me.zipDir > 0 && me.zipT > 0.9 ? "[F] RAPPEL DOWN · [Space] DETACH" : "[Space] DETACH";
+    this.updateWeapons(dt, f);
+  }
+
   private updateSkydive(dt: number, f: LocalFrame) {
     const me = this.me;
     this.prevBodyPos.copy(me.pos);
     this.d.input.sprintLocked = false;
+    if (this.zipRiseT > 0) {
+      // pop-off launch: a brief upward arc before the sink takes over
+      this.zipRiseT -= dt;
+      me.pos.y += 5.8 * Math.max(0, this.zipRiseT / 0.55) * dt;
+    }
+    // mid-air cable grab (jump-then-F onto an ascender/zipline/balloon line)
+    this.updateZipTarget();
+    if (this.d.input.consume("use") && !f.blocked && this.zipTargetId >= 0) {
+      this.attachZip(this.d.world.zips[this.zipTargetId], this.zipTargetT);
+      return;
+    }
     const move = f.blocked ? { x: 0, y: 0 } : this.d.input.move();
     const fx = Math.sin(this.yaw);
     const fz = Math.cos(this.yaw);
@@ -1391,6 +1623,7 @@ export class LocalPlayer {
   knockback(x: number, y: number, z: number) {
     const me = this.me;
     if (!me.alive || me.veh >= 0) return;
+    if (me.air === ZIP) this.detachZip(false); // blasts shake riders off the line
     this.velX += x;
     this.velZ += z;
     if (y > 0) this.vy = Math.max(this.vy, y);
@@ -1912,6 +2145,7 @@ export class LocalPlayer {
 
     // interaction targets: supply crates by proximity, ground weapons by aim
     this.updateInteractTargets();
+    this.updateZipTarget();
     vehicles.forEach((v, i) => {
       if (!v.exploded && v.pos.distanceTo(me.pos) < 3.4 && this.openSeatFor(v, i) >= 0) this.nearVehicle = i;
     });
@@ -1921,7 +2155,9 @@ export class LocalPlayer {
       this.tryEnterVehicle();
     }
     if (input.consume("use") && !f.blocked) {
-      if (this.nearCrateId >= 0) {
+      if (this.zipTargetId >= 0) {
+        this.attachZip(world.zips[this.zipTargetId], this.zipTargetT);
+      } else if (this.nearCrateId >= 0) {
         this.d.req({ k: "crateUse", id: this.nearCrateId }); // Munitions Crate refill (host grants once)
       } else if (this.groundWepTarget >= 0) {
         const att = this.attachments[me.weapon];
@@ -2165,7 +2401,7 @@ export class LocalPlayer {
       input.sprintLocked = false;
     }
     if (def.fireMode === "burst3" && !input.firing()) this.burstLeft = 3;
-    this.firing = !f.blocked && !this.binoc && wantsFire && this.sprintOut <= 0 && this.raiseT > 0.7 && this.mantleT <= 0;
+    this.firing = !f.blocked && !this.binoc && wantsFire && this.sprintOut <= 0 && this.raiseT > 0.7 && this.mantleT <= 0 && this.zipStowT <= 0;
     if (this.firing) {
       this.heal = -1;
       this.stopPlating();
@@ -3038,6 +3274,21 @@ export class LocalPlayer {
         }
       }
     }
+    // shots connecting with a redeploy balloon canopy (host owns its HP)
+    {
+      const eye = this.d.camera.position;
+      const wallT = world.raycast(eye, this.forward, def.range, 0, true);
+      for (const z of world.zips) {
+        if (z.kind !== "balloon" || !world.balloons[z.balloon]?.ready) continue;
+        const t = balloonRayHit(z, eye.x, eye.y, eye.z, this.forward.x, this.forward.y, this.forward.z, def.range);
+        if (t >= 0 && t < wallT) {
+          this.d.req({ k: "balloonHit", id: z.balloon, dmg: damageAt(def, t) });
+          effects.burst(this.v1.copy(eye).addScaledVector(this.forward, t), 0xffc46b, 6, 3, 0.06);
+          this.d.marker("hit");
+          break;
+        }
+      }
+    }
     if (struck.size) this.d.stats.hits++;
     for (const [vi, hit] of vehDmg) {
       if (hit.dmg > 0) this.d.marker("veh");
@@ -3340,13 +3591,13 @@ export class LocalPlayer {
     const onFoot = me.alive && me.air === GROUND && me.veh < 0 && !me.downed;
     const passenger = me.veh >= 0 && me.seat > 0;
     const atvRear = passenger && this.d.vehicles[me.veh]?.kind === "atv"; // exposed rack gunner may ADS
-    const wantsAim = (onFoot || atvRear || (me.alive && me.air === FALL && me.veh < 0)) && !f.blocked && input.aiming() && this.switchT <= 0 && this.sprintOut <= 0 && this.adsBlockT <= 0 && this.mantleT <= 0; // ADS allowed mid-reload; firing stays gated
+    const wantsAim = (onFoot || atvRear || (me.alive && (me.air === FALL || me.air === ZIP) && me.veh < 0)) && !f.blocked && input.aiming() && this.switchT <= 0 && this.sprintOut <= 0 && this.adsBlockT <= 0 && this.mantleT <= 0; // ADS allowed mid-reload; firing stays gated
     // heavier weapons take longer to bring up to the eye
     this.aimT = damp(this.aimT, wantsAim ? 1 : 0, 2.6 / def.adsTime, dt);
     // bolt-action: cycling the bolt drops the scope briefly (chamber kick), then it re-raises
     if (def.fireMode === "bolt" && this.boltT > this.boltDur * 0.35) this.aimT = damp(this.aimT, 0, 11, dt);
     const scoped = onFoot && this.scoped;
-    const eyeAim = me.alive && (me.air === GROUND || me.air === FALL) && me.veh < 0; // freefall keeps first-person gunplay
+    const eyeAim = me.alive && (me.air === GROUND || me.air === FALL || me.air === ZIP) && me.veh < 0; // freefall + cable rides keep first-person gunplay
     // third person only while dropping in; ease back to first person after touchdown
     this.landBlend = damp(this.landBlend, eyeAim ? 0 : 1, eyeAim ? 11 : 7, dt);
     // stage-1 cargo-bay cinematic owns the camera while it runs
@@ -3491,10 +3742,11 @@ export class LocalPlayer {
         // spring-settled recoil weight + directional strafe tilt (±1.1°)
         this.camPitchKick = damp(this.camPitchKick, 0, 11, dt);
         this.camRollKick = damp(this.camRollKick, 0, 12, dt);
+        this.zipTilt = damp(this.zipTilt, me.air === ZIP ? this.zipTiltK : 0, 6, dt); // cable-ride pendulum lean
         const strafe = onFoot && this.grounded && !f.blocked ? this.d.input.move().x : 0;
         this.strafeTilt = damp(this.strafeTilt, -strafe * 0.0192, 8, dt);
         camera.rotateX(this.plateAnim.cameraPitchKick - this.diveK * 0.4 + this.camPitchKick); // chest-shove nod + dolphin-dive arc
-        camera.rotateZ(this.plateAnim.cameraRollKick + this.camRollKick + this.strafeTilt);
+        camera.rotateZ(this.plateAnim.cameraRollKick + this.camRollKick + this.strafeTilt + this.zipTilt);
       }
       if (this.ejectRollT > 0) {
         // 0.35 s roll-stabilize as you clear the ramp
@@ -3577,6 +3829,7 @@ export class LocalPlayer {
     this.tacK = damp(this.tacK, this.tacSprint ? 1 : 0, 10, dt);
     this.landDip = damp(this.landDip, 0, 7, dt);
     this.landDip2 = damp(this.landDip2, this.landDip, 16, dt); // wrist settle lags the gun dip
+    this.zipGripK = damp(this.zipGripK, me.air === ZIP ? 1 : 0, 14, dt); // glove snaps onto the pulley handle
     if (!this.view.visible) { this.armR.visible = this.armL.visible = false; return; }
     this.armR.visible = !this.binoc;
     this.armL.visible = !this.binoc && this.scannerK < 0.4; // the tablet's own glove replaces the left arm
@@ -3676,6 +3929,13 @@ export class LocalPlayer {
     // wall pullback so the gun never clips into cover
     pz += this.wallK * 0.15;
     py -= this.wallK * 0.03;
+    // cable ride: the gun dips stowed for a beat on attach, then rides one-handed
+    if (this.zipStowT > 0) {
+      const stow = clamp(this.zipStowT / 0.14, 0, 1);
+      py -= stow * 0.13;
+      rx += stow * 0.34;
+      px -= stow * 0.05;
+    }
     // walk bob, look sway, recoil kick, melee punch, slide roll, landing dip
     // in ADS the gun settles hard onto the anchor: bob/breathing nearly off,
     // recoil kick + look sway dampened 55% so the eyepiece never slams the near plane
@@ -3803,10 +4063,16 @@ export class LocalPlayer {
       gripR.z,
       rx * 0.8 - this.viewKick * 0.3, ry * 0.85, rz * 0.85 + swing * 0.05 * moving01);
     const free = 1 - this.leftGrip;
-    this.posHand(this.handL, this.foreL, this.armRootL,
-      lerp(hx, -0.26 + Math.cos(this.armPhase) * 0.045, free),
-      lerp(hy - drop * bobAmp * 0.6 - settle * 0.05, -0.34 + Math.max(0, swing) * 0.09, free),
-      lerp(hz, -0.26, free),
+    let hlx = lerp(hx, -0.26 + Math.cos(this.armPhase) * 0.045, free);
+    let hly = lerp(hy - drop * bobAmp * 0.6 - settle * 0.05, -0.34 + Math.max(0, swing) * 0.09, free);
+    let hlz = lerp(hz, -0.26, free);
+    if (this.zipGripK > 0.01) {
+      // left glove clamped over the motorized pulley handle, high and centred
+      hlx = lerp(hlx, -0.04, this.zipGripK);
+      hly = lerp(hly, 0.3, this.zipGripK);
+      hlz = lerp(hlz, -0.24, this.zipGripK);
+    }
+    this.posHand(this.handL, this.foreL, this.armRootL, hlx, hly, hlz,
       rx * 0.85 - this.viewKick * 0.22 + free * 0.5, ry * 0.85, rz * 0.85 - swing * 0.06 * moving01);
   }
 

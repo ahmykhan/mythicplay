@@ -13,7 +13,7 @@ export interface Pose {
   stance: number;
   lean: number;
   pitch: number;
-  air: "ground" | "plane" | "fall" | "chute" | "drive";
+  air: "ground" | "plane" | "fall" | "chute" | "drive" | "zip";
   aiming: boolean;
   /** reload progress 0..1, or -1 */
   reload: number;
@@ -392,6 +392,7 @@ export class Soldier {
     const ground = o.air === "ground";
     const fall = o.air === "fall";
     const chute = o.air === "chute";
+    const zip = o.air === "zip";
     const drive = o.air === "drive";
     const prone = ground ? clamp(o.stance - 1, 0, 1) : 0;
     const crouch = ground ? clamp(o.stance, 0, 1) - prone : 0;
@@ -426,12 +427,14 @@ export class Soldier {
     if (ground) hipY = lerp(hipY, 0.55, this.slideK);
     if (drive) hipY = 0.92;
     if (fall || chute) hipY = 0.84;
+    if (zip) hipY = 0.8;
     let spineX = -o.pitch * 0.55 + crouch * 0.28 + this.run * 0.22 + (o.mz > 0.5 ? this.amp * 0.06 : 0);
     spineX = lerp(spineX, -0.52, this.slideK) + this.tacK * 0.18; // slide leans back, tac-sprint drives forward
     spineX = lerp(spineX, Math.PI / 2 - 0.04, prone);
     spineX = lerp(spineX, 0.95, crawl); // torso half-raised, weight on the arms
     if (fall) spineX = 1.35;
     if (chute) spineX = 0.05;
+    if (zip) spineX = 0.22;
     if (drive) spineX = -0.08;
     this.spine.position.set(0, hipY, -crouch * 0.08);
     this.spine.rotation.set(spineX, Math.sin(this.phase) * 0.09 * this.amp * (1 - prone), o.lean * 0.34 * (1 - prone) - o.mx * 0.09 * this.amp * (1 - prone) + this.slideK * 0.28 + Math.sin(this.phase * 2.2) * 0.01 * (1 - this.amp) * (1 - prone));
@@ -499,6 +502,10 @@ export class Soldier {
       } else if (chute) {
         this.hand.set(0.3 * s, 1.08, 0.08);
         this.pole.set(s, 0, -0.2);
+      } else if (zip) {
+        // both gloves up on the pulley handle, elbows bent, legs trailing
+        this.hand.set(0.13 * s, 1.3, 0.04);
+        this.pole.set(s, 0.35, -0.25);
       } else {
         this.hand.set(0.17 * s, 0.34, 0.5);
       }
@@ -540,6 +547,9 @@ export class Soldier {
       if (fall) {
         this.foot.set(0.32 * s, 0.95 + swing * 0.02, -0.82);
         this.pole.set(0.2 * s, -1, 0);
+      } else if (zip) {
+        this.foot.set(0.17 * s, 0.34, -0.22 + swing * 0.015);
+        this.pole.set(0.18 * s, -0.3, 1);
       } else if (chute) {
         this.foot.set(0.15 * s, 0.08 + (s > 0 ? 0.05 : 0), 0.1 + Math.sin(this.phase + s) * 0.05);
       } else if (drive) {

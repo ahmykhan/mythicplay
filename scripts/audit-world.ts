@@ -182,6 +182,55 @@ for (let i = 0; i + 1 < nodes.length; i += 2) {
 }
 note.push(`stair flights=${nodes.length / 2}, broken=${stairFail}`);
 
+// ---- 5. ziplines: anchor supports, cable clearance, balloon columns ----
+{
+  const { zipPointAt } = await import("../src/game/ziplines");
+  const zips = world.zips;
+  const asc = zips.filter((z) => z.kind === "ascender");
+  const hor = zips.filter((z) => z.kind === "zip");
+  const bal = zips.filter((z) => z.kind === "balloon");
+  let zipFail = 0;
+  const colHit = (x: number, z: number, y0: number, y1: number) =>
+    W.colliders.some((c) => {
+      if (!(c.maxY! > y0 && c.minY! < y1)) return false;
+      if (c.t === "cyl") {
+        const dx = x - c.x!;
+        const dz = z - c.z!;
+        return dx * dx + dz * dz < c.r! * c.r!;
+      }
+      return x >= c.minX! && x <= c.maxX! && z >= c.minZ! && z <= c.maxZ!;
+    });
+  for (const z of asc) {
+    const sb = world.supportHeight(z.a.x, z.a.z, z.a.y + 0.45);
+    const st = world.supportHeight(z.surfB.x, z.surfB.z, z.surfB.y + 0.45);
+    if (Math.abs(sb - z.a.y) > 0.35) { zipFail++; fail.push(`ascender #${z.id} base (${z.a.x},${z.a.z}) support ${sb.toFixed(2)} vs ${z.a.y.toFixed(2)}`); }
+    if (Math.abs(st - z.surfB.y) > 0.35) { zipFail++; fail.push(`ascender #${z.id} roof landing (${z.surfB.x},${z.surfB.z}) support ${st.toFixed(2)} vs ${z.surfB.y.toFixed(2)}`); }
+    if (colHit(z.a.x, z.a.z, z.a.y + 0.3, z.b.y + 1.2)) { zipFail++; fail.push(`ascender #${z.id} cable column clipped at (${z.a.x},${z.a.z})`); }
+  }
+  const pt = new THREE.Vector3();
+  for (const z of hor) {
+    for (const [label, s] of [["A", z.surfA], ["B", z.surfB]] as const) {
+      const sup = world.supportHeight(s.x, s.z, s.y + 0.45);
+      if (Math.abs(sup - s.y) > 0.4) { zipFail++; fail.push(`zipline #${z.id} end ${label} (${s.x},${s.z}) support ${sup.toFixed(2)} vs ${s.y.toFixed(2)}`); }
+    }
+    for (let i = 1; i < 24; i++) {
+      zipPointAt(z, i / 24, pt);
+      if (world.getHeight(pt.x, pt.z) > pt.y - 0.25 || colHit(pt.x, pt.z, pt.y - 0.25, pt.y + 2.0)) {
+        zipFail++;
+        fail.push(`zipline #${z.id} cable clips at t=${(i / 24).toFixed(2)} (${pt.x.toFixed(1)},${pt.y.toFixed(1)},${pt.z.toFixed(1)})`);
+        break;
+      }
+    }
+  }
+  for (const z of bal) {
+    const sb = world.supportHeight(z.a.x + 1.55, z.a.z + 1.55, z.a.y + 0.45);
+    if (Math.abs(sb - (z.a.y + 0.09)) > 0.35) { zipFail++; fail.push(`balloon @(${z.a.x},${z.a.z}) pad support ${sb.toFixed(2)} vs ${(z.a.y + 0.09).toFixed(2)}`); }
+    if (colHit(z.a.x, z.a.z, z.a.y + 1.0, z.a.y + 92)) { zipFail++; fail.push(`balloon @(${z.a.x},${z.a.z}) cable column obstructed`); }
+    if (!world.balloons[z.balloon]?.ready) { zipFail++; fail.push(`balloon #${z.balloon} not initialised ready`); }
+  }
+  note.push(`ziplines: ascenders=${asc.length}, zips=${hor.length}, balloons=${bal.length}, fails=${zipFail}`);
+}
+
 // ---- report ----
 for (const n of note) console.log("  " + n);
 if (fail.length) {

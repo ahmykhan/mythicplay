@@ -28,6 +28,7 @@ import {
 } from "./config";
 import { defaultAttachments } from "./loadout";
 import { alongFlight, flightYaw, jumpWindow, planeAt } from "./flight";
+import { BALLOON_HP, BALLOON_REDEPLOY_S } from "./ziplines";
 import { CRATE_BOOM_DMG, CRATE_BOOM_RADIUS, CRATE_HP, CRATE_LIFE, FIELD_KILL_CREDIT, FIELD_KINDS, FIELD_RECHARGE, SILENT_STEP_DUR, type FieldKind } from "./fieldUpgrades";
 import type { LootType } from "./models";
 import type { Pickups } from "./pickups";
@@ -88,6 +89,8 @@ export class Match {
   private munSeq = 1;
   private finalCircleSaid = false;
   private readonly landAnnounced = new Set<number>();
+  /** actors currently on a cable (motor-noise hear edge detection) */
+  private readonly zipHeard = new Set<number>();
 
   constructor(d: Deps) {
     this.d = d;
@@ -586,6 +589,8 @@ export class Match {
         c.hp -= clamp(r.dmg, 0, 200);
         if (c.hp <= 0) this.boomCrate(r.id, a.id);
       }
+    } else if (r.k === "balloonHit") {
+      this.balloonDamaged(r.id, clamp(r.dmg, 0, 200));
     } else if (r.k === "openCrate") {
       const c = this.d.pickups.crates[r.id];
       if (c && !c.open && a.alive && a.air === GROUND && a.veh < 0
@@ -624,6 +629,20 @@ export class Match {
       if (a.perk2 === "rapidmend") a.lastHurt = this.time - 6; // plate finished: regen bypass
     } else if (r.k === "airdrop") {
       a.wantDrop = 2;
+    }
+  }
+
+  /** Host-authoritative balloon canopy damage: 300 HP, smoke-pops, re-inflates after 45 s. */
+  private balloonDamaged(id: number, dmg: number) {
+    const b = this.d.world.balloons[id];
+    if (!b || !b.ready) return;
+    b.hp -= dmg;
+    this.d.emit({ k: "balloonDamage", id, dmg });
+    if (b.hp <= 0) {
+      b.hp = BALLOON_HP;
+      b.ready = false;
+      b.readyAt = this.time + BALLOON_REDEPLOY_S;
+      this.d.emit({ k: "balloonDestroy", id, readyAt: b.readyAt });
     }
   }
 
@@ -1092,6 +1111,20 @@ export class Match {
 
   update(dt: number, mt: number) {
     this.time = mt;
+    // redeploy balloons re-inflate on the host clock
+    for (const b of this.d.world.balloons) {
+      if (!b.ready && this.time >= b.readyAt) {
+        b.ready = true;
+        b.hp = BALLOON_HP;
+      }
+    }
+    // ascenders/ziplines/balloon winches are loud: bots within 22 m investigate a fresh attach
+    for (const a of this.d.actors) {
+      if (a.zipActive && !this.zipHeard.has(a.id)) {
+        this.zipHeard.add(a.id);
+        for (const b of this.bots.values()) if (b.actor.pos.distanceTo(a.pos) < 22) b.hear(a.pos, 3);
+      } else if (!a.zipActive && this.zipHeard.has(a.id)) this.zipHeard.delete(a.id);
+    }
     const { world, zone, actors, cfg, pickups, emit } = this.d;
     const ctx: BotContext = {
       time: mt, mt, world, actors, zone: zone.current, plane: planeAt(this.d.setup.path, mt, this.plane), planeYaw: flightYaw(this.d.setup.path),

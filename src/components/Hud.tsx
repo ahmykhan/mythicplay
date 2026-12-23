@@ -775,6 +775,11 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
           {hud.cratePrompt}
         </div>
       )}
+      {playing && hud.zipPrompt && !touch && (
+        <div className="absolute left-1/2 top-[60%] -translate-x-1/2 whitespace-nowrap rounded-sm border border-orange-300/50 bg-black/70 px-3 py-1 text-sm font-bold text-[#ffe9d6]">
+          {hud.zipPrompt}
+        </div>
+      )}
       {playing && hud.groundWep && (
         <div className={`absolute bottom-[21%] left-1/2 -translate-x-1/2 rounded border px-4 py-2 text-center backdrop-blur-sm ${hud.groundWep.gold ? "border-amber-300 bg-amber-950/60 shadow-[0_0_18px_rgba(255,194,51,0.45)]" : "border-sky-300/70 bg-black/65"}`}>
           <div className="flex items-center justify-center gap-2">

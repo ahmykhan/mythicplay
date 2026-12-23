@@ -472,6 +472,31 @@ function crateHumLoop(name) {
  * Transport-aircraft beds: prop-blur amplitude beats over bandpassed-noise
  * airframe resonance (no tuned oscillators), flight-line wind, and the
  * canvas flutter of an open ram-air canopy. All wrapped seamless. */
+function zipMotorLoop(name) {
+  const r = mulberry(hashStr(name));
+  const dur = 1.4;
+  const xf = 0.3;
+  const N = secs(dur + xf);
+  const out = new Float32Array(N);
+  const pk = pink(r, N);
+  const w = white(r, N);
+  seg(out, flat(sineConst(100, dur + xf, { attack: 0.05, tau: 1e9 }), 0.05), 0, 0.16); // mains hum
+  seg(out, flat(sineConst(200, dur + xf, { attack: 0.05, tau: 1e9 }), 0.05), 0, 0.07);
+  seg(out, flat(bp(pk, 700, 1.1), 0.06), 0, 0.5);   // gear-mesh body
+  seg(out, flat(bp(pk, 2400, 2.2), 0.06), 0, 0.35); // whine band
+  seg(out, flat(bp(w, 5200, 1.2), 0.06), 0, 0.12);  // cable hiss
+  seg(out, flat(lp(pk, 180), 0.06), 0, 0.3);        // motor thrum
+  // gear-tooth pulse train + load wander (seam handled by loopXfade)
+  const am = lp(white(r, N), 4);
+  for (let i = 0; i < N; i++) {
+    const t = i / SR;
+    const teeth = 0.8 + 0.2 * Math.sin(TAU * 27 * t) + 0.08 * Math.sin(TAU * 54 * t + 1.3);
+    const wander = 0.88 + 0.24 * Math.max(-1, Math.min(1, am[i] * 2.2));
+    out[i] *= teeth * wander;
+  }
+  return normalize(loopXfade(out, dur, xf), -10);
+}
+
 function planeInteriorLoop(name) {
   const r = mulberry(hashStr(name));
   const dur = 6;
@@ -1164,6 +1189,26 @@ self_revive_loop: () => selfReviveLoop("self_revive_loop"),
     tick(o, r, { at: 0.55, f: 1500, q: 2, dur: 0.03, g: 0.3 });
   }),
   crate_hum: () => crateHumLoop("crate_hum"),
+  zip_attach: () => oneShot("zip_attach", 0.24, (o, r) => {
+    const w = white(r, secs(0.22));
+    // carabiner gate snap: twin full-band clacks ~45 ms apart + housing knock
+    seg(o, env(hp(w, 1800), { attack: 0.0005, tau: 0.018 }), 0, 1.0);
+    seg(o, env(bp(w, 4200, 3), { attack: 0.0005, tau: 0.01 }), 0.004, 0.7);
+    seg(o, env(hp(w, 2000), { attack: 0.0005, tau: 0.015 }), 0.045, 0.8);
+    thud(o, r, { f: 900, dur: 0.05, g: 0.35 });
+    seg(o, env(bp(w, 6100, 9), { attack: 0.001, tau: 0.07 }), 0.01, 0.25); // spring ring tail
+  }),
+  zip_detach: () => oneShot("zip_detach", 0.26, (o, r) => {
+    const w = white(r, secs(0.24));
+    // harness release snap + the pulley spinning free with an air burst
+    seg(o, env(bp(w, 1500, 1.5), { attack: 0.0008, tau: 0.03 }), 0, 0.9);
+    seg(o, env(hp(w, 1200), { attack: 0.0005, tau: 0.012 }), 0.006, 0.7);
+    thud(o, r, { f: 420, dur: 0.08, g: 0.5 });
+    seg(o, env(bp(w, 2600, 0.7), { attack: 0.002, tau: 0.09 }), 0.015, 0.55);
+    seg(o, env(lp(w, 900), { attack: 0.003, tau: 0.12 }), 0.02, 0.4);
+    grains(o, r, { at: 0.01, count: 5, fMin: 2200, fMax: 4800, dur: 0.08, g: 0.3, q: 3 });
+  }),
+  zip_motor_loop: () => zipMotorLoop("zip_motor_loop"),
   crate_open: () => oneShot("crate_open", 1.05, (o, r) => {
     tick(o, r, { f: 1600, q: 2, dur: 0.03, g: 0.6 });
     thud(o, r, { at: 0.05, f: 230, dur: 0.14, g: 0.7 });
@@ -1194,7 +1239,7 @@ self_revive_loop: () => selfReviveLoop("self_revive_loop"),
   }),
 };
 
-const LOOPS = new Set(["suv_idle", "suv_rev", "atv_loop", "tire_skid", "tire_flat_loop", "low_hp_breath_loop", "fire_loop", "crate_hum", "plane_interior_loop", "plane_exterior_loop", "skydive_wind_loop", "chute_flutter_loop"]);
+const LOOPS = new Set(["suv_idle", "suv_rev", "atv_loop", "tire_skid", "tire_flat_loop", "low_hp_breath_loop", "fire_loop", "crate_hum", "plane_interior_loop", "plane_exterior_loop", "skydive_wind_loop", "chute_flutter_loop", "zip_motor_loop"]);
 const SLOTS = Object.keys(RENDERERS).sort();
 
 /* ------------------------------------------------------------------ output */

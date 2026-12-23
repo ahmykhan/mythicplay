@@ -80,7 +80,7 @@ const ALL_SLOTS = [
   "arena_buzzer", "arena_win", "redeploy_alert", "self_revive_loop", "alert_sense",
   "scanner_sweep", "scanner_ping", "silent_step_on", "pod_deploy", "pod_intercept", "crate_deploy",
   "tire_pop", "tire_flat_loop",
-  "low_hp_breath_loop", "breath_recover", "slide_gravel",
+  "low_hp_breath_loop", "breath_recover", "slide_gravel", "zip_attach", "zip_detach", "zip_motor_loop",
 ];
 /** Loaded first so combat audio is ready immediately after unlock. */
 const PRIORITY_SLOTS = [
@@ -88,7 +88,7 @@ const PRIORITY_SLOTS = [
   "hit_flesh", "hit_armor", "armor_break", "hit_headshot", "kill_confirm", "squad_wipe",
   "bolt_click", "footstep_concrete", "footstep_dirt", "explosion_close", "explosion_far",
 ];
-const LOOP_SLOTS = new Set(["suv_idle", "suv_rev", "atv_loop", "tire_skid", "tire_flat_loop", "low_hp_breath_loop", "fire_loop", "crate_hum", "plane_interior_loop", "plane_exterior_loop", "skydive_wind_loop", "chute_flutter_loop", "self_revive_loop"]);
+const LOOP_SLOTS = new Set(["suv_idle", "suv_rev", "atv_loop", "tire_skid", "tire_flat_loop", "low_hp_breath_loop", "fire_loop", "crate_hum", "plane_interior_loop", "plane_exterior_loop", "skydive_wind_loop", "chute_flutter_loop", "self_revive_loop", "zip_motor_loop"]);
 const COMBAT_SLOTS = new Set([
   "gun_ar", "gun_ump", "gun_smg", "gun_shotgun", "gun_sniper", "gun_pistol", "gun_suppressed",
   "hit_flesh", "hit_armor", "armor_break", "hit_headshot", "kill_confirm", "squad_wipe",
@@ -188,7 +188,7 @@ export class AudioEngine {
   private engFar: EngineVoice | null = null;
   private gasGain: GainNode | null = null;
   private gasLevel = 0;
-  private beds = new Map<string, { gain: GainNode; pan: StereoPannerNode; level: number; panVal: number; max: number }>();
+  private beds = new Map<string, { gain: GainNode; pan: StereoPannerNode; level: number; panVal: number; max: number; src: AudioBufferSourceNode; rate: number }>();
   private windGain: GainNode | null = null;
   private windFilter: BiquadFilterNode | null = null;
   private windLevel = 0;
@@ -872,7 +872,7 @@ export class AudioEngine {
   }
 
   /** Shared persistent-loop plumbing: one looping source per named bed, gain/pan-smoothed. */
-  private loopBed(slot: string, level: number, pan: number, key: string, max = 0.5) {
+  private loopBed(slot: string, level: number, pan: number, key: string, max = 0.5, rate = 1) {
     if (!this.ctx || !this.sfxBus) return;
     const buf = this.samples.get(slot);
     if (!buf) return;
@@ -889,10 +889,14 @@ export class AudioEngine {
       gain.connect(p);
       p.connect(this.sfxBus);
       src.start();
-      bed = { gain, pan: p, level: 0, panVal: 99, max };
+      bed = { gain, pan: p, level: 0, panVal: 99, max, src, rate };
       this.beds.set(key, bed);
     }
     bed.max = max;
+    if (Math.abs(rate - bed.rate) > 0.02) {
+      bed.src.playbackRate.setTargetAtTime(rate, ctx.currentTime, 0.15);
+      bed.rate = rate;
+    }
     const p = Math.max(-1, Math.min(1, pan));
     const lv = clamp01(level) * max;
     if (Math.abs(lv - bed.level) < 0.008 && Math.abs(p - bed.panVal) < 0.03) return;
@@ -933,6 +937,21 @@ export class AudioEngine {
   /** Supply-crate hum bed (nearest unopened crate), level 0..1. */
   crateHum(level: number, pan = 0) {
     this.loopBed("crate_hum", level, pan, "crate", 0.35);
+  }
+
+  /** Zipline/ascender/balloon motor bed: level 0..1, playback rate tracks ride speed. */
+  zipMotor(level: number, pan = 0, rate = 1) {
+    this.loopBed("zip_motor_loop", level, pan, "zipMotor", 0.55, rate);
+  }
+
+  /** Carabiner clack on cable attach (vol by proximity, audible ≤35 m). */
+  zipAttach(vol = 1, pan = 0, dist = 0) {
+    this.play("zip_attach", vol, pan, { dist });
+  }
+
+  /** Harness snap + air burst on detach. */
+  zipDetach(vol = 1, pan = 0, dist = 0) {
+    this.play("zip_detach", vol, pan, { dist });
   }
 
   /* ------------------------------------------------------- infil beds */

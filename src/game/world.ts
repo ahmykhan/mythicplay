@@ -2,6 +2,7 @@ import * as THREE from "three";
 import type { Theme } from "./config";
 import { box, merge, paint } from "./models";
 import * as Tex from "./textures";
+import { buildZiplines, type BalloonState, type ZipAnchor } from "./ziplines";
 import { TAU, clamp, damp, fbm, hash2, lerp, mulberry32, pick, smoothstep } from "./utils";
 
 export const HALF = 300;
@@ -311,6 +312,10 @@ const tmpColor = new THREE.Color();
 export class World {
   readonly group = new THREE.Group();
   readonly colliders: Collider[] = [];
+  /** traversal anchors (ascenders/ziplines/balloons) built after the POI structures */
+  zips: ZipAnchor[] = [];
+  /** live balloon HP/redeploy state, indexed by balloon ordinal (host-owned, mirrored to clients) */
+  balloons: BalloonState[] = [];
   readonly doors: Door[] = [];
   /** breakable window panes: no movement collider (body/bullet/throwable checks shatter them) */
   readonly glass: GlassPane[] = [];
@@ -371,6 +376,7 @@ export class World {
     this.buildHeights();
     this.buildTerrain();
     this.buildStructures();
+    this.zips = buildZiplines(this);
     this.flushStructures();
     this.buildVegetation();
     this.buildMask();

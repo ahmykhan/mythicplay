@@ -239,6 +239,8 @@ export interface HudState {
   doorPrompt: string | null;
   /** "[F] OPEN SUPPLY CRATE" while standing at an unopened crate, else null */
   cratePrompt: string | null;
+  /** "[F] USE ASCENDER" / "[F] RIDE ZIPLINE" / "[Space] DETACH" traversal prompt, else null */
+  zipPrompt: string | null;
   /** ground-weapon card while aiming at one on the floor, else null */
   groundWep: { name: string; cls: string; gold: boolean; atts: string[] } | null;
   stateName: string;

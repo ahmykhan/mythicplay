@@ -15,6 +15,7 @@ export const GROUND = 0;
 export const PLANE = 1;
 export const FALL = 2;
 export const CHUTE = 3;
+export const ZIP = 4;
 export const CHUTE_HEIGHT = 40;
 
 export const eyeHeight = (stance: number) => (stance <= 1 ? lerp(1.66, 1.2, stance) : lerp(1.2, 0.5, stance - 1));
@@ -73,6 +74,11 @@ export class Actor {
   lean = 0;
   leanT = 0;
   air = PLANE;
+  /** zipline/ascender/balloon ride (air === ZIP): anchor id into world.zips, 0..1 progress, travel dir (+1/-1) */
+  zipId = -1;
+  zipT = 0;
+  zipDir = 0;
+  zipActive = false;
   speed = 0;
   mx = 0;
   mz = 1;
@@ -234,7 +240,7 @@ export class Actor {
       this.shownWeapon = this.weapon;
       s.setWeapon(this.weapon);
     }
-    this.trail.visible = this.alive && this.air === FALL;
+    this.trail.visible = this.alive && (this.air === FALL || this.air === ZIP);
     if (this.trail.visible) {
       this.trail.position.set(this.pos.x, this.pos.y + 0.5, this.pos.z);
       this.trail.rotation.set(0, this.yaw, 0);
@@ -268,7 +274,7 @@ export class Actor {
       stance: this.stanceT,
       lean: this.leanT,
       pitch: this.pitch,
-      air: driving && this.poseDrive ? "drive" : driving ? "ground" : this.air === FALL ? "fall" : this.air === CHUTE ? "chute" : "ground",
+      air: driving && this.poseDrive ? "drive" : driving ? "ground" : this.air === ZIP ? "zip" : this.air === FALL ? "fall" : this.air === CHUTE ? "chute" : "ground",
       aiming: this.aiming,
       reload: this.reload,
       sprint: this.speed > 6 && !this.aiming && this.air === GROUND && !driving,
@@ -295,6 +301,7 @@ export class Actor {
       time - this.lastShot < 0.2 ? 1 : 0,
       this.downed ? Math.round(clamp(this.bleed / Math.max(1, this.bleedMax), 0, 1) * 100) : 0,
       this.downed ? Math.round(clamp(this.reviveProg, 0, 1) * 100) / 100 : 0,
+      this.zipActive ? 1 : 0, this.zipId, r(this.zipT), this.zipDir,
     ];
   }
 
@@ -317,6 +324,10 @@ export class Actor {
     this.isFiring = d[29] === 1;
     this.downedHp = d[30] ?? 0;
     this.reviveProg = d[31] ?? 0;
+    this.zipActive = d[32] === 1;
+    this.zipId = d[33] ?? -1;
+    this.zipT = d[34] ?? 0;
+    this.zipDir = d[35] ?? 0;
     this.reload = d[13];
     this.veh = d[14];
     this.seat = d[23] ?? -1;
