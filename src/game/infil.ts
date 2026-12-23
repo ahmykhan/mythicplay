@@ -8,11 +8,11 @@ import { clamp } from "./utils";
  * flight chase. Everything here is presentation layered over the existing
  * host-authoritative air states (PLANE/FALL/CHUTE in actor.ts):
  *
- *  - Stage 1 `cargo_bay` (0–3.2 s of match time, skippable via Quick Drop):
+ *  - Stage 1 `cargo_bay` (0–2.0 s of match time, skippable via Quick Drop):
  *    camera inside a procedural transport cargo bay; the rear hydraulic
- *    ramp lowers at t=0.8 s, cabin lights flip RED → GREEN with the jump
- *    klaxon at t=2.4 s, and the camera pulls out past the ramp to the
- *    standard chase framing by t=3.2 s.
+ *    ramp lowers at t=0.5 s, cabin lights flip RED → GREEN with the jump
+ *    klaxon at t=1.4 s, and the camera pulls out past the ramp to the
+ *    standard chase framing by t=2.0 s (as the plane enters the island).
  *  - Stage 2 `plane_flyover`: the flyover itself (flight.ts + local.ts chase
  *    camera) — this director only keeps the ramp open and drives the
  *    interior/exterior engine beds by distance.
@@ -24,10 +24,10 @@ import { clamp } from "./utils";
  * extra netcode.
  */
 
-const RAMP_START = 0.8;
-const RAMP_TRAVEL = 1.6;
-const GREEN_AT = 2.4;
-const STAGE1_END = 3.2;
+const RAMP_START = 0.5;
+const RAMP_TRAVEL = 1.0;
+const GREEN_AT = 1.4;
+const STAGE1_END = 2.0;
 const RAMP_MAX = (78 * Math.PI) / 180;
 
 const ss01 = (v: number) => {
