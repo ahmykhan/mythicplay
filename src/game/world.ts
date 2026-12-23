@@ -52,7 +52,7 @@ export interface WallOp {
 /** Exterior/interior doorway: 1.6m wide, 2.45m tall, from the floor up. */
 const doorOp = (at: number, y: number, steel = false): WallOp => ({ at, w: 1.6, y0: y, y1: y + 2.45, steel });
 /** Long horizontal framed window: 2.6m wide, sill 0.95m, head 2.30m (1.35m tall), vaultable. */
-const winOp = (at: number, y: number): WallOp => ({ at, w: 2.6, y0: y + 0.95, y1: y + 2.3 });
+const winOp = (at: number, y: number): WallOp => ({ at, w: 1.4, y0: y + 0.75, y1: y + 2.45 });
 
 export type DoorState = "closed" | "ajar" | "open" | "broken";
 
