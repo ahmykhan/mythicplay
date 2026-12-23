@@ -3,7 +3,7 @@ import { Actor, CHUTE, FALL, GROUND, PLANE, bodyHeight, descend, eyeHeight } fro
 import { PLANE_SPEED } from "./flight";
 import { PlateAnimation } from "./plateAnim";
 import type { AudioEngine } from "./audio";
-import { MAX_ARMOR, MOVE, OPTICS, PLATE_ARMOR, WEAPONS, ATTACHMENT_OPTIC, OPTIC_ATTACHMENT, damageAt, effectiveDef, opticLegal, WEAPON_ORDER, type BuyItemId, type LevelConfig, type OpticId, type OpticSlot, type WeaponDef, type WeaponId } from "./config";
+import { MAX_ARMOR, MOVE, OPTICS, PLATE_ARMOR, WEAPONS, ATTACHMENT_OPTIC, OPTIC_ATTACHMENT, damageAt, effectiveDef, opticLegal, WEAPON_ORDER, type BuyItemId, type LevelConfig, type OpticId, type OpticSlot, type WeaponAttachments, type WeaponDef, type WeaponId } from "./config";
 import type { Effects } from "./effects";
 import { gunSkinGeometry, type OutfitDef } from "./cosmetics";
 import { box, buildOptic, createBinoculars, createBioScanner, createKnifeHandViewmodel, createStimViewmodel, gunParts, merge, MUZZLE_Z, type BioScanner, type GunPart } from "./models";
@@ -292,6 +292,9 @@ export class LocalPlayer {
   scannerBattery = 1;
   /** engine-set Munitions Crate in F range (-1 = none) */
   nearCrateId = -1;
+  /** F-key targets refreshed per frame: supply crate id / ground weapon id, -1 = none */
+  crateTarget = -1;
+  groundWepTarget = -1;
   private scannerDrawT = 0;
   private scannerPulseT = 0;
   private scannerNearest = Infinity;
@@ -365,6 +368,10 @@ export class LocalPlayer {
   private adsBlockT = 0;
   private mantleT = 0;
   private mantleArc = 0.4;
+  /** active mantle duration (window pass-throughs run a snappier 0.26 s hop) */
+  private mantleDur = MANTLE_TIME;
+  /** this mantle exits through a window over a long drop: end it in freefall */
+  private mantleDrop = false;
   private readonly mantleFrom = new THREE.Vector3();
   private readonly mantleTo = new THREE.Vector3();
   private breathT = 0;
@@ -763,10 +770,38 @@ export class LocalPlayer {
       this.me.gasMask = 12; // auto-equip with a fresh 12s filter
       return "GAS MASK EQUIPPED";
     }
+    if (loot === "selfrevive") {
+      this.me.hasSelfRevive = true;
+      return "SELF-REVIVE KIT";
+    }
+    if (loot === "strike") {
+      this.strikeHeld = 1;
+      return "PRECISION JET STRIKE [5]";
+    }
     if (loot === "armor") return "+50 ARMOR VEST";
     if (loot === "helmet") return "LEVEL 3 HELMET";
     for (const id of WEAPON_ORDER) this.reserve[id] = Math.min(WEAPONS[id].maxReserve, this.reserve[id] + WEAPONS[id].ammoPickup);
     return "+ AMMO";
+  }
+
+  /** Ground-weapon swap landed (host verdict): the picked gun takes the active
+   *  slot with its attachments; the old gun is already lying on the floor. */
+  equipGroundWeapon(w: WeaponId, atts: WeaponAttachments) {
+    const att = { ...atts };
+    if (!opticLegal(WEAPONS[w], att.optic)) att.optic = "reflex";
+    this.attachments[w] = att;
+    this.optics[w] = ATTACHMENT_OPTIC[att.optic];
+    const idx = Math.max(0, this.slots.indexOf(this.me.weapon));
+    this.slots[idx] = w;
+    if (this.mag[w] <= 0) this.mag[w] = this.effDef(w).mag;
+    this.me.weapon = w;
+    this.switchT = 0.24;
+    this.switchDur = this.switchT;
+    this.reloadT = 0;
+    this.aimT = 0;
+    this.applyViewWeapon(w);
+    this.syncAttachmentState(w);
+    this.d.audio.swap();
   }
 
   refill() {
@@ -1415,6 +1450,38 @@ export class LocalPlayer {
   /** Interactable door: within 2.6 m of its centre and inside the view cone
    *  (forward · to-door > 0.35). Centre-distance based, so the leaf's own
    *  collider can never block the [F] prompt or press. */
+  /** Refresh F-key targets: unopened supply crates within 2.4 m (any facing)
+   *  and the ground weapon under the crosshair within 3.4 m. */
+  private updateInteractTargets() {
+    this.crateTarget = -1;
+    this.groundWepTarget = -1;
+    const me = this.me;
+    const pk = this.d.pickups;
+    if (!pk || !me.alive || me.downed || me.veh >= 0 || me.air !== GROUND) return;
+    let bd = 2.4 * 2.4;
+    for (const c of pk.crates) {
+      if (c.open) continue;
+      if (Math.abs(c.y - me.pos.y) > 2.2) continue;
+      const dx = c.x - me.pos.x;
+      const dz = c.z - me.pos.z;
+      const dd = dx * dx + dz * dz;
+      if (dd < bd) { bd = dd; this.crateTarget = c.id; }
+    }
+    this.aimBasis();
+    bd = 3.4 * 3.4;
+    for (const gw of pk.weapons.values()) {
+      if (Math.abs(gw.y - me.pos.y) > 2.0) continue;
+      const dx = gw.x - me.pos.x;
+      const dz = gw.z - me.pos.z;
+      const dd = dx * dx + dz * dz;
+      if (dd >= bd) continue;
+      const len = Math.sqrt(dd);
+      if (len > 0.05 && (this.forward.x * dx + this.forward.z * dz) / len <= 0.78) continue;
+      bd = dd;
+      this.groundWepTarget = gw.id;
+    }
+  }
+
   doorTarget() {
     const me = this.me;
     this.aimBasis();
@@ -1442,11 +1509,14 @@ export class LocalPlayer {
   }
 
   /** Jump toward a low wall and pull yourself up onto it. */
-  private tryMantle() {
+  private tryMantle(sprint = false) {
     const me = this.me;
     // facade ladder: mantle straight up the wall and over the parapet
-    const lad = this.d.world.ladderAt(me.pos.x, me.pos.z, me.pos.y);
+    // (a sprint-vault never grabs ladders — it is for sills and cover)
+    const lad = sprint ? null : this.d.world.ladderAt(me.pos.x, me.pos.z, me.pos.y);
     if (lad) {
+      this.mantleDur = MANTLE_TIME;
+      this.mantleDrop = false;
       this.mantleFrom.copy(me.pos);
       this.mantleTo.set(lad.x - lad.nx * 0.95, lad.y1, lad.z - lad.nz * 0.95);
       this.mantleArc = 1.25;
@@ -1475,9 +1545,19 @@ export class LocalPlayer {
     const lx = me.pos.x + fx * reach;
     const lz = me.pos.z + fz * reach;
     if (this.d.world.getHeight(lx, lz) > hitTop + 0.3) return false;
+    // a window pane at the hit point means a window vault (0.26 s hop through
+    // the opening, out to a balcony or a long drop), not a ledge-top mantle
+    // onto the sill — even when the far side has open headroom
+    const hx = me.pos.x + fx * hitT;
+    const hz = me.pos.z + fz * hitT;
+    const isWindow = this.d.world.glass.some(
+      (p) => Math.abs(p.x - hx) < 1.0 && Math.abs(p.z - hz) < 1.0 && Math.abs(p.y - p.h / 2 - hitTop) < 0.4,
+    );
     this.mantleFrom.copy(me.pos);
-    if (this.d.world.hasHeadroom(lx, lz, hitTop)) {
+    if (!isWindow && this.d.world.hasHeadroom(lx, lz, hitTop)) {
       // land on top of the ledge
+      this.mantleDur = MANTLE_TIME;
+      this.mantleDrop = false;
       this.mantleArc = 0.4;
       this.mantleTo.set(lx, hitTop, lz);
     } else {
@@ -1487,10 +1567,20 @@ export class LocalPlayer {
       const inZ = me.pos.z + fz * (hitT + 1.25);
       const sup = this.d.world.supportHeight(inX, inZ, hitTop);
       if (sup > hitTop + 0.05 || !this.d.world.hasHeadroom(inX, inZ, sup)) return false;
-      this.mantleArc = 0.9; // feet rise to sill height so the body passes through the opening
-      this.mantleTo.set(inX, sup, inZ);
+      this.mantleDur = 0.26; // window vault: a snappy 0.26 s hop through the opening
+      if (hitTop - sup > 1.2) {
+        // long drop on the far side (2nd-floor window): vault out over the
+        // sill and end the hop in freefall — chute-ready the next instant
+        this.mantleArc = 0.55;
+        this.mantleTo.set(me.pos.x + fx * (hitT + 0.95), hitTop, me.pos.z + fz * (hitT + 0.95));
+        this.mantleDrop = true;
+      } else {
+        this.mantleArc = 0.9; // feet rise to sill height so the body passes through the opening
+        this.mantleTo.set(inX, sup, inZ);
+        this.mantleDrop = false;
+      }
     }
-    this.mantleT = MANTLE_TIME;
+    this.mantleT = this.mantleDur;
     this.inspectT = 0;
     this.vy = 0;
     this.grounded = false;
@@ -1605,13 +1695,23 @@ export class LocalPlayer {
     // mantle animation locks movement
     if (this.mantleT > 0) {
       this.mantleT -= dt;
-      const k = smooth(clamp(1 - Math.max(0, this.mantleT) / MANTLE_TIME, 0, 1));
+      const k = smooth(clamp(1 - Math.max(0, this.mantleT) / this.mantleDur, 0, 1));
       me.pos.lerpVectors(this.mantleFrom, this.mantleTo, k);
       me.pos.y += Math.sin(k * Math.PI) * this.mantleArc; // arc over the sill instead of clipping through it
       me.speed = 0;
       if (this.mantleT <= 0) {
-        this.grounded = true;
-        this.vy = 0;
+        if (this.mantleDrop) {
+          // window exit over a long drop: release into freefall (Space = chute)
+          this.mantleDrop = false;
+          this.grounded = false;
+          this.vy = -0.5;
+          me.air = FALL;
+          this.fallStartY = me.pos.y;
+        } else {
+          this.grounded = true;
+          this.vy = 0;
+        }
+        this.mantleDur = MANTLE_TIME;
       }
       this.checkBodyGlass(this.prevBodyPos, dt); // vaulting through a closed window still shatters it
       return;
@@ -1753,6 +1853,9 @@ export class LocalPlayer {
     } else if (jump && !this.grounded && this.vy > -3 && this.mantleT <= 0) {
       // grab a ledge mid-jump instead of sailing past it
       this.tryMantle();
+    } else if (!jump && this.grounded && this.mantleT <= 0 && this.sprintHeld && this.stagger < 0.3 && Math.hypot(this.velX, this.velZ) > 5.5) {
+      // sprinting straight at a window sill or low cover vaults clean through
+      this.tryMantle(true);
     }
     this.vy -= (this.vy > 0 ? MOVE.gravityUp : MOVE.gravityDown) * dt; // heavier fall than rise
     me.pos.y += this.vy * dt;
@@ -1807,6 +1910,8 @@ export class LocalPlayer {
       }
     }
 
+    // interaction targets: supply crates by proximity, ground weapons by aim
+    this.updateInteractTargets();
     vehicles.forEach((v, i) => {
       if (!v.exploded && v.pos.distanceTo(me.pos) < 3.4 && this.openSeatFor(v, i) >= 0) this.nearVehicle = i;
     });
@@ -1815,15 +1920,21 @@ export class LocalPlayer {
       // a lean-peek (held E while ADS) from climbing in by accident.
       this.tryEnterVehicle();
     }
-    if (input.consume("use") && !f.blocked && this.nearCrateId >= 0) {
-      this.d.req({ k: "crateUse", id: this.nearCrateId }); // Munitions Crate refill (host grants once)
-    }
     if (input.consume("use") && !f.blocked) {
-      const di = this.doorTarget();
-      if (di >= 0) {
-        const door = world.doors[di];
-        this.d.door(di);
-        audio.doorCreak(door.open ? 0.5 : 0.85, 0, door.steel);
+      if (this.nearCrateId >= 0) {
+        this.d.req({ k: "crateUse", id: this.nearCrateId }); // Munitions Crate refill (host grants once)
+      } else if (this.groundWepTarget >= 0) {
+        const att = this.attachments[me.weapon];
+        this.d.req({ k: "swapWep", id: this.groundWepTarget, atts: [att.optic, att.muzzle, att.mag] });
+      } else if (this.crateTarget >= 0) {
+        this.d.req({ k: "openCrate", id: this.crateTarget }); // host validates the range, then fountains the loot
+      } else {
+        const di = this.doorTarget();
+        if (di >= 0) {
+          const door = world.doors[di];
+          this.d.door(di);
+          audio.doorCreak(door.open ? 0.5 : 0.85, 0, door.steel);
+        }
       }
     }
     // Sprint door-bash: at speed (> 5.5 m/s — sprint, tac-sprint or slide),

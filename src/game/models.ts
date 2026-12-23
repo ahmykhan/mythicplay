@@ -1109,8 +1109,8 @@ export function createAirdropCrate() {
   return mesh;
 }
 
-export type LootType = "ammo" | "medkit" | "armor" | "helmet" | "frag" | "smoke" | "molotov" | "flash" | "plate" | "stim" | "gasmask" | "cash" | "trophy" | "knife" | "fieldup" | "scanner";
-export const LOOT_COLORS: Record<LootType, number> = { ammo: 0xf2b41e, medkit: 0xff4a4a, armor: 0x48a8ff, helmet: 0x8fe06a, frag: 0xff8a1f, smoke: 0xd8d8d8, molotov: 0xff7a2a, flash: 0xf2f2f2, plate: 0x6fb7ff, stim: 0x35e0ff, gasmask: 0xb8e62e, cash: 0x7dff6a, trophy: 0x53d8ff, knife: 0xffc23d, fieldup: 0x35d8f2, scanner: 0x35f2a0 };
+export type LootType = "ammo" | "medkit" | "armor" | "helmet" | "frag" | "smoke" | "molotov" | "flash" | "plate" | "stim" | "gasmask" | "cash" | "trophy" | "knife" | "fieldup" | "scanner" | "selfrevive" | "strike";
+export const LOOT_COLORS: Record<LootType, number> = { ammo: 0xf2b41e, medkit: 0xff4a4a, armor: 0x48a8ff, helmet: 0x8fe06a, frag: 0xff8a1f, smoke: 0xd8d8d8, molotov: 0xff7a2a, flash: 0xf2f2f2, plate: 0x6fb7ff, stim: 0x35e0ff, gasmask: 0xb8e62e, cash: 0x7dff6a, trophy: 0x53d8ff, knife: 0xffc23d, fieldup: 0x35d8f2, scanner: 0x35f2a0, selfrevive: 0x8fe06a, strike: 0xffb52e };
 
 const lootCache = new Map<LootType, Geo>();
 const ringGeometry = new THREE.RingGeometry(0.46, 0.6, 28);
@@ -1511,6 +1511,23 @@ export function createLoot(type: LootType) {
         box(0.30, 0.08, 0.38, 0x181a1c, [0, 0.20, 0], [0.5, 0, 0]),
         box(0.24, 0.02, 0.31, 0x35f2a0, [0, 0.215, -0.01], [0.5, 0, 0]),
         box(0.28, 0.06, 0.06, 0x33373b, [0, 0.05, 0.16]),
+      ]);
+    } else if (type === "selfrevive") {
+      // injector case: white shell, green cross, cyan charge band
+      geo = merge([
+        box(0.5, 0.34, 0.36, 0xe8e6da, [0, 0.17, 0]),
+        box(0.52, 0.07, 0.38, 0x8fe06a, [0, 0.3, 0]),
+        box(0.24, 0.03, 0.08, 0x35b85a, [0, 0.345, 0]),
+        box(0.08, 0.03, 0.24, 0x35b85a, [0, 0.346, 0]),
+        box(0.52, 0.09, 0.38, 0x35543e, [0, 0.05, 0]),
+      ]);
+    } else if (type === "strike") {
+      // jet-strike marker: gold chevron wings over a dark base
+      geo = merge([
+        cyl(0.2, 0.26, 0.16, 0x2c2c30, [0, 0.08, 0]),
+        box(0.52, 0.06, 0.16, 0xffb52e, [-0.2, 0.3, 0], [0, 0, 0.5]),
+        box(0.52, 0.06, 0.16, 0xffb52e, [0.2, 0.3, 0], [0, 0, -0.5]),
+        box(0.1, 0.18, 0.1, 0xd98a1e, [0, 0.24, 0]),
       ]);
     } else if (type === "frag" || type === "smoke") {
       const body = type === "frag" ? 0x3d4a2a : 0x8d949c;

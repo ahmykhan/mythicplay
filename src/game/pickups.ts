@@ -1,7 +1,7 @@
 import * as THREE from "three";
-import { BUY_STATIONS, TROPHY_CHARGES, TROPHY_RADIUS } from "./config";
+import { ATTACHMENT_OPTIC, BUY_STATIONS, TROPHY_CHARGES, TROPHY_RADIUS, type MagSlot, type MuzzleSlot, type OpticSlot, type WeaponId } from "./config";
 import type { Effects } from "./effects";
-import { createAirdropCrate, createLoot, createParachute, createPlane, type LootType } from "./models";
+import { box, characterMaterial, createAirdropCrate, createLoot, createParachute, createPlane, gunGeometry, gunMaterial, merge, type LootType } from "./models";
 import { rand } from "./utils";
 import type { Vehicle } from "./vehicles";
 import type { World } from "./world";
@@ -54,6 +54,7 @@ export interface LootCrate {
   y: number;
   z: number;
   gold: boolean;
+  yaw: number;
   open: boolean;
   openT: number;
   lid: THREE.Mesh;
@@ -73,6 +74,20 @@ export interface Airdrop {
 const PLANE_SPEED = 34;
 const PLANE_LEAD = 130;
 
+export interface GroundWeapon {
+  id: number;
+  w: WeaponId;
+  atts: [string, string, string];
+  x: number;
+  y: number;
+  z: number;
+  gold: boolean;
+  group: THREE.Group;
+  gun: THREE.Mesh;
+  stripMat: THREE.MeshBasicMaterial;
+  aura: THREE.Mesh | null;
+}
+
 /** Visual side of loot and airdrops. The host decides who picks what up. */
 export class Pickups {
   readonly items = new Map<number, LootItem>();
@@ -83,6 +98,8 @@ export class Pickups {
   private readonly chute = createParachute(0xc23b2c, 0xe8e4d8, false);
   /** Glowing supply crates placed by World.lootCrates (body/collider live in World). */
   readonly crates: LootCrate[] = [];
+  /** ground weapons lying in the world (host-spawned: crates, death drops, swaps) */
+  readonly weapons = new Map<number, GroundWeapon>();
   private readonly crateGroup = new THREE.Group();
   /** deployed Trophy Systems (host-synced through the trophy events) */
   readonly trophies = new Map<number, TrophyDevice>();
@@ -108,28 +125,41 @@ export class Pickups {
       const color = spot.gold ? 0xffc233 : 0x35a7ff;
       const group = new THREE.Group();
       group.position.set(spot.x, spot.y, spot.z);
-      const lidGeo = new THREE.BoxGeometry(1.34, 0.16, 1.34);
-      lidGeo.translate(0, 0, 0.67); // hinge on the back (-z) edge
+      group.rotation.y = spot.yaw; // hinge on the wall side, mouth faces the room
+      const lidGeo = new THREE.BoxGeometry(1.56, 0.14, 1.01);
+      lidGeo.translate(0, 0, 0.505); // hinge on the back (-z) edge
       const lidMat = new THREE.MeshStandardMaterial({
-        color: spot.gold ? 0x54401a : 0x1d3448, emissive: color, emissiveIntensity: 0.75, roughness: 0.45, metalness: 0.35,
+        color: spot.gold ? 0x6b4d16 : 0x24384e, emissive: color, emissiveIntensity: 0.75, roughness: 0.45, metalness: 0.35,
       });
       const lid = new THREE.Mesh(lidGeo, lidMat);
-      lid.position.set(0, 1.08, -0.67);
+      lid.position.set(0, 0.92, -0.505);
       lid.castShadow = true;
       const bandMat = new THREE.MeshBasicMaterial({ color });
-      const band = new THREE.Mesh(new THREE.BoxGeometry(1.36, 0.12, 0.05), bandMat);
-      band.position.set(0, 0.84, 0.64);
-      const band2 = new THREE.Mesh(new THREE.BoxGeometry(1.36, 0.12, 0.05), bandMat);
-      band2.position.set(0, 0.84, -0.64);
+      const band = new THREE.Mesh(new THREE.BoxGeometry(1.58, 0.12, 0.05), bandMat);
+      band.position.set(0, 0.62, 0.49);
+      const band2 = new THREE.Mesh(new THREE.BoxGeometry(1.58, 0.12, 0.05), bandMat);
+      band2.position.set(0, 0.62, -0.49);
+      // corner bumpers + front latches (merged trim) and a glowing status strip
+      const bumpC = spot.gold ? 0x3a2a0e : 0x141e28;
+      const trim = new THREE.Mesh(merge([
+        box(0.17, 0.84, 0.17, bumpC, [-0.72, 0.42, -0.44]), box(0.17, 0.84, 0.17, bumpC, [0.72, 0.42, -0.44]),
+        box(0.17, 0.84, 0.17, bumpC, [-0.72, 0.42, 0.44]), box(0.17, 0.84, 0.17, bumpC, [0.72, 0.42, 0.44]),
+        box(0.13, 0.26, 0.07, 0x8a959e, [-0.48, 0.68, 0.5]), box(0.13, 0.26, 0.07, 0x8a959e, [0.48, 0.68, 0.5]),
+      ]), characterMaterial);
+      const strip = new THREE.Mesh(
+        new THREE.BoxGeometry(0.62, 0.07, 0.04),
+        new THREE.MeshBasicMaterial({ color: spot.gold ? 0xffe2a8 : 0xd9f6ff }),
+      );
+      strip.position.set(0, 0.72, 0.5);
       const beaconMat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.5, depthWrite: false, side: THREE.DoubleSide });
       const beacon = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.22, 0.85, 12, 1, true), beaconMat);
-      beacon.position.y = 1.55;
+      beacon.position.y = 1.35;
       const icon = new THREE.Mesh(new THREE.OctahedronGeometry(0.19), new THREE.MeshBasicMaterial({ color }));
-      icon.position.y = 2.05;
-      group.add(lid, band, band2, beacon, icon);
+      icon.position.y = 1.9;
+      group.add(lid, band, band2, trim, strip, beacon, icon);
       this.crateGroup.add(group);
       this.crates.push({
-        id, x: spot.x, y: spot.y, z: spot.z, gold: spot.gold, open: false, openT: 0,
+        id, x: spot.x, y: spot.y, z: spot.z, gold: spot.gold, yaw: spot.yaw, open: false, openT: 0,
         lid, beacon, icon, lidMat, beaconMat,
       });
     });
@@ -176,6 +206,11 @@ export class Pickups {
     for (const f of this.flares) this.scene.remove(f.mesh);
     this.flares.length = 0;
     this.plane.visible = this.crate.visible = this.chute.visible = false;
+    for (const gw of this.weapons.values()) {
+      this.scene.remove(gw.group);
+      gw.group.traverse((o) => { if (o instanceof THREE.Mesh) o.geometry.dispose(); });
+    }
+    this.weapons.clear();
     for (const c of this.crates) {
       c.open = false;
       c.openT = 0;
@@ -199,6 +234,47 @@ export class Pickups {
       this.arcs.set(id, { t: 0, baseY: y });
     }
     return obj;
+  }
+
+  /** A weapon lying on the floor: full 3D model on its side, rarity strip under
+   *  it and (legendary) a pulsing gold aura ring. Geometry is unique per drop. */
+  addWeapon(id: number, w: WeaponId, atts: [string, string, string], x: number, y: number, z: number, gold: boolean) {
+    if (this.weapons.has(id)) return;
+    const optic = ATTACHMENT_OPTIC[(atts[0] ?? "iron") as OpticSlot] ?? "iron";
+    const gun = new THREE.Mesh(
+      gunGeometry(w, optic, false, false, (atts[1] ?? "standard") as MuzzleSlot, (atts[2] ?? "standard") as MagSlot),
+      gunMaterial,
+    );
+    gun.rotation.z = Math.PI / 2; // resting on its side, barrel along +z
+    gun.position.y = 0.12;
+    gun.castShadow = true;
+    const stripMat = new THREE.MeshBasicMaterial({ color: gold ? 0xffc233 : 0x7fd4ff, transparent: true, opacity: 0.9 });
+    const strip = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.025, 1.2), stripMat);
+    strip.position.y = 0.035;
+    let aura: THREE.Mesh | null = null;
+    if (gold) {
+      aura = new THREE.Mesh(
+        new THREE.RingGeometry(0.62, 0.92, 24),
+        new THREE.MeshBasicMaterial({ color: 0xffc233, transparent: true, opacity: 0.5, depthWrite: false, side: THREE.DoubleSide }),
+      );
+      aura.rotation.x = -Math.PI / 2;
+      aura.position.y = 0.045;
+    }
+    const group = new THREE.Group();
+    group.add(gun, strip);
+    if (aura) group.add(aura);
+    group.position.set(x, y + 0.02, z);
+    group.rotation.y = (id * 1.7) % (Math.PI * 2);
+    this.scene.add(group);
+    this.weapons.set(id, { id, w, atts, x, y, z, gold, group, gun, stripMat, aura });
+  }
+
+  removeWeapon(id: number) {
+    const gw = this.weapons.get(id);
+    if (!gw) return;
+    this.scene.remove(gw.group);
+    gw.group.traverse((o) => { if (o instanceof THREE.Mesh) o.geometry.dispose(); });
+    this.weapons.delete(id);
   }
 
   remove(id: number) {
@@ -401,17 +477,26 @@ export class Pickups {
     // supply crates: pulse the glow, spin the pickup icon, throw the lid back when opened
     for (const c of this.crates) {
       if (c.open) {
-        c.openT = Math.min(1, c.openT + dt * 1.8);
+        c.openT = Math.min(1, c.openT + dt * 4.5); // 108-degree lid flip in ~0.22 s
         c.beacon.visible = false;
         c.icon.visible = false;
         c.lidMat.emissiveIntensity = 0.75 * (1 - c.openT) + 0.12;
       } else {
-        c.lidMat.emissiveIntensity = 0.68 + Math.sin(this.time * 3 + c.id * 1.7) * 0.18;
+        const pulseF = c.gold ? 4.6 : 3;
+        const pulseA = c.gold ? 0.32 : 0.18;
+        c.lidMat.emissiveIntensity = (c.gold ? 0.95 : 0.68) + Math.sin(this.time * pulseF + c.id * 1.7) * pulseA;
         c.beaconMat.opacity = 0.42 + Math.sin(this.time * 2.2 + c.id) * 0.1;
       }
-      c.lid.rotation.x = -1.85 * c.openT;
+      c.lid.rotation.x = -1.885 * c.openT;
       c.icon.rotation.y += dt * 2;
-      c.icon.position.y = 2.05 + Math.sin(this.time * 3 + c.id * 1.3) * 0.07;
+      c.icon.position.y = 1.9 + Math.sin(this.time * 3 + c.id * 1.3) * 0.07;
+    }
+    // ground weapons: slow showroom spin + bob, rarity strip / gold aura pulse
+    for (const gw of this.weapons.values()) {
+      gw.group.rotation.y += dt * 0.7;
+      gw.gun.position.y = 0.12 + Math.sin(this.time * 2 + gw.id * 1.3) * 0.02;
+      gw.stripMat.opacity = gw.gold ? 0.75 + Math.sin(this.time * 4 + gw.id) * 0.25 : 0.85;
+      if (gw.aura) (gw.aura.material as THREE.MeshBasicMaterial).opacity = 0.4 + Math.sin(this.time * 3 + gw.id * 2) * 0.22;
     }
     // fountain arcs settle with a small bounce
     for (const [id, a] of this.arcs) {

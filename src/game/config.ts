@@ -272,6 +272,15 @@ export const WEAPON_ORDER: WeaponId[] = [
  */
 /* ------------------------------------------------------- gunsmith lite */
 
+/** Legendary-crate blueprint weapons: pre-kitted with 3 attachments each. */
+export const BLUEPRINTS: { w: WeaponId; optic: OpticSlot; muzzle: MuzzleSlot; mag: MagSlot }[] = [
+  { w: "vx45", optic: "reflex", muzzle: "suppressor", mag: "extended_mag" }, // Suppressed VX-45
+  { w: "st77", optic: "optic2x", muzzle: "compensator", mag: "extended_mag" }, // ST-77 2x
+  { w: "hdr50", optic: "sniper8x", muzzle: "suppressor", mag: "fast_hands" }, // HDR-50
+  { w: "ak762", optic: "reflex", muzzle: "compensator", mag: "extended_mag" }, // AK-762
+  { w: "pk249", optic: "scope4x", muzzle: "suppressor", mag: "extended_mag" }, // PK-249
+];
+
 export type OpticSlot = "iron" | "reflex" | "optic2x" | "scope4x" | "sniper8x";
 export type MuzzleSlot = "standard" | "suppressor" | "compensator";
 export type MagSlot = "standard" | "extended_mag" | "fast_hands";

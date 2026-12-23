@@ -60,6 +60,9 @@ export type Ev =
   | { k: "grant"; id: number; loot: LootType; amt?: number }
   | { k: "lootAdd"; items: [number, LootType, number, number, (boolean | undefined)?, (number | undefined)?][] }
   | { k: "lootDel"; id: number }
+  | { k: "wepAdd"; id: number; w: string; atts: [string, string, string]; x: number; y: number; z: number; gold?: boolean }
+  | { k: "wepDel"; id: number }
+  | { k: "wepGrant"; id: number; w: string; atts: [string, string, string] }
   | { k: "crateOpen"; id: number; by: number }
   | { k: "infilLand"; id: number }
   | { k: "airdrop"; x: number; z: number; a: number }
@@ -121,7 +124,9 @@ export type Req =
   | { k: "contractFlare"; x: number; y: number; z: number }
   | { k: "trophy"; x: number; y: number; z: number; veh: number }
   | { k: "tireHit"; v: number; w: number; dmg: number; x: number; y: number; z: number }
-  | { k: "fallDmg"; dmg: number };
+  | { k: "fallDmg"; dmg: number }
+  | { k: "openCrate"; id: number }
+  | { k: "swapWep"; id: number; atts: [string, string, string] };
 
 export interface Snapshot {
   mt: number;

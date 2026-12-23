@@ -3,7 +3,7 @@ import { Accounts, type Profile } from "./accounts";
 import { Actor, CHUTE, FALL, GROUND, PLANE } from "./actor";
 import { AudioEngine } from "./audio";
 import { pickBotWeapon } from "./bot";
-import { BUY_MENU, BUY_PRICES, BUY_STATIONS, MAX_ARMOR, TROPHY_RADIUS, WEAPONS, getLevel, getOnlineConfig, WEAPON_ORDER, type BuyItemId, type EnemyKind, type LevelConfig, type WeaponId } from "./config";
+import { ATTACHMENT_OPTIC, BUY_MENU, BUY_PRICES, BUY_STATIONS, MAX_ARMOR, OPTICS, TROPHY_RADIUS, WEAPONS, getLevel, getOnlineConfig, WEAPON_ORDER, type BuyItemId, type EnemyKind, type LevelConfig, type MagSlot, type MuzzleSlot, type OpticSlot, type WeaponId } from "./config";
 import { gunSkinById, isGunSkinOwned, isOutfitOwned, outfitById } from "./cosmetics";
 import { Effects } from "./effects";
 import { flightYaw, jumpWindow, makeFlight, planeAt } from "./flight";
@@ -261,7 +261,7 @@ export class Game {
       medkits: 0, frags: 0, smokes: 0, molotovs: 0, flashes: 0, knives: 0, knifeInv: 0, flash: 0, infilStage: 0, inPlane: 0, fallSpeed: 0, airDive: 0, lethal: "frag", tactical: "smoke", weapon: "rifle", arsenal: [], reload: -1, heal: -1, scoped: false, optic: "reddot", scopeK: 0, scopeSwayX: 0, scopeSwayY: 0, aimK: 0,
       aiming: false, stance: 0, lean: 0, air: GROUND, altitude: 0, canJump: false, vehicle: null, speed: 0,
       sliding: false, sprintLock: false, buyPrompt: false,
-      doorPrompt: null, loadout: this.loadout, stateName: "idle",
+      doorPrompt: null, cratePrompt: null, groundWep: null, loadout: this.loadout, stateName: "idle",
       plates: 0, plating: -1, downed: -1, bleedFrac: 0, lowHp: 0, chutePrompt: false, arenaText: "", fadeK: 0, selfRevive: -1, reviving: false, invOpen: false, team: [],
       zoneLabel: "", zoneWarn: false, outside: false, location: "", mapOpen: false, needsClick: false, dying: false, spectating: null,
       feed: [], toast: null, marker: null, sense: { left: 0, right: 0, bottom: 0 }, pop: [], results: null, menuOpen: false, sandboxGuns: this.sandboxGuns,
@@ -1709,6 +1709,22 @@ export class Game {
       case "lootDel":
         this.pickups.remove(e.id);
         break;
+      case "wepAdd":
+        this.pickups.addWeapon(e.id, e.w as WeaponId, e.atts, e.x, e.y, e.z, !!e.gold);
+        break;
+      case "wepDel":
+        this.pickups.removeWeapon(e.id);
+        break;
+      case "wepGrant": {
+        const ga = this.actors[e.id];
+        if (ga) ga.weapon = e.w as WeaponId;
+        if (me && e.id === me.id) {
+          this.local!.equipGroundWeapon(e.w as WeaponId, {
+            optic: e.atts[0] as OpticSlot, muzzle: e.atts[1] as MuzzleSlot, mag: e.atts[2] as MagSlot,
+          });
+        }
+        break;
+      }
       case "infilLand": {
         const a = this.actors[e.id];
         if (a && a !== me) {
@@ -1729,7 +1745,7 @@ export class Game {
         }
         if (crate) this.effects.burst(new THREE.Vector3(crate.x, crate.y + 1.1, crate.z), crate.gold ? 0xffc233 : 0x35a7ff, 18, 4, 0.16);
         if (me && e.by === me.id) {
-          this.announce("SUPPLY CRATE", crate?.gold ? "Gold cache — plates, ammo, armor and stim" : "Blue cache — plates, ammo and medkit", crate?.gold ? "gold" : "good");
+          this.announce("SUPPLY CRATE", crate?.gold ? "Gold cache — blueprint weapon, plates, cash and bonus gear" : "Blue cache — weapon, plates, ammo and cash", crate?.gold ? "gold" : "good");
         }
         if (this.respawnDeadline > 0 && me) {
           const byA = this.actors[e.by];
@@ -2623,8 +2639,8 @@ export class Game {
         this.flashDur = 0;
         this.audio.setMuffled(false);
       }
-      let crateD = 15;
-      let crateHit: { x: number; z: number } | null = null;
+      let crateD = 14;
+      let crateHit: { x: number; z: number; gold: boolean } | null = null;
       for (const c of this.pickups.crates) {
         if (c.open) continue;
         const d = Math.hypot(c.x - local.me.pos.x, c.z - local.me.pos.z);
@@ -2633,7 +2649,7 @@ export class Game {
           crateHit = c;
         }
       }
-      if (crateHit) this.audio.crateHum(clamp(1 - crateD / 15, 0, 1), this.panTo(crateHit.x, crateHit.z));
+      if (crateHit) this.audio.crateHum(clamp((1 - crateD / 14) * (crateHit.gold ? 1.35 : 1), 0, 1), this.panTo(crateHit.x, crateHit.z));
       else this.audio.crateHum(0);
     }
     this.pickups.update(dt, this.mt);
@@ -3159,6 +3175,22 @@ export class Game {
         const drop = this.pickups.airdrop;
         if (drop?.state === "landed" && Math.hypot(drop.target.x - me.pos.x, drop.target.z - me.pos.z) < 2.6) return "F — Open airdrop";
         return null;
+      })(),
+      cratePrompt: local.crateTarget >= 0 && me.alive && !me.downed && me.air === GROUND && me.veh < 0 ? "[F] OPEN SUPPLY CRATE" : null,
+      groundWep: (() => {
+        if (local.groundWepTarget < 0) return null;
+        const gw = this.pickups.weapons.get(local.groundWepTarget);
+        if (!gw) return null;
+        const def = WEAPONS[gw.w];
+        const CLASS_LABEL: Record<string, string> = { ar: "AR", smg: "SMG", sniper: "SNIPER", marksman: "DMR", shotgun: "SHOTGUN", lmg: "LMG", pistol: "PISTOL" };
+        const atts: string[] = [];
+        const opticName = OPTICS[ATTACHMENT_OPTIC[gw.atts[0] as OpticSlot] ?? "iron"]?.name;
+        if (opticName && opticName !== "IRON SIGHTS") atts.push(opticName);
+        if (gw.atts[1] === "suppressor") atts.push("SUPPRESSED");
+        else if (gw.atts[1] === "compensator") atts.push("COMPENSATOR");
+        if (gw.atts[2] === "extended_mag") atts.push("EXTENDED MAG");
+        else if (gw.atts[2] === "fast_hands") atts.push("FAST HANDS");
+        return { name: def.name, cls: CLASS_LABEL[def.category] ?? def.category.toUpperCase(), gold: gw.gold, atts };
       })(),
       team: this.setup.mode === "team" ? this.mates().filter((a) => !a.bot).map((a) => ({ name: a.name, hp: Math.ceil(a.hp), alive: a.alive, kills: a.kills })) : [],
       zoneLabel: this.mt > jumpWindow(this.setup.path)[1] ? this.zone.label : "",

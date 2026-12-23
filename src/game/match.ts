@@ -22,9 +22,11 @@ interface DuelState {
 }
 import { Bot, BOT_HEALTH, type BotContext } from "./bot";
 import {
-  BUY_PRICES, BUY_STATIONS, MAX_ARMOR, PLATE_ARMOR, RESURGENCE_CRATE_BONUS, RESURGENCE_KILL_BONUS,
-  RESURGENCE_LAST_PHASE, RESURGENCE_TIME, WEAPONS, WEAPON_ORDER, type BuyItemId, type EnemyKind, type LevelConfig,
+  BLUEPRINTS, BUY_PRICES, BUY_STATIONS, MAX_ARMOR, PLATE_ARMOR, RESURGENCE_CRATE_BONUS, RESURGENCE_KILL_BONUS,
+  RESURGENCE_LAST_PHASE, RESURGENCE_TIME, WEAPONS, WEAPON_ORDER, opticLegal,
+  type BuyItemId, type EnemyKind, type LevelConfig, type OpticSlot, type WeaponAttachments, type WeaponId,
 } from "./config";
+import { defaultAttachments } from "./loadout";
 import { alongFlight, flightYaw, jumpWindow, planeAt } from "./flight";
 import { CRATE_BOOM_DMG, CRATE_BOOM_RADIUS, CRATE_HP, CRATE_LIFE, FIELD_KILL_CREDIT, FIELD_KINDS, FIELD_RECHARGE, SILENT_STEP_DUR, type FieldKind } from "./fieldUpgrades";
 import type { LootType } from "./models";
@@ -60,6 +62,11 @@ export class Match {
   private readonly window: [number, number];
   private time = 0;
   private lootId = 0;
+  /** host-owned ground weapons (crates / death drops / swap-backs), by id */
+  private wepSeq = 1;
+  private readonly groundWeps = new Map<number, { w: WeaponId; atts: WeaponAttachments; x: number; y: number; z: number; gold: boolean }>();
+  /** last attachments a human showed us per weapon (for death-drop fidelity) */
+  private readonly lastAtts = new Map<string, WeaponAttachments>();
   private airdropAt: number;
   private huntTimer = 8;
   private endTimer = 0;
@@ -163,6 +170,56 @@ export class Match {
 
   private dropLoot(type: LootType, x: number, z: number, hot = false, amt = 0) {
     this.d.emit({ k: "lootAdd", items: [[this.lootId++, type, x, z, hot, amt || undefined]] });
+  }
+
+  /** Put a weapon on the floor for anyone to swap onto (crate fountain / death / swap-back). */
+  private dropGroundWeapon(w: WeaponId, atts: WeaponAttachments, x: number, y: number, z: number, gold: boolean) {
+    const id = this.wepSeq++;
+    this.groundWeps.set(id, { w, atts, x, y, z, gold });
+    this.d.emit({ k: "wepAdd", id, w, atts: [atts.optic, atts.muzzle, atts.mag], x, y, z, gold });
+  }
+
+  /** Crack a supply crate: synced lid flip, then the loot fountain arcs out of
+   *  its mouth onto the floor in front (never into the wall behind it). */
+  private openSupplyCrate(crate: { id: number; x: number; y: number; z: number; gold: boolean; yaw: number; open: boolean }, by: Actor) {
+    if (crate.open) return;
+    this.d.pickups.openCrate(crate.id);
+    this.d.emit({ k: "crateOpen", id: crate.id, by: by.id });
+    const fx = Math.sin(crate.yaw), fz = Math.cos(crate.yaw); // mouth direction, into the room
+    const px = fz, pz = -fx;
+    const slot = (dist: number, side: number) => ({
+      x: crate.x + fx * dist + px * side,
+      z: crate.z + fz * dist + pz * side,
+    });
+    const drop = (type: LootType, dist: number, side: number, amt = 0) => {
+      const p = slot(dist, side);
+      this.dropLoot(type, p.x, p.z, true, amt);
+    };
+    if (crate.gold) {
+      const bp = BLUEPRINTS[Math.floor(Math.random() * BLUEPRINTS.length)];
+      const wp = slot(1.7, 0);
+      this.dropGroundWeapon(bp.w, { optic: bp.optic, muzzle: bp.muzzle, mag: bp.mag }, wp.x, crate.y, wp.z, true);
+      for (let i = 0; i < 3; i++) drop("plate", 1.35, -0.85 + i * 0.85);
+      drop("ammo", 2.15, -0.5);
+      drop("cash", 1.95, 0.75, 1200);
+      if (Math.random() < 0.7) {
+        const roll = Math.random();
+        drop(roll < 0.3 ? "selfrevive" : roll < 0.55 ? "gasmask" : roll < 0.75 ? "strike" : "fieldup", 2.35, 0.9);
+      }
+    } else {
+      const w = WEAPON_ORDER[Math.floor(Math.random() * WEAPON_ORDER.length)];
+      const wp = slot(1.7, 0);
+      this.dropGroundWeapon(w, defaultAttachments(w), wp.x, crate.y, wp.z, false);
+      drop("plate", 1.35, -0.7);
+      drop("plate", 1.35, 0.7);
+      drop("ammo", 2.1, 0);
+      if (Math.random() < 0.5) {
+        const kinds: LootType[] = ["frag", "smoke", "flash", "molotov"];
+        drop(kinds[Math.floor(Math.random() * kinds.length)], 2.25, -0.85);
+      }
+      drop("cash", 1.9, 0.85, 500 + Math.floor(Math.random() * 301));
+    }
+    this.reduceRespawn(by.teamId, RESURGENCE_CRATE_BONUS, by.id);
   }
 
   /** Cash bundles (<= $500 a pickup) fountained from crates and corpses. */
@@ -300,6 +357,11 @@ export class Match {
     const cash = Math.max(800, Math.floor(target.cash * 0.5));
     target.cash = 0;
     if (cash > 0) this.dropCash(cash, px, pz);
+    // the victim's active weapon hits the floor (attachments kept where known)
+    const wAtts = target.bot
+      ? defaultAttachments(target.weapon)
+      : this.lastAtts.get(`${target.id}:${target.weapon}`) ?? defaultAttachments(target.weapon);
+    this.dropGroundWeapon(target.weapon, wAtts, px + target.deathDirX * 1.3, target.pos.y, pz + target.deathDirZ * 1.3, false);
     // Resurgence: the killer's dead team-mates redeploy sooner; the victim
     // joins the queue while the match is still in its early circles
     if (by && by !== target) this.reduceRespawn(by.teamId, RESURGENCE_KILL_BONUS, by.id);
@@ -523,6 +585,34 @@ export class Match {
       if (c && a.pos.distanceTo(this.tmpV.set(c.x, c.y + 0.3, c.z)) < 90) {
         c.hp -= clamp(r.dmg, 0, 200);
         if (c.hp <= 0) this.boomCrate(r.id, a.id);
+      }
+    } else if (r.k === "openCrate") {
+      const c = this.d.pickups.crates[r.id];
+      if (c && !c.open && a.alive && a.air === GROUND && a.veh < 0
+        && Math.hypot(a.pos.x - c.x, a.pos.z - c.z) <= 2.6 && Math.abs(a.pos.y - c.y) <= 2.2) {
+        this.openSupplyCrate(c, a);
+      }
+    } else if (r.k === "swapWep") {
+      const rec = this.groundWeps.get(r.id);
+      if (rec && a.alive && a.air === GROUND && a.veh < 0
+        && Math.hypot(a.pos.x - rec.x, a.pos.z - rec.z) <= 3.6 && Math.abs(a.pos.y - rec.y) <= 2.2) {
+        const oldW = a.weapon;
+        const oldAtts = this.lastAtts.get(`${a.id}:${oldW}`) ?? defaultAttachments(oldW);
+        const optics: string[] = ["iron", "reflex", "optic2x", "scope4x", "sniper8x"];
+        // the picked-up gun's attachments, sanitised against ITS weapon class
+        const given: WeaponAttachments = {
+          optic: optics.includes(r.atts[0]) && opticLegal(WEAPONS[rec.w], r.atts[0] as OpticSlot)
+            ? (r.atts[0] as OpticSlot) : defaultAttachments(rec.w).optic,
+          muzzle: r.atts[1] === "suppressor" || r.atts[1] === "compensator" ? r.atts[1] : "standard",
+          mag: r.atts[2] === "extended_mag" || r.atts[2] === "fast_hands" ? r.atts[2] : "standard",
+        };
+        this.groundWeps.delete(r.id);
+        this.d.emit({ k: "wepDel", id: r.id });
+        const fx = Math.sin(a.yaw), fz = Math.cos(a.yaw);
+        this.dropGroundWeapon(oldW, oldAtts, a.pos.x + fx * 1.1, a.pos.y, a.pos.z + fz * 1.1, false);
+        a.weapon = rec.w;
+        this.lastAtts.set(`${a.id}:${rec.w}`, given);
+        this.d.emit({ k: "wepGrant", id: a.id, w: rec.w, atts: [given.optic, given.muzzle, given.mag] });
       }
     } else if (r.k === "crateUse") {
       const c = this.munCrates.get(r.id);
@@ -1140,33 +1230,30 @@ export class Match {
       a.silentT = Math.max(0, a.silentT - dt);
       // HP regenerates after 5s out of combat (armor never does — plate up instead)
       if (!this.inArena(a) && mt - a.lastHurt > 5 && a.hp < 100) a.hp = Math.min(100, a.hp + 12 * dt);
-      if (a.bot) continue;
-      if (a.air !== GROUND || a.veh >= 0) continue;
-      // glowing supply crates pop their loot out when a fighter walks up to them
-      let crateOpened = false;
-      for (const crate of pickups.crates) {
-        if (crate.open) continue;
-        if (Math.hypot(crate.x - a.pos.x, crate.z - a.pos.z) > 2.1 || Math.abs(a.pos.y - crate.y) > 2.4) continue;
-        emit({ k: "crateOpen", id: crate.id, by: a.id });
-        pickups.openCrate(crate.id); // idempotent: the event handler applies it on every client too
-        const kinds: LootType[] = crate.gold ? ["plate", "ammo", "armor", "gasmask", "trophy", "fieldup", "scanner"] : ["plate", "ammo", "medkit"];
-        kinds.forEach((type, i) => {
-          const ang = crate.id * 1.7 + i * 1.9;
-          this.dropLoot(type, crate.x + Math.cos(ang) * 1.8, crate.z + Math.sin(ang) * 1.8, true);
-        });
-        this.dropLoot("cash", crate.x + rand(-2, 2), crate.z + rand(-2, 2), true, crate.gold ? 1200 : 500);
-        this.reduceRespawn(a.teamId, RESURGENCE_CRATE_BONUS, a.id);
-        crateOpened = true;
-        break;
+      if (a.bot) {
+        // bots crack supply crates they walk up to; humans press F (openCrate req)
+        if (a.air === GROUND && a.veh < 0) {
+          for (const crate of pickups.crates) {
+            if (crate.open) continue;
+            if (Math.hypot(crate.x - a.pos.x, crate.z - a.pos.z) > 2.4 || Math.abs(a.pos.y - crate.y) > 2.2) continue;
+            this.openSupplyCrate(crate, a);
+            break;
+          }
+        }
+        continue;
       }
-      if (crateOpened) continue;
+      if (a.air !== GROUND || a.veh >= 0) continue;
       for (const [id, item] of pickups.items) {
         const p = item.obj.position;
         const magnet = a.speed > 6 ? 1.8 : 1.2; // sprinting magnet-pickup for back-to-back plate-ups
         if (Math.hypot(p.x - a.pos.x, p.z - a.pos.z) > magnet || Math.abs(p.y - a.pos.y) > 1.6) continue;
         if ((item.type === "armor" && a.armor >= MAX_ARMOR) || (item.type === "helmet" && a.helmet) || (item.type === "gasmask" && a.gasMask >= 12)) continue;
+        if (item.type === "selfrevive" && a.hasSelfRevive) continue;
+        if (item.type === "strike" && a.strikeHeld) continue;
         if (item.type === "armor") a.armor = Math.min(MAX_ARMOR, a.armor + PLATE_ARMOR);
         if (item.type === "helmet") a.helmet = true;
+        if (item.type === "selfrevive") a.hasSelfRevive = true;
+        if (item.type === "strike") a.strikeHeld = true;
         if (item.type === "gasmask") a.gasMask = 12; // auto-equip, fresh filter
         const loot = item.type;
         if (loot === "fieldup") {

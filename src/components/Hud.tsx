@@ -770,6 +770,28 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
           {hud.doorPrompt}
         </div>
       )}
+      {playing && hud.cratePrompt && !touch && (
+        <div className="absolute left-1/2 top-[66%] -translate-x-1/2 whitespace-nowrap rounded-sm border border-cyan-200/40 bg-black/70 px-3 py-1 text-sm font-bold text-[#e8fbff]">
+          {hud.cratePrompt}
+        </div>
+      )}
+      {playing && hud.groundWep && (
+        <div className={`absolute bottom-[21%] left-1/2 -translate-x-1/2 rounded border px-4 py-2 text-center backdrop-blur-sm ${hud.groundWep.gold ? "border-amber-300 bg-amber-950/60 shadow-[0_0_18px_rgba(255,194,51,0.45)]" : "border-sky-300/70 bg-black/65"}`}>
+          <div className="flex items-center justify-center gap-2">
+            <span className="font-display text-lg font-bold tracking-wider text-white">{hud.groundWep.name}</span>
+            <span className="rounded-sm bg-white/15 px-1.5 py-0.5 text-[10px] font-bold tracking-widest text-white/85">{hud.groundWep.cls}</span>
+            {hud.groundWep.gold && <span className="rounded-sm bg-amber-400 px-1.5 py-0.5 text-[10px] font-bold tracking-widest text-black">BLUEPRINT</span>}
+          </div>
+          {hud.groundWep.atts.length > 0 && (
+            <div className="mt-1 flex items-center justify-center gap-1">
+              {hud.groundWep.atts.map((a) => (
+                <span key={a} className="rounded-sm bg-white/10 px-1.5 py-0.5 text-[10px] font-semibold tracking-wider text-white/75">{a}</span>
+              ))}
+            </div>
+          )}
+          <div className="mt-1 text-xs font-bold text-white/90">[F] EQUIP / SWAP</div>
+        </div>
+      )}
       {playing && hud.chutePrompt && (
         <div className="absolute left-1/2 top-[58%] -translate-x-1/2 whitespace-nowrap rounded-sm bg-black/70 px-3 py-1 text-sm font-bold text-white">
           [SPACE] DEPLOY PARACHUTE

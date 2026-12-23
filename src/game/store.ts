@@ -237,6 +237,10 @@ export interface HudState {
   sliding: boolean;
   buyPrompt: boolean;
   doorPrompt: string | null;
+  /** "[F] OPEN SUPPLY CRATE" while standing at an unopened crate, else null */
+  cratePrompt: string | null;
+  /** ground-weapon card while aiming at one on the floor, else null */
+  groundWep: { name: string; cls: string; gold: boolean; atts: string[] } | null;
   stateName: string;
   plates: number;
   plating: number;
