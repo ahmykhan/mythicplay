@@ -1,22 +1,21 @@
 export type Action =
   | "reload" | "jump" | "crouch" | "prone" | "heal" | "lethal" | "tactical" | "use" | "plate" | "melee" | "inventory" | "ping"
   | "slot1" | "slot2" | "slot3" | "slot4" | "next" | "prev" | "pause" | "map" | "inspect" | "stim" | "uav" | "voiceChannel" | "streak"
-  | "seat1" | "seat2" | "seat3" | "seat4" | "trophy" | "vehicle" | "buy" | "buy7" | "buy8" | "buy9" | "mute" | "field" | "perf";
+  | "seat1" | "seat2" | "seat3" | "seat4" | "trophy" | "vehicle" | "buy" | "buy7" | "buy8" | "buy9" | "mute" | "field" | "perf" | "opticToggle";
 
 const KEY_ACTIONS: Record<string, Action> = {
   KeyR: "reload",
   Space: "jump",
   KeyC: "crouch",
   KeyH: "heal",
-  KeyZ: "prone",
   KeyG: "lethal",
   KeyX: "field",
   F3: "perf",
-  KeyL: "stim",
+  KeyB: "stim", // reachable from WASD like Warzone’s equipment cluster
   KeyU: "uav",
   KeyY: "voiceChannel",
   Digit5: "streak",
-  KeyT: "tactical",
+  KeyQ: "tactical", // Warzone default (lean-left moved to Alt)
   KeyN: "trophy",
   KeyF: "use",
   // E doubles as lean-right while held; the queued tap only enters a vehicle
@@ -38,11 +37,12 @@ const KEY_ACTIONS: Record<string, Action> = {
   Escape: "pause",
   KeyM: "map",
   KeyI: "inspect",
+  KeyT: "opticToggle", // hybrid flip / cant roll / thermal / variable zoom / range zero (while ADS)
 };
 
 const HELD_KEYS = new Set([
   "KeyW", "KeyA", "KeyS", "KeyD", "ShiftLeft", "ShiftRight", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
-  "KeyJ", "KeyK", "Enter", "NumpadEnter", "KeyQ", "KeyE", "KeyB", "Space",
+  "KeyJ", "KeyK", "Enter", "NumpadEnter", "KeyE", "KeyZ", "Space",
 ]);
 
 /**
@@ -177,9 +177,9 @@ export class Input {
     return this.has("KeyF");
   }
 
-  /** Push-to-talk held? (B key — V moved to melee — or the touch Talk pad) */
+  /** Push-to-talk held? (Z key — the Warzone default — or the touch Talk pad) */
   pttHeld() {
-    return this.has("KeyB") || this.touch.ptt;
+    return this.has("KeyZ") || this.touch.ptt;
   }
 
   setSprintLockEnabled(enabled: boolean) {
@@ -197,12 +197,18 @@ export class Input {
         e.preventDefault();
         this.queue.add(`seat${m[1]}` as Action);
       }
+      // Ctrl alone = prone (Warzone default); KEY_ACTIONS is unreachable
+      // past this branch, so queue it here
+      if ((e.code === "ControlLeft" || e.code === "ControlRight") && !e.repeat) {
+        this.queue.add("prone");
+      }
       return;
     }
-    // Alt tap = contextual ping (Alt combos / browser menus are swallowed by preventDefault)
+    // Alt = hold to peek left (lean reads the held set); ping is middle
+    // mouse now, the Warzone default. preventDefault swallows browser menus.
     if (e.altKey && (e.code === "AltLeft" || e.code === "AltRight")) {
       e.preventDefault();
-      if (!e.repeat) this.queue.add("ping");
+      this.keys.add("AltLeft");
       return;
     }
     if (e.altKey) return;
@@ -251,7 +257,7 @@ export class Input {
     this.lookSource = "mouse";
     if (e.button === 0) this.mouseFire = true;
     if (e.button === 2) this.mouseAim = true;
-    if (e.button === 1) this.queue.add("ping"); // middle mouse = ping
+    if (e.button === 1) this.queue.add("opticToggle"); // middle mouse: optic mode while ADS, else ping (local decides)
     if (e.button === 3 || e.button === 4) this.queue.add("melee"); // side mouse buttons = melee
   };
 
@@ -348,9 +354,9 @@ export class Input {
     return { x, y, sprint: this.has("ShiftLeft", "ShiftRight") || (this.sprintLockEnabled && this.sprintLocked) || this.touch.sprint };
   }
 
-  /** -1 peek left (X), +1 peek right (E) */
+  /** -1 peek left (Alt), +1 peek right (E). Q is tactical now (Warzone). */
   lean() {
-    return (this.has("KeyE") ? 1 : 0) - (this.has("KeyQ") ? 1 : 0) || this.touch.lean;
+    return (this.has("KeyE") ? 1 : 0) - (this.has("AltLeft") ? 1 : 0) || this.touch.lean;
   }
 
   /** Shift physically held right now (ignores the sprint lock) — for hold-breath while scoped. */

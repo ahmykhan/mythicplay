@@ -2,9 +2,13 @@ import * as THREE from "three";
 import { createATV, createSUV } from "./models";
 import { clamp, damp, wrapAngle } from "./utils";
 import type { World } from "./world";
+import { collideTrainWalls } from "./train";
 import type { Actor } from "./actor";
 
 export type VehicleKind = "atv" | "suv";
+
+/** scratch output for train-hull push-out (zero heap churn in drive updates) */
+const _trainPt = { x: 0, y: 0, z: 0 };
 
 /** Thermite burn damage per second — the vehicle-side hook for the Part 2
  *  thermite system: set `vehicle.heatDps = THERMITE_DPS` while a vehicle is
@@ -136,6 +140,11 @@ export class Vehicle {
   readonly flat = [false, false, false, false];
   /** flat-wheel spark emission accumulator (engine FX cadence) */
   sparkAcc = 0;
+  /** fresh side-scrape against a train hull this step (1 = sparks now) */
+  scrapeFlash = 0;
+  /** engine-side rail-crossing clunk bookkeeping */
+  wasBallast = false;
+  clunkCd = 0;
   private readonly bars: THREE.Group[];
   /** sync-trail state for mirror-mode wheel estimation (guests) */
   private prevYawS = 0;
@@ -342,6 +351,12 @@ export class Vehicle {
     const px = this.pos.x;
     const pz = this.pos.z;
     this.world.moveCircle(this.pos, dx, dz, spec.radius, 1.7);
+    // moving-train hulls are solid for vehicles too — never drive through cars
+    if (this.world.trainSimRef && collideTrainWalls(this.world.trainSimRef, this.pos.x, this.pos.y, this.pos.z, spec.radius, 1.9, _trainPt)) {
+      this.pos.x = _trainPt.x;
+      this.pos.z = _trainPt.z;
+      this.scrapeFlash = 1; // engine throws steel sparks + a soft clunk
+    }
     const moved = Math.hypot(this.pos.x - px, this.pos.z - pz);
     const want = Math.hypot(dx, dz);
     if (want > 0.002 && moved < want * 0.55) {
@@ -530,8 +545,13 @@ export class Vehicle {
     const fz = Math.cos(this.yaw);
     const rx = Math.cos(this.yaw);
     const rz = -Math.sin(this.yaw);
-    const probe = (lx: number, lz: number) =>
-      this.world.supportHeight(this.pos.x + rx * lx + fx * lz, this.pos.z + rz * lx + fz * lz, this.pos.y + 2);
+    const probe = (lx: number, lz: number) => {
+      const wx = this.pos.x + rx * lx + fx * lz;
+      const wz = this.pos.z + rz * lx + fz * lz;
+      // ballast running surface: wheels ride the gravel bed clean over the
+      // rails (ties/rails are decorative height only, never chassis blockers)
+      return Math.max(this.world.supportHeight(wx, wz, this.pos.y + 2), this.world.railBallastHeight(wx, wz));
+    };
     const hw = spec.trackHalf;
     const hl = spec.wheelHalf;
     // a flat corner sags ~0.14 m: the pitch/roll springs tilt the hull

@@ -3,7 +3,7 @@ import type { Theme } from "./config";
 import { box, merge, paint } from "./models";
 import * as Tex from "./textures";
 import { buildZiplines, type BalloonState, type ZipAnchor } from "./ziplines";
-import { buildRailWorld, railMapPoints, type RailPath } from "./train";
+import { buildRailWorld, railMapPoints, raycastTrainCars, RailPath, STATION_POS, type TrainSim } from "./train";
 import { TAU, clamp, damp, fbm, hash2, lerp, mulberry32, pick, smoothstep } from "./utils";
 
 export const HALF = 300;
@@ -369,6 +369,16 @@ export class World {
   readonly pois: Poi[];
   /** rail loop spline + smoothed grades (built by train.ts during construction) */
   readonly railPath: RailPath;
+  /** live moving-consist sim consulted by raycastHit (set by the engine) */
+  trainSimRef: TrainSim | null = null;
+  /** road×rail level crossings at grade (s = arc index along the loop) */
+  readonly crossings: { x: number; y: number; z: number; s: number; yaw: number; roadYaw: number }[] = [];
+  /** flashing-lamp material pairs per crossing (animated by the engine) */
+  readonly crossingUnits: { x: number; y: number; z: number; s: number; a: THREE.MeshBasicMaterial; b: THREE.MeshBasicMaterial }[] = [];
+  /** per-sample flags: deck rides >2.2 m over natural ground (open bridge spans) */
+  private railOpenSpan = new Uint8Array(0);
+  /** spatial buckets of rail samples for ballast-height queries */
+  private readonly railBuckets = new Map<number, number[]>();
   readonly lootSpots: THREE.Vector3[] = [];
   readonly lootCrates: LootCrateSpot[] = [];
   readonly mapCanvas: HTMLCanvasElement;
@@ -428,9 +438,16 @@ export class World {
   constructor(scene: THREE.Scene) {
     this.pois = POI_DEFS.map((p) => ({ ...p, h: p.h ?? clamp(baseHeight(p.x, p.z), 0.4, 1.8) }));
     this.buildHeights();
+    // rail corridor first: build the path against natural terrain, then grade
+    // the heightfield flush under the ballast (see gradeRailCorridor) BEFORE
+    // the terrain mesh, structures or vegetation sample any height
+    this.railPath = new RailPath((x, z) => this.getHeight(x, z), this.getHeight(STATION_POS.x, STATION_POS.z) + 0.42);
+    this.buildRailIndex();
+    this.gradeRailCorridor();
+    this.buildCrossings();
     this.buildTerrain();
     this.buildStructures();
-    this.railPath = buildRailWorld(this);
+    buildRailWorld(this, this.railPath);
     this.zips = buildZiplines(this);
     this.flushStructures();
     this.buildVegetation();
@@ -502,6 +519,133 @@ export class World {
         this.heights[j * (N + 1) + i] = this.rawHeight(-HALF + i * CELL, -HALF + j * CELL);
       }
     }
+  }
+
+  /**
+   * Rail-corridor terrain grading (single source of truth, shared by the
+   * terrain mesh and ground collision because both read this grid): within
+   * 5 m of the centreline the earth locks to railY − 0.18 — flush under the
+   * gravel ballast, so no hill or slope can ever poke through the track or
+   * the train; 5–14 m smoothstep-blends back into natural terrain. Open
+   * bridge spans (river/ravine) are exempt: there the deck rides above on
+   * truss spans and piers with the ravine left open below.
+   */
+  private gradeRailCorridor() {
+    const pts = this.railPath.pts;
+    const CELLB = 14;
+    const buckets = new Map<number, number[]>();
+    const bkey = (cx: number, cz: number) => (cx + 64) * 128 + (cz + 64);
+    for (let i = 0; i < pts.length; i++) {
+      const k = bkey(Math.floor(pts[i].x / CELLB), Math.floor(pts[i].z / CELLB));
+      let arr = buckets.get(k);
+      if (!arr) { arr = []; buckets.set(k, arr); }
+      arr.push(i);
+    }
+    // exemption is per-sample: only where the deck genuinely rides >2.2 m
+    // over natural ground (open ravine/river spans) does the earth stay open
+    // below; everywhere else (incl. levee crests the smoothed deck cuts
+    // through) the corridor still grades flush under the ballast
+    const openSpan = this.railOpenSpan;
+    for (let j = 0; j <= N; j++) {
+      for (let i = 0; i <= N; i++) {
+        const x = -HALF + i * CELL, z = -HALF + j * CELL;
+        const cx = Math.floor(x / CELLB), cz = Math.floor(z / CELLB);
+        let best = Infinity, bestIdx = -1;
+        for (let bx = cx - 1; bx <= cx + 1; bx++) {
+          for (let bz = cz - 1; bz <= cz + 1; bz++) {
+            const arr = buckets.get(bkey(bx, bz));
+            if (!arr) continue;
+            for (const idx of arr) {
+              const dx = pts[idx].x - x, dz = pts[idx].z - z;
+              const d2 = dx * dx + dz * dz;
+              if (d2 < best) { best = d2; bestIdx = idx; }
+            }
+          }
+        }
+        if (bestIdx < 0 || best > 196) continue;
+        if (openSpan[bestIdx]) continue;
+        const target = pts[bestIdx].y - 0.18;
+        const k = j * (N + 1) + i;
+        const d = Math.sqrt(best);
+        if (d <= 5) this.heights[k] = target;
+        else this.heights[k] = lerp(target, this.heights[k], smoothstep(5, 14, d));
+      }
+    }
+  }
+
+  /** Per-sample open-span flags + spatial buckets for ballast queries. */
+  private buildRailIndex() {
+    const pts = this.railPath.pts;
+    this.railOpenSpan = new Uint8Array(pts.length);
+    for (let i = 0; i < pts.length; i++) {
+      if (pts[i].y - this.rawHeight(pts[i].x, pts[i].z) > 2.2) this.railOpenSpan[i] = 1;
+      const k = (Math.floor(pts[i].x / 14) + 64) * 128 + (Math.floor(pts[i].z / 14) + 64);
+      let arr = this.railBuckets.get(k);
+      if (!arr) { arr = []; this.railBuckets.set(k, arr); }
+      arr.push(i);
+    }
+  }
+
+  /**
+   * Ballast running-surface height at (x,z) for vehicle wheel probes: the
+   * gravel bed top (railY − 0.05) inside the corridor, blending down to the
+   * graded terrain across the shoulder (3.2–6.5 m). −Infinity off-corridor
+   * and over open bridge spans (vehicles pass freely underneath there).
+   * Decorative rails/ties carry no colliders — tracks are pure drivable
+   * terrain height through this blend, so crossings never snag a chassis.
+   */
+  railBallastHeight(x: number, z: number): number {
+    const pts = this.railPath.pts;
+    const cx = Math.floor(x / 14), cz = Math.floor(z / 14);
+    let best = Infinity, bestIdx = -1;
+    for (let bx = cx - 1; bx <= cx + 1; bx++) {
+      for (let bz = cz - 1; bz <= cz + 1; bz++) {
+        const arr = this.railBuckets.get((bx + 64) * 128 + (bz + 64));
+        if (!arr) continue;
+        for (const idx of arr) {
+          if (this.railOpenSpan[idx]) continue;
+          const dx = pts[idx].x - x, dz = pts[idx].z - z;
+          const d2 = dx * dx + dz * dz;
+          if (d2 < best) { best = d2; bestIdx = idx; }
+        }
+      }
+    }
+    if (bestIdx < 0) return -Infinity;
+    const d = Math.sqrt(best);
+    if (d > 6.5) return -Infinity;
+    const top = pts[bestIdx].y - 0.05;
+    if (d <= 3.2) return top;
+    return lerp(top, this.getHeight(x, z), smoothstep(3.2, 6.5, d));
+  }
+
+  /** Road×rail intersections at grade: rail samples within road width whose
+   *  deck is not on an open bridge span, clustered into crossings. */
+  private buildCrossings() {
+    const pts = this.railPath.pts;
+    let run: number[] = [];
+    const flush = () => {
+      if (!run.length) return;
+      const mid = run[run.length >> 1];
+      const p = pts[mid];
+      let best = Infinity, ryaw = 0;
+      for (const [ax, az, bx, bz] of ROADS) {
+        const dx = bx - ax, dz = bz - az;
+        const t = clamp(((p.x - ax) * dx + (p.z - az) * dz) / (dx * dx + dz * dz), 0, 1);
+        const px = ax + dx * t - p.x, pz = az + dz * t - p.z;
+        const d = px * px + pz * pz;
+        if (d < best) { best = d; ryaw = Math.atan2(dx, dz); }
+      }
+      const f: { x: number; y: number; z: number; yaw: number; pitch: number } = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 };
+      this.railPath.frameAt(mid, f);
+      this.crossings.push({ x: p.x, y: p.y, z: p.z, s: mid, yaw: f.yaw, roadYaw: ryaw });
+      run = [];
+    };
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      if (!this.railOpenSpan[i] && roadDistance(p.x, p.z) < 3.4) run.push(i);
+      else if (run.length && i - run[run.length - 1] > 6) flush();
+    }
+    flush();
   }
 
   /** Exact height of the rendered terrain mesh at (x, z). */
@@ -676,7 +820,7 @@ export class World {
   railClear(x: number, z: number, r: number) {
     const pts = this.railPath.pts;
     const r2 = r * r;
-    for (let i = 0; i < pts.length; i += 3) {
+    for (let i = 0; i < pts.length; i++) {
       const dx = pts[i].x - x, dz = pts[i].z - z;
       if (dx * dx + dz * dz < r2) return false;
     }
@@ -2097,7 +2241,7 @@ export class World {
     this.crateStack(p.x - 5, p.z - 20);
     this.crateStack(p.x + 30, p.z - 19);
     this.crate(p.x - 4, p.z - 4);
-    this.crate(p.x + 16, p.z + 6);
+    this.crate(p.x + 16, p.z + 9.5); // clear of the fountain basin (scenic pass)
     this.buildDowntownScenic(p, base);
   }
 
@@ -2139,6 +2283,13 @@ export class World {
     const ftex = Tex.foamTexture();
     ftex.repeat.set(2, 2);
     this.fountainTex = ftex;
+    // basin floor support: jump in over the rim and you land standing in
+    // the water (top just under the disc), instead of falling through the
+    // basin to the plaza slab and getting ejected by the wall cylinder
+    this.colliders.push({
+      t: "box", minX: FX - 3.1, maxX: FX + 3.1, minY: plazaTop - 0.2, maxY: plazaTop + 0.78,
+      minZ: FZ - 3.1, maxZ: FZ + 3.1,
+    });
     const fwater = new THREE.Mesh(
       new THREE.CircleGeometry(4.42, 24),
       new THREE.MeshBasicMaterial({ map: ftex, color: 0x86d2e6, transparent: true, opacity: 0.92, depthWrite: false }),
@@ -2259,12 +2410,13 @@ export class World {
       this.block("steel", OX, deckY + 2.58, midZ, 3.3, 0.14, deckLen + 0.6, 0x5c666e);
       const rise = deckY - (base + 0.12);
       const run = rise * 1.45;
-      // north landing + flight back west along the sidewalk
-      this.block("concrete", OX - 1.6, deckY - 0.13, p.z - 4.3, 5.8, 0.26, 2.5, 0xa8a294);
-      this.buildStairs(OX - 4.4 - run, p.z - 4.3, 2.2, "x", 1, base + 0.12, deckY, "concrete", 0xa8a294);
+      // north landing + flight back west along the sidewalk (kept clear
+      // of the tower-A facade plane so nothing embeds in the wall)
+      this.block("concrete", OX - 1.6, deckY - 0.13, p.z - 4.0, 5.8, 0.26, 2.2, 0xa8a294);
+      this.buildStairs(OX - 4.4 - run, p.z - 4.0, 2.2, "x", 1, base + 0.12, deckY, "concrete", 0xa8a294);
       // south landing + flight back west along the south sidewalk
-      this.block("concrete", OX - 1.6, deckY - 0.13, p.z + 8.3, 5.8, 0.26, 2.5, 0xa8a294);
-      this.buildStairs(OX - 4.4 - run, p.z + 8.3, 2.2, "x", 1, base + 0.12, deckY, "concrete", 0xa8a294);
+      this.block("concrete", OX - 1.6, deckY - 0.13, p.z + 8.45, 5.8, 0.26, 2.2, 0xa8a294);
+      this.buildStairs(OX - 4.4 - run, p.z + 8.45, 2.2, "x", 1, base + 0.12, deckY, "concrete", 0xa8a294);
       this.dropLoot(OX, deckY, midZ);
     }
 
@@ -2287,11 +2439,13 @@ export class World {
       this.chainlinkRun(x0, z0, x0, z1, 1.7, false, roofA);
       if (gateSide === "W") this.chainlinkRun(x1, z0, x1, z1, 1.7, false, roofA);
     };
-    // tower A west roof: twin HVAC units inside the cage
-    this.block("metal", p.x - 22.5, roofA + 0.55, p.z - 11, 2.4, 1.1, 1.7, 0x6d767e);
-    this.block("metal", p.x - 22.5, roofA + 1.25, p.z - 11, 1.2, 0.3, 1.2, 0x59616a, false);
-    cageA(p.x - 22.5, p.z - 11, 5.2, 4.2, "E");
-    this.dropLoot(p.x - 22.5, roofA, p.z - 8.2);
+    // tower A roof: twin HVAC units inside the cage — placed SE of the
+    // stairwell roof-exit hole (west end) so climbing out of the stairs
+    // never traps the player against the fence (screenshot bug)
+    this.block("metal", p.x - 20.5, roofA + 0.55, p.z - 8.4, 2.4, 1.1, 1.7, 0x6d767e);
+    this.block("metal", p.x - 20.5, roofA + 1.25, p.z - 8.4, 1.2, 0.3, 1.2, 0x59616a, false);
+    cageA(p.x - 20.5, p.z - 8.4, 5.2, 4.2, "E");
+    this.dropLoot(p.x - 20.5, roofA, p.z - 5.6);
     // tower B east roof: vent cabinet cage
     this.block("metal", p.x + 16.5, roofA + 0.5, p.z - 11, 1.8, 1.0, 1.4, 0x6d767e);
     cageA(p.x + 16.5, p.z - 11, 4.0, 3.4, "W");
@@ -2889,6 +3043,7 @@ export class World {
       const x = Math.cos(a) * r;
       const z = Math.sin(a) * r;
       if (Math.abs(x - CANAL_X) < 14) continue;
+      if (!this.railClear(x, z, 7.5)) continue; // keep scattered cover off the rail corridor
       const roll = rng();
       if (roll < 0.4) this.container(x, z, rng() > 0.5, pick([0xa83c2e, 0x2f6696, 0x3e7d4b, 0xc7822e, 0x506578]));
       else if (roll < 0.7) this.sandbags(x, z, rng() > 0.5, 3 + rng() * 1.4);
@@ -3378,7 +3533,7 @@ export class World {
     };
 
     const treeSpot = (x: number, z: number) => {
-      if (inPoi(x, z, -2) || roadDistance(x, z) < 4 || !this.railClear(x, z, 5) || !clearOfShowcase(x, z) || this.isBlocked(x, z, 1.6)) return false;
+      if (inPoi(x, z, -2) || roadDistance(x, z) < 4 || !this.railClear(x, z, 7.5) || !clearOfShowcase(x, z) || this.isBlocked(x, z, 1.6)) return false;
       // clump trees into woods using low-frequency noise
       if (fbm(x * 0.04 + 7, z * 0.04 + 3, 2) < 0.47 && rng() > 0.18) return false;
       if (occupied.some(([px, pz]) => (px - x) ** 2 + (pz - z) ** 2 < 10)) return false;
@@ -3479,7 +3634,7 @@ export class World {
       rp.setXYZ(i, rp.getX(i) * f, rp.getY(i) * f, rp.getZ(i) * f);
     }
     rockGeo.computeVertexNormals();
-    const rocks = scatter(260, (x, z) => roadDistance(x, z) > 3 && clearOfShowcase(x, z) && !this.isBlocked(x, z, 2));
+    const rocks = scatter(260, (x, z) => roadDistance(x, z) > 3 && clearOfShowcase(x, z) && this.railClear(x, z, 7.5) && !this.isBlocked(x, z, 2));
     instance(paint(rockGeo, 0x8b877d), new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true }), rocks, (p) => {
       const s = 0.45 + p.s * p.s * 1.5;
       dummy.scale.set(s, s * 0.8, s * 1.05);
@@ -3494,7 +3649,7 @@ export class World {
       blob(0.48, -0.45, 0.28, -0.1, 0x3d5f24),
       blob(0.35, 0.05, 0.7, 0.1, 0x5f8633),
     ]);
-    const bushes = scatter(800, (x, z) => roadDistance(x, z) > 2.6 && Math.hypot(x - SHOWCASE.x, z - SHOWCASE.z) > 6 && !this.isBlocked(x, z, 1));
+    const bushes = scatter(800, (x, z) => roadDistance(x, z) > 2.6 && Math.hypot(x - SHOWCASE.x, z - SHOWCASE.z) > 6 && this.railClear(x, z, 7.5) && !this.isBlocked(x, z, 1));
     instance(bush, leafMat, bushes, (p) => dummy.scale.setScalar(0.65 + p.s * 0.7), false);
   }
 
@@ -3829,8 +3984,25 @@ export class World {
     return p ? p.name : "WILDERNESS";
   }
 
-  /** Pushes a standing cylinder out of every solid it overlaps. */
+  /**
+   * Pushes a standing cylinder out of every solid it overlaps. The delta is
+   * integrated in <=0.12 m substeps so a sprint-jump (or a falling vehicle)
+   * can never step clean over a 0.3 m wall in a single frame — that was
+   * the "jumped at the wall and glitched through it" tunneling bug.
+   */
   moveCircle(pos: THREE.Vector3, dx: number, dz: number, radius: number, height: number) {
+    const dist = Math.hypot(dx, dz);
+    const steps = Math.min(10, Math.max(1, Math.ceil(dist / 0.12)));
+    if (steps === 1) {
+      this.moveCircleStep(pos, dx, dz, radius, height);
+      return;
+    }
+    const sx = dx / steps;
+    const sz = dz / steps;
+    for (let i = 0; i < steps; i++) this.moveCircleStep(pos, sx, sz, radius, height);
+  }
+
+  private moveCircleStep(pos: THREE.Vector3, dx: number, dz: number, radius: number, height: number) {
     pos.x += dx;
     pos.z += dz;
     for (const c of this.queryColliders(pos.x - radius - 0.15, pos.z - radius - 0.15, pos.x + radius + 0.15, pos.z + radius + 0.15)) {
@@ -4628,6 +4800,14 @@ export class World {
       const [t0, t1] = span;
       if (t1 < 0 || t0 > max) continue;
       if (!best || t0 < best.t) best = { t: t0, thickness: Math.max(0, t1 - t0), top: c.maxY };
+    }
+    // moving consist hulls (walls/floors/roofs/ends): hard cover for bullets,
+    // knives and grenades alike; open doorways and windows stay pass-through
+    if (this.trainSimRef) {
+      const tt = raycastTrainCars(this.trainSimRef, origin.x, origin.y, origin.z, dir.x, dir.y, dir.z, max);
+      if (tt < max && (!best || tt < best.t)) {
+        best = { t: tt, thickness: 0.15, top: origin.y + dir.y * tt };
+      }
     }
     const limit = best ? Math.min(max, best.t) : max;
     const step = 0.9;

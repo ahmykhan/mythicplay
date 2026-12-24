@@ -211,7 +211,7 @@ export class Soldier {
   private readonly kind: SoldierKind;
   private weapon: WeaponId = "rifle";
   private gunSkinId = "standard";
-  private optic: OpticId = "reddot";
+  private optic: OpticId = "micro";
   private muzzleSlot: MuzzleSlot = "standard";
   private magSlot: MagSlot = "standard";
   private phase = Math.random() * 6;

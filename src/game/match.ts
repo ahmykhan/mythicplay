@@ -33,10 +33,10 @@ import { CRATE_BOOM_DMG, CRATE_BOOM_RADIUS, CRATE_HP, CRATE_LIFE, FIELD_KILL_CRE
 import type { LootType } from "./models";
 import type { Pickups } from "./pickups";
 import { BURN_TIME, DISABLED_FRAC, raycastVehicles, type Vehicle } from "./vehicles";
-import type { Ev, MatchSetup, Req, Snapshot } from "./types";
-import { TAU, clamp, mulberry32, rand } from "./utils";
+import type { Ev, MatchSetup, Nade, Req, Snapshot } from "./types";
+import { TAU, clamp, mulberry32, rand , wrapAngle } from "./utils";
 import type { World } from "./world";
-import { AMMO_LOCAL, BUY_LOCAL, CAR_LENGTHS, FLATBED_CRATE_LOCAL, LEVER_BRAKE, LEVER_HORN, TrainSim, fromCarLocal, trainCarLocal, type RailFrame } from "./train";
+import { AMMO_LOCAL, BUY_LOCAL, CAR_LENGTHS, FLATBED_CRATE_LOCAL, LEVER_BRAKE, LEVER_HORN, STATION_POS, TrainSim, collideTrainWalls, fromCarLocal, trainCarLocal, wrapS, type RailFrame } from "./train";
 import {
   AIRSPACE_CD, BINOC_RANGE, DRONE_ALT, DRONE_DUR, DRONE_HP, JET_WARN_S, LOADOUT_CRUSH_DMG,
   LOADOUT_DESCENT_S, MORTAR_DMG, MORTAR_LIFE_S, MORTAR_RADIUS, MORTAR_VEH_DMG,
@@ -52,6 +52,8 @@ interface Deps {
   actors: Actor[];
   cfg: LevelConfig;
   setup: MatchSetup;
+  /** live frags for throw-back validation (engine/Grenades bridge), optional */
+  grenadesLiveFrags?: () => { gid: number; x: number; z: number; owner: number; fuse: number }[];
   emit: (e: Ev) => void;
 }
 
@@ -104,6 +106,9 @@ export class Match {
   private readonly tmpV3 = new THREE.Vector3();
   /** landed molotov burn zones (flat cylinders; damage ticks every 0.25s) */
   private readonly fireZones: { x: number; y: number; hitY: number; z: number; until: number; next: number; owner: number }[] = [];
+  private readonly thermZones: { x: number; y: number; z: number; until: number; next: number; owner: number }[] = [];
+  private readonly gasZones: { x: number; y: number; z: number; until: number; owner: number }[] = [];
+  private readonly gasEmitAt = new Map<number, number>();
   /** Munitions Crates (host-owned hp / one-refill-per-player) */
   private readonly munCrates = new Map<number, { x: number; y: number; z: number; hp: number; owner: number; expiresAt: number; used: Set<number> }>();
   private podSeq = 1;
@@ -115,6 +120,18 @@ export class Match {
   /** host-authoritative freight train (synced to clients as track arc `ts`) */
   readonly train: TrainSim;
   private readonly trainHitCd = new Map<number, number>();
+  private frameIdx = 0;
+  /** train-squad roster (2 riders tasked with boarding) + retired riders */
+  private readonly trainSquad = new Set<number>();
+  private readonly squadDone = new Set<number>();
+  private squadTimer = 0;
+  /** previous per-car frames for the exact onboard-bot delta carry */
+  private readonly ridePrev: RailFrame[] = Array.from({ length: 5 }, () => ({ x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }));
+  private ridePrevInit = false;
+  /** anti-stuck watchdog position/time samples per bot id */
+  private readonly botWatch = new Map<number, { x: number; z: number; t: number }>();
+  /** match-time of the last trainTick (advanceTrain runs it strictly first) */
+  private trainFrameMt = -1;
   private trainHornCd = 0;
   private lastZonePhase = 0;
   private readonly trainFrame: RailFrame = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 };
@@ -189,7 +206,7 @@ export class Match {
     zone.reset(cfg.zonePace);
 
     const rng = mulberry32(setup.seed ^ 0x99);
-    const kinds: LootType[] = ["ammo", "medkit", "armor", "helmet", "frag", "ammo", "smoke", "plate", "medkit", "plate", "stim", "gasmask", "cash", "molotov", "flash", "knife"];
+    const kinds: LootType[] = ["ammo", "medkit", "armor", "helmet", "frag", "ammo", "smoke", "plate", "medkit", "plate", "stim", "gasmask", "cash", "molotov", "flash", "knife", "sticky", "thermite", "drill", "c4", "mine", "stun", "pulse", "gas"];
     const spots = [...world.lootSpots].sort(() => rng() - 0.5);
     const humans = actors.filter((a) => !a.bot).length;
     for (let i = 0; i < 22 + humans * 6; i++) {
@@ -247,7 +264,7 @@ export class Match {
       drop("plate", 1.35, 0.7);
       drop("ammo", 2.1, 0);
       if (Math.random() < 0.5) {
-        const kinds: LootType[] = ["frag", "smoke", "flash", "molotov"];
+        const kinds: LootType[] = ["frag", "smoke", "flash", "molotov", "sticky", "thermite", "drill", "c4", "mine", "stun", "pulse", "gas"];
         drop(kinds[Math.floor(Math.random() * kinds.length)], 2.25, -0.85);
       }
       drop("cash", 1.9, 0.85, 500 + Math.floor(Math.random() * 301));
@@ -403,17 +420,39 @@ export class Match {
     }
   }
 
-  explode(pos: THREE.Vector3, owner: number) {
+  explode(pos: THREE.Vector3, owner: number, kind: Nade = "frag", stuckId?: number) {
     const by = this.d.actors[owner] ?? null;
     const from = pos.clone().setY(pos.y + 0.4);
     const chest = new THREE.Vector3();
+    const maxDmg = kind === "c4" ? 230 : kind === "sticky" ? 220 : kind === "mine" ? 210 : 210; // frag 210
+    const radius = 8;
+    const label = kind === "c4" ? "C4" : kind === "sticky" ? "STICKY CHARGE" : kind === "mine" ? "SPRING MINE" : "Frag";
     for (const a of this.d.actors) {
       if (!a.alive) continue;
       const dist = a.point(2, chest).distanceTo(pos);
-      if (dist > 8 || !this.d.world.lineOfSight(from, a.point(1, chest))) continue;
-      let dmg = 170 * clamp(1 - (dist - 1.5) / 6.5, 0, 1);
+      if (dist > radius && a.id !== stuckId) continue;
+      if (a.id !== stuckId && !this.d.world.lineOfSight(from, a.point(1, chest))) continue;
+      let dmg = maxDmg * clamp(1 - (dist - 1.5) / 6.5, 0, 1);
+      if (a.id === stuckId) dmg = 999; // stuck charge: guaranteed lethal on the carrier
       if (a.stance === 2) dmg *= 0.6;
-      this.damage(a, dmg, by, false, "Frag");
+      // Spring Mine counterplay: crouch/slide under the airburst cuts 70%
+      if (kind === "mine" && a.id !== stuckId && (a.stance === 1 || a.poseSlide)) dmg *= 0.3;
+      this.damage(a, dmg, by, false, label);
+      if (a.id === stuckId && by && by.id !== a.id) {
+        this.d.emit({ k: "say", title: "+50 STUCK!", sub: `${label} direct`, tone: "gold" });
+      }
+    }
+    // blast also wrecks vehicles (anti-vehicle tuned per kind)
+    const vehDmg = kind === "c4" ? 420 : kind === "mine" ? 340 : kind === "sticky" ? 300 : 300;
+    for (let i = 0; i < this.d.vehicles.length; i++) {
+      const v = this.d.vehicles[i];
+      if (v.exploded) continue;
+      const c = v.pos;
+      const dist = Math.hypot(c.x - pos.x, c.z - pos.z);
+      if (dist > 7.5) continue;
+      const dmg = vehDmg * clamp(1 - (dist - 1) / 6.5, 0, 1);
+      if (dmg <= 0) continue;
+      if (v.applyDamage(dmg)) this.explodeVehicle(i, by);
     }
     // the same blast wrecks shut doors in range (host authoritative)
     const world = this.d.world;
@@ -424,7 +463,7 @@ export class Match {
       const dist = Math.hypot(pos.x - cxp, pos.y - cyp, pos.z - czp);
       if (dist > 7.5) continue;
       if (!world.lineOfSight(from, this.tmpV.set(cxp, cyp, czp))) continue;
-      const dmg = 170 * clamp(1 - (dist - 1) / 6, 0, 1);
+      const dmg = maxDmg * (170 / 210) * clamp(1 - (dist - 1) / 6, 0, 1);
       if (dmg <= 0) continue;
       const inv = dist > 0.01 ? 1 / dist : 0;
       const res = world.damageDoor(i, dmg, false);
@@ -451,6 +490,60 @@ export class Match {
       if (v.exploded || !inFireCylinder(v.pos.x, v.pos.y, v.pos.z, zone.x, zone.hitY, zone.z)) continue;
       if (v.applyDamage(20)) this.explodeVehicle(i, by);
     }
+  }
+
+  /** Direct body bonk (15 dmg + hitmarker via the normal damage path). */
+  bonk(victimId: number, owner: number, pos: THREE.Vector3) {
+    const t = this.d.actors[victimId];
+    const by = this.d.actors[owner] ?? null;
+    if (!t || !t.alive || !by || t.id === by.id) return;
+    if (t.pos.distanceTo(pos) > 4) return;
+    this.damage(t, 15, by, false, "Grenade Bonk");
+  }
+
+  /** Thermite stuck burn: 28 DPS actor ticks (hitmarkers tick too), 320 total vehicle damage over 5.5 s. */
+  thermite(pos: THREE.Vector3, owner: number) {
+    this.thermZones.push({ x: pos.x, y: pos.y, z: pos.z, until: this.time + 5.5, next: this.time + 0.25, owner });
+    while (this.thermZones.length > 6) this.thermZones.shift();
+  }
+
+  /** Concussion: heavy slow + sluggish aim for victims in 8.5 m (LOS gated). */
+  stun(pos: THREE.Vector3, owner: number) {
+    const by = this.d.actors[owner] ?? null;
+    let marked = false;
+    const eye = new THREE.Vector3();
+    for (const a of this.d.actors) {
+      if (!a.alive || a.id === owner) continue;
+      const d = a.pos.distanceTo(pos);
+      if (d > 8.5) continue;
+      a.point(1, eye);
+      if (!this.d.world.lineOfSight(pos, eye)) continue;
+      const dur = 2.8 * clamp(1 - Math.max(0, d - 2) / 8, 0.25, 1) * (a.perk1 === "flak" ? 0.6 : 1);
+      a.stunUntil = Math.max(a.stunUntil, this.time + dur);
+      if (!a.bot) this.d.emit({ k: "debuff", id: a.id, stun: dur });
+      if (by && a.teamId !== by.teamId && !marked) {
+        marked = true;
+        this.d.emit({ k: "hitConfirm", by: owner, id: a.id, armorHit: false, armorBreak: false, headshot: false, killed: false });
+      }
+    }
+  }
+
+  /** Pulse Scan: reveal non-PHANTOM enemies within 18 m through walls (all clients render the outline). */
+  pulse(pos: THREE.Vector3, owner: number) {
+    const by = this.d.actors[owner] ?? null;
+    const ids: number[] = [];
+    for (const a of this.d.actors) {
+      if (!a.alive || a.id === owner || a.perk3 === "phantom") continue;
+      if (by && a.teamId === by.teamId) continue;
+      if (a.pos.distanceTo(pos) <= 18) ids.push(a.id);
+    }
+    if (ids.length) this.d.emit({ k: "pulseReveal", ids, dur: 2.4 });
+  }
+
+  /** Tear gas registers a lingering zone; the zone tick applies the debuff. */
+  gas(pos: THREE.Vector3, owner: number) {
+    this.gasZones.push({ x: pos.x, y: pos.y, z: pos.z, until: this.time + 7.5, owner });
+    while (this.gasZones.length > 4) this.gasZones.shift();
   }
 
   /** Host resolves a flashbang airburst: bots are blinded; human clients compute their own whiteout from flashfx. */
@@ -491,7 +584,19 @@ export class Match {
       const range = swid && WEAPONS[swid].category === "sniper" ? 90 : 75;
       for (const b of this.bots.values()) if (b.actor.pos.distanceTo(a.pos) < range) b.hear(a.pos, 6);
     } else if (r.k === "nade") {
-      this.d.emit({ k: "nade", id: from, kind: r.kind, p: r.p, v: r.v });
+      this.d.emit({ k: "nade", id: from, gid: (r as { gid?: number }).gid ?? 0, kind: r.kind, p: r.p, v: r.v, fuse: r.fuse });
+    } else if (r.k === "nadeBack") {
+      // host validates the snatch: a live cookable frag near the grabber
+      const hands = this.d.grenadesLiveFrags?.() ?? [];
+      const g = hands.find((x) => x.gid === r.gid);
+      if (g && g.owner !== from && g.fuse > 0.2 && Math.hypot(g.x - a.pos.x, g.z - a.pos.z) < 3) {
+        const sp = Math.hypot(r.v[0], r.v[1], r.v[2]);
+        const s = sp > 30 ? 30 / sp : 1;
+        const v: [number, number, number] = [r.v[0] * s, r.v[1] * s, r.v[2] * s];
+        this.d.emit({ k: "nadeBack", gid: r.gid, owner: from, v, fuse: 1.2 });
+      }
+    } else if (r.k === "c4Boom") {
+      this.d.emit({ k: "c4Boom", owner: from });
     } else if (r.k === "strikeCall") {
       // binocular-locked Precision Jet Strike: streak slot + shared airspace
       // cooldown gate (now >= strikeReadyAt re-opens it cleanly) + 260 m range
@@ -1320,9 +1425,192 @@ export class Match {
   /** Freight train: advance the consist, keep the flatbed legendary crate
    *  posed, refresh it once per circle, and strike anyone standing in the
    *  locomotive's path (warning horn + knockback/crush damage). */
+  /**
+   * Train-aware bot layer, staggered so each bot gets a full rail check every
+   * 4th frame ((botId + frameIdx) % 4 === 0) — flat CPU at 60 FPS, zero
+   * hot-loop allocations:
+   *  - train-squad roster (2 riders) with station-platform rendezvous,
+   *    rear-ramp / boxcar-doorway boarding at slow-pass speed;
+   *  - onboard bail-outs (gas far away, or a strike/mortar warning on the car);
+   *  - 55 m locomotive danger corridor: sprint-clear perpendicular evasion;
+   *  - anti-stuck watchdog near the corridor (lateral unstick hop + new goal).
+   */
+  private trainBotSystems(dt: number, mt: number) {
+    const tr = this.train;
+    const world = this.d.world;
+    const zone = this.d.zone.current;
+    // --- squad roster: keep two riders tasked (replacements after bail/death) ---
+    this.squadTimer -= dt;
+    if (this.squadTimer <= 0) {
+      this.squadTimer = 9;
+      let active = 0;
+      for (const id of this.trainSquad) {
+        const b = this.bots.get(id);
+        if (b && b.actor.alive && !this.squadDone.has(id)) active++;
+      }
+      if (active < 2) {
+        const sx = STATION_POS.x, sz = STATION_POS.z;
+        const cands = [...this.bots.values()]
+          .filter((b) => b.actor.alive && b.onTrainCarIndex < 0 && b.actor.air === GROUND && !this.trainSquad.has(b.actor.id) && !this.squadDone.has(b.actor.id))
+          .sort((p, q) =>
+            (p.actor.pos.x - sx) ** 2 + (p.actor.pos.z - sz) ** 2 - ((q.actor.pos.x - sx) ** 2 + (q.actor.pos.z - sz) ** 2));
+        for (const b of cands) {
+          if (active >= 2) break;
+          const a = b.actor;
+          if (Math.hypot(a.pos.x - sx, a.pos.z - sz) > 340) break;
+          this.trainSquad.add(a.id);
+          b.forcedGoal = new THREE.Vector3(sx + 4, world.getHeight(sx + 4, sz + 2.6), sz + 2.6);
+          active++;
+        }
+      }
+    }
+    const p = this.trainPt;
+    const f = this.trainFrame;
+    for (const b of this.bots.values()) {
+      const a = b.actor;
+      if (!a.alive) {
+        if (b.onTrainCarIndex >= 0 || this.trainSquad.has(a.id)) this.squadDone.add(a.id);
+        continue;
+      }
+      // squad seekers always hold the platform rendezvous goal (combat and
+      // watchdog clearGoal() wipes it; re-assert here — combat still wins in think)
+      if (b.onTrainCarIndex < 0 && this.trainSquad.has(a.id) && !this.squadDone.has(a.id) && !b.forcedGoal && a.air === GROUND && a.veh < 0) {
+        b.forcedGoal = new THREE.Vector3(STATION_POS.x + 4, world.getHeight(STATION_POS.x + 4, STATION_POS.z + 2.6), STATION_POS.z + 2.6);
+      }
+      // --- boarding: squad bots grab the rear ramp / boxcar doorway at slow pass ---
+      if (b.onTrainCarIndex < 0 && this.trainSquad.has(a.id) && !this.squadDone.has(a.id) && a.air === GROUND && tr.speed <= 11.5) {
+        let boarded = false;
+        tr.carPoint(4, 0, 1.05, -6.3, p); // rear boarding ramp foot
+        if (Math.hypot(a.pos.x - p.x, a.pos.z - p.z) < 2.9 && Math.abs(a.pos.y - p.y) < 2.4) {
+          this.boardBot(b, 4, 0, -4.3, 1.05);
+          boarded = true;
+        }
+        if (!boarded) {
+          outer: for (const sgn of [1, -1]) {
+            for (const lz of [3.3, -3.3]) {
+              tr.carPoint(2, sgn * 1.55, 1.02, lz, p); // open boxcar doorways
+              if (Math.hypot(a.pos.x - p.x, a.pos.z - p.z) < 2.7 && Math.abs(a.pos.y - p.y) < 2.4) {
+                this.boardBot(b, 2, sgn * -0.7, lz, 1.02);
+                break outer;
+              }
+            }
+          }
+        }
+      }
+      // --- bail-out: safe circle far away, or a strike/mortar warning on our car ---
+      if (b.onTrainCarIndex >= 0) {
+        tr.frame(b.onTrainCarIndex, f);
+        let danger = Math.hypot(f.x - zone.x, f.z - zone.z) > zone.r + 70;
+        if (!danger) {
+          for (const s of this.strikes) if (s.hitAt > mt && Math.hypot(a.pos.x - s.x, a.pos.z - s.z) < 17) { danger = true; break; }
+        }
+        if (!danger) {
+          for (const m of this.mortars) if (Math.hypot(a.pos.x - m.x, a.pos.z - m.z) < 15) { danger = true; break; }
+        }
+        if (danger) this.bailBot(b, zone);
+        continue;
+      }
+      // --- staggered danger corridor + anti-stuck watchdog (1 in 4 per frame) ---
+      if ((a.id + this.frameIdx) % 4 !== 0) continue;
+      if (a.air !== GROUND || a.veh >= 0 || a.downed) continue;
+      const nearS = world.railPath.nearestS(a.pos.x, a.pos.z);
+      const pt = world.railPath.pts[nearS];
+      const latD = Math.hypot(a.pos.x - pt.x, a.pos.z - pt.z);
+      if (tr.speed > 5 && latD < 5) {
+        const ahead = wrapS(nearS - tr.s, world.railPath.length);
+        if (ahead < 55) {
+          tr.path.frameAt(nearS, f);
+          const rx = Math.cos(f.yaw), rz = -Math.sin(f.yaw);
+          const lat = (a.pos.x - pt.x) * rx + (a.pos.z - pt.z) * rz;
+          const sgn = lat >= 0 ? 1 : -1;
+          b.nudge(rx * sgn, rz * sgn, 1.25); // sprint-clear, perpendicular off the tracks
+          b.clearGoal();
+          continue;
+        }
+      }
+      const rec = this.botWatch.get(a.id);
+      if (!rec) { this.botWatch.set(a.id, { x: a.pos.x, z: a.pos.z, t: mt }); continue; }
+      if (mt - rec.t >= 1.2) {
+        const disp = Math.hypot(a.pos.x - rec.x, a.pos.z - rec.z);
+        rec.x = a.pos.x; rec.z = a.pos.z; rec.t = mt;
+        if (disp < 0.35 && a.speed < 0.4 && latD < 11) {
+          // wedged on an embankment / pier / parked car: lateral hop + fresh goal
+          const sgn = a.id % 2 ? 1 : -1;
+          b.nudge(Math.cos(a.yaw) * sgn, -Math.sin(a.yaw) * sgn, 0.85);
+          if (!this.trainSquad.has(a.id)) b.clearGoal();
+        }
+      }
+    }
+  }
+
+  /** Snap a squad bot onto a car deck (entry local point) and mark it riding. */
+  private boardBot(b: Bot, car: number, lx: number, lz: number, deckY: number) {
+    const a = b.actor;
+    b.onTrainCarIndex = car;
+    b.rideX = lx;
+    b.rideZ = lz;
+    b.boardY = deckY;
+    b.clearGoal();
+    this.train.carPoint(car, lx, deckY, lz, a.pos);
+    a.air = GROUND;
+    this.train.frame(car, this.ridePrev[car]); // carry delta starts from HERE
+    this.ridePrevInit = true;
+  }
+
+  /** Leap clear of the moving consist (side doorway / rear platform side). */
+  private bailBot(b: Bot, zone: { x: number; z: number; r: number }) {
+    const a = b.actor;
+    const car = b.onTrainCarIndex;
+    const side = b.rideX >= 0 ? 1 : -1;
+    this.train.frame(car, this.trainFrame);
+    this.train.carPoint(car, side * 1.9, b.boardY, b.rideZ, a.pos);
+    b.onTrainCarIndex = -1;
+    b.clearGoal();
+    // touchdown away from the hull, biased toward the safe circle
+    const rx = Math.cos(this.trainFrame.yaw), rz = -Math.sin(this.trainFrame.yaw);
+    b.drop.set(
+      a.pos.x + rx * side * 9 + (zone.x - a.pos.x) * 0.12,
+      a.pos.y,
+      a.pos.z + rz * side * 9 + (zone.z - a.pos.z) * 0.12,
+    );
+    a.air = FALL;
+    this.squadDone.add(a.id);
+  }
+
   private trainTick(dt: number) {
     const tr = this.train;
     tr.update(dt);
+    // onboard bots ride the exact per-tick car delta (same transform as the
+    // local player), applied strictly after the sim step, before bot updates
+    {
+      let anyRide = false;
+      for (const b of this.bots.values()) if (b.onTrainCarIndex >= 0) { anyRide = true; break; }
+      if (anyRide && this.ridePrevInit) {
+        for (const b of this.bots.values()) {
+          const car = b.onTrainCarIndex;
+          if (car < 0) continue;
+          const a = b.actor;
+          tr.frame(car, this.trainFrame);
+          const prev = this.ridePrev[car];
+          const dyaw = wrapAngle(this.trainFrame.yaw - prev.yaw);
+          const rx = a.pos.x - prev.x, rz = a.pos.z - prev.z;
+          const ca = Math.cos(dyaw), sa = Math.sin(dyaw);
+          a.pos.x = this.trainFrame.x + rx * ca + rz * sa;
+          a.pos.z = this.trainFrame.z - rx * sa + rz * ca;
+          a.pos.y += this.trainFrame.y - prev.y;
+          a.yaw = wrapAngle(a.yaw + dyaw);
+        }
+      }
+      // prev frames refresh EVERY tick (5 cheap interpolations) so a bot
+      // boarding at any moment carries from a current, never stale, frame
+      for (let car = 0; car < 5; car++) {
+        tr.frame(car, this.trainFrame);
+        const pf = this.ridePrev[car];
+        pf.x = this.trainFrame.x; pf.y = this.trainFrame.y; pf.z = this.trainFrame.z;
+        pf.yaw = this.trainFrame.yaw; pf.pitch = this.trainFrame.pitch;
+      }
+      this.ridePrevInit = true;
+    }
     const pk = this.d.pickups;
     if (pk && pk.trainCrateId >= 0) {
       const f = tr.frame(1, this.trainFrame);
@@ -1337,7 +1625,7 @@ export class Match {
         this.d.emit({ k: "crateReset", id: pk.trainCrateId });
       }
     }
-    if (this.over || tr.speed < 3) return;
+    if (this.over || tr.speed <= 6) return; // bumper only bites at speed
     const f = tr.frame(0, this.trainFrame);
     fromCarLocal(f, 0, 1.1, CAR_LENGTHS[0] / 2, this.trainPt);
     const fx = Math.sin(f.yaw), fz = Math.cos(f.yaw);
@@ -1360,10 +1648,12 @@ export class Match {
         this.trainHornCd = this.time + 1.6;
         this.d.emit({ k: "trainHorn", x: f.x, y: f.y + 2.5, z: f.z });
       }
-      this.damage(a, 45, null, false, "Train");
+      this.damage(a, a.bot ? 85 : 75, null, false, "Train");
       const side = lat >= 0 ? 1 : -1;
-      let pushX = fx + rx * side * 0.45;
-      let pushZ = fz + rz * side * 0.45;
+      // knock cleanly SIDEWAYS off the tracks (slight forward bias), never
+      // shoved along into the consist or trapped inside the engine mesh
+      let pushX = fx * 0.35 + rx * side;
+      let pushZ = fz * 0.35 + rz * side;
       const pinv = 1 / Math.max(0.5, Math.hypot(pushX, pushZ));
       pushX *= pinv; pushZ *= pinv;
       if (a.bot) {
@@ -1374,11 +1664,47 @@ export class Match {
         this.d.emit({ k: "trainHit", id: a.id, dx: pushX, dz: pushZ });
       }
     }
+    // vehicles standing on the tracks in front of the loco: heavy hull
+    // damage (140) and a sideways launch clear of the consist
+    for (let i = 0; i < this.d.vehicles.length; i++) {
+      const v = this.d.vehicles[i];
+      if (v.exploded) continue;
+      trainCarLocal(tr, 0, v.pos.x, v.pos.y, v.pos.z, loc);
+      if (Math.abs(loc.x) > 1.6 || loc.z < CAR_LENGTHS[0] / 2 - 0.3 || loc.z > CAR_LENGTHS[0] / 2 + 3.4) continue;
+      if (loc.y < -1.4 || loc.y > 2.8) continue;
+      const cd = this.trainHitCd.get(-1 - i) ?? -10;
+      if (this.time - cd < 3) continue;
+      this.trainHitCd.set(-1 - i, this.time);
+      if (this.time >= this.trainHornCd) {
+        this.trainHornCd = this.time + 1.6;
+        this.d.emit({ k: "trainHorn", x: f.x, y: f.y + 2.5, z: f.z });
+      }
+      const side = loc.x >= 0 ? 1 : -1;
+      const px2 = (fx * 0.35 + rx * side) * (1 / Math.max(0.5, Math.hypot(fx * 0.35 + rx * side, fz * 0.35 + rz * side)));
+      const pz2 = (fz * 0.35 + rz * side) * (1 / Math.max(0.5, Math.hypot(fx * 0.35 + rx * side, fz * 0.35 + rz * side)));
+      v.velX = px2 * 12 + v.velX * 0.25;
+      v.velZ = pz2 * 12 + v.velZ * 0.25;
+      v.damageTire(loc.x >= 0 ? 0 : 1, 999); // front tire blown clean off by the impact
+      if (v.applyDamage(150)) this.explodeVehicle(i, null);
+    }
+  }
+
+  /**
+   * Advance the consist (and loco-bumper resolution) STRICTLY FIRST in the
+   * frame — before the local player, bots and vehicles update — so riders
+   * are carried by the exact per-tick car delta with zero drift or jitter.
+   * The engine calls this ahead of local.update; update() then skips
+   * re-running the same frame's tick via trainFrameMt.
+   */
+  advanceTrain(dt: number, mt: number) {
+    this.time = mt;
+    this.trainTick(dt);
+    this.trainFrameMt = mt;
   }
 
   update(dt: number, mt: number) {
     this.time = mt;
-    this.trainTick(dt);
+    if (this.trainFrameMt !== mt) this.trainTick(dt);
     // redeploy balloons re-inflate on the host clock
     for (const b of this.d.world.balloons) {
       if (!b.ready && this.time >= b.readyAt) {
@@ -1396,9 +1722,25 @@ export class Match {
     const { world, zone, actors, cfg, pickups, emit } = this.d;
     const ctx: BotContext = {
       time: mt, mt, world, actors, zone: zone.current, plane: planeAt(this.d.setup.path, mt, this.plane), planeYaw: flightYaw(this.d.setup.path),
-      canAttack: this.canAttack, shoot: this.botShoot,
+      canAttack: this.canAttack, shoot: this.botShoot, train: this.train,
     };
+    this.frameIdx++;
+    if (!this.over) this.trainBotSystems(dt, mt);
     for (const bot of this.bots.values()) if (!this.over) bot.update(dt, ctx);
+    // moving-train hulls are solid for bots too (walls/ends/nose push-out;
+    // doorways and the rear ramp stay open). Remote humans run the same
+    // test on their own client inside local.ts.
+    if (!this.over) {
+      const tw = this.trainPt;
+      for (const bot of this.bots.values()) {
+        const a = bot.actor;
+        if (!a.alive || a.veh >= 0 || (a.air !== GROUND && a.air !== FALL)) continue;
+        if (collideTrainWalls(this.train, a.pos.x, a.pos.y, a.pos.z, 0.4, 1.7, tw)) {
+          a.pos.x = tw.x;
+          a.pos.z = tw.z;
+        }
+      }
+    }
     // host-authoritative touchdown announcements (bots here, humans via the
     // "land" request) so every client dusts + thuds remote infills alike
     for (const bot of this.bots.values()) {
@@ -1492,6 +1834,39 @@ export class Match {
         const v = this.d.vehicles[vi];
         if (v.exploded || !inFireCylinder(v.pos.x, v.pos.y, v.pos.z, fz.x, fz.hitY, fz.z)) continue;
         if (v.applyDamage(16.25)) this.explodeVehicle(vi, by);
+      }
+    }
+
+    for (let i = this.thermZones.length - 1; i >= 0; i--) {
+      const tz = this.thermZones[i];
+      if (mt >= tz.until) { this.thermZones.splice(i, 1); continue; }
+      if (mt < tz.next) continue;
+      tz.next = mt + 0.25;
+      const by = this.d.actors[tz.owner] ?? null;
+      for (const a of actors) {
+        if (!a.alive || a.air === PLANE) continue;
+        const d = Math.hypot(a.pos.x - tz.x, a.pos.y + 1 - tz.y, a.pos.z - tz.z);
+        if (d > 2.6) continue;
+        this.damage(a, 7, by, false, "THERMITE"); // 28 DPS; damage() emits the tick hitmarkers
+      }
+      for (let vi = 0; vi < this.d.vehicles.length; vi++) {
+        const v = this.d.vehicles[vi];
+        if (v.exploded) continue;
+        if (Math.hypot(v.pos.x - tz.x, v.pos.z - tz.z) > 3) continue;
+        if (v.applyDamage(320 / 22)) this.explodeVehicle(vi, by);
+      }
+    }
+    for (let i = this.gasZones.length - 1; i >= 0; i--) {
+      const gz = this.gasZones[i];
+      if (mt >= gz.until) { this.gasZones.splice(i, 1); continue; }
+      for (const a of actors) {
+        if (!a.alive || a.air === PLANE || a.gasMask > 0) continue;
+        if (Math.hypot(a.pos.x - gz.x, a.pos.z - gz.z) > 6.5 || Math.abs(a.pos.y - gz.y) > 3.5) continue;
+        a.gasUntil = Math.max(a.gasUntil, mt + 0.6);
+        if (!a.bot && mt - (this.gasEmitAt.get(a.id) ?? -9) > 1) {
+          this.gasEmitAt.set(a.id, mt);
+          this.d.emit({ k: "debuff", id: a.id, gas: 0.6 });
+        }
       }
     }
 

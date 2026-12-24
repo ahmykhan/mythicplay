@@ -2,14 +2,14 @@ import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { rankOf, type Profile } from "../game/accounts";
 import { GUN_SKINS, OUTFITS, isGunSkinOwned, isOutfitOwned, unlockLabel } from "../game/cosmetics";
 import { friendTag, roomInviteLink } from "../game/friends";
-import { damageAt, effectiveDef, getLevel, opticLegal, WEAPONS, WEAPON_ORDER, type WeaponDef, type WeaponId } from "../game/config";
+import { damageAt, effectiveDef, getLevel, OPTICS, OPTIC_ORDER, opticLegal, WEAPONS, WEAPON_ORDER, type WeaponDef, type WeaponId } from "../game/config";
 import { META_PRESETS, PERK_SLOT1, PERK_SLOT2, PERK_SLOT3, applyCustomSlot, applyPreset, saveCustomSlot, syncLoadout, type WeaponAttachments } from "../game/loadout";
 import { FIELD_INFO, FIELD_KINDS } from "../game/fieldUpgrades";
 import type { Game } from "../game/engine";
 import { MAX_PLAYERS } from "../game/net";
 import type { FriendView, HudState, Results, Toast as ToastData } from "../game/store";
 import type { Loadout } from "../game/loadout";
-import type { Perk1, Perk2, Perk3, TacticalId } from "../game/types";
+import type { LethalId, Perk1, Perk2, Perk3, TacticalId } from "../game/types";
 import { cn } from "../utils/cn";
 import { Icon, WeaponIcon } from "./Icons";
 
@@ -157,10 +157,10 @@ const KEYBOARD_CATS: [string, [string, string][]][] = [
       ["W A S D", "Move · steer a skydive · drive"],
       ["Mouse", "Look and aim"],
       ["Shift", "Sprint (tap to lock sprint on)"],
-      ["C / Z", "Crouch / go prone"],
+      ["C / Ctrl", "Crouch / go prone"],
       ["Shift + C", "Slide (while sprinting)"],
       ["Space", "Jump · mantle low walls · open chute · detach zipline"],
-      ["Q / E (hold)", "Peek left / right"],
+      ["Alt / E (hold)", "Peek left / right"],
     ],
   ],
   [
@@ -172,6 +172,9 @@ const KEYBOARD_CATS: [string, [string, string][]][] = [
       ["V / side mouse", "Melee — gun-butt combo / blade slash"],
       ["1 · 2 / Wheel", "Switch weapon"],
       ["5", "Killstreak — or cycle optic if none equipped"],
+      ["T / Middle mouse (ADS)", "Optic mode — cant roll · flip magnifier · thermal · 6x/11x · range zero"],
+      ["Shift (while scoped 6x+)", "Hold breath — steady aim up to 4.5s"],
+      ["B (while Ballistic scoped)", "Lock rangefinder zero — red drop dot compensates"],
       ["I", "Inspect weapon"],
     ],
   ],
@@ -180,7 +183,7 @@ const KEYBOARD_CATS: [string, [string, string][]][] = [
     [
       ["F", "Use — doors · supply crates · ziplines & ascenders · balloons"],
       ["F (at train)", "Sound horn · brake lever · refill ammo"],
-      ["Alt / middle-click", "Ping (double-tap an enemy = danger ping)"],
+      ["Middle mouse", "Ping (double-tap an enemy = danger ping)"],
     ],
   ],
   [
@@ -196,10 +199,10 @@ const KEYBOARD_CATS: [string, [string, string][]][] = [
   [
     "Gear & equipment",
     [
-      ["G / T", "Throw lethal / tactical grenade (tap G = throwing knife)"],
+      ["G / Q", "Hold to prime + aim lethal/tactical, release to throw (frag cooks 4s; 1/2/R cancels the draw)"],
       ["H", "Use medkit"],
       ["4", "Use armor plate"],
-      ["L", "Stim — speed & HP surge"],
+      ["B", "Stim — speed & HP surge"],
       ["X", "Field upgrade — Silent Step / Interceptor Pod / Munitions Crate"],
       ["N", "Deploy trophy defense"],
       ["U", "Call in UAV (charge)"],
@@ -211,7 +214,7 @@ const KEYBOARD_CATS: [string, [string, string][]][] = [
   [
     "Squad & system",
     [
-      ["B (hold) / Y", "Voice chat (push-to-talk) / switch ALL ↔ TEAM channel"],
+      ["Z (hold) / Y", "Voice chat (push-to-talk) / switch ALL ↔ TEAM channel"],
       ["Tab (on foot)", "Inventory & squad status"],
       ["M", "Full map"],
       ["P / Esc", "Pause & settings"],
@@ -734,12 +737,21 @@ function ProfilePanel({ game, profile }: { game: Game; profile: Profile }) {
 
 /* -------------------------------------------------------- gunsmith lite */
 
-const OPTIC_UI: { id: WeaponAttachments["optic"]; label: string; desc: string }[] = [
-  { id: "iron", label: "IRON", desc: "1.2x · fast raise" },
-  { id: "reflex", label: "REFLEX", desc: "1x red dot" },
-  { id: "optic2x", label: "OPTIC 2X", desc: "2x chevron" },
-  { id: "scope4x", label: "SCOPE 4X", desc: "4x precision" },
-  { id: "sniper8x", label: "SNIPER 8X", desc: "8x mil-dot" },
+const OPTIC_UI: { id: WeaponAttachments["optic"]; label: string; desc: string }[] = OPTIC_ORDER.map((id) => {
+  const o = OPTICS[id];
+  const ads = o.adsDelta === 0 ? "base ADS" : o.adsDelta < 0 ? `${o.adsDelta}ms ADS` : `+${o.adsDelta}ms ADS`;
+  return { id, label: o.name, desc: `${o.zoomLabel} · ${ads} · GLINT ${o.glint.toUpperCase()}` };
+});
+const RETICLE_UI: { style: number; label: string }[] = [
+  { style: 0, label: "CLASSIC DOT" },
+  { style: 1, label: "PRECISION CROSS" },
+  { style: 2, label: "TACTICAL CHEVRON" },
+  { style: 3, label: "BLUE DOT" },
+];
+const DOT_COLOR_UI: { id: "red" | "cyan" | "green"; label: string }[] = [
+  { id: "red", label: "RED" },
+  { id: "cyan", label: "CYAN" },
+  { id: "green", label: "GREEN" },
 ];
 const MUZZLE_UI: { id: WeaponAttachments["muzzle"]; label: string }[] = [
   { id: "standard", label: "STANDARD" },
@@ -831,6 +843,14 @@ function LoadoutPanel({ game, hud }: { game: Game; hud: HudState }) {
               btn(att.optic === o.id, o.label, o.desc, () => setAttachment(wid, { optic: o.id })),
             )}
           </div>
+          <div className="mb-0.5 mt-2 font-cond text-[11px] font-semibold tracking-widest text-white/50">RETICLE STYLE</div>
+          <div className="flex flex-wrap gap-1">
+            {RETICLE_UI.map((r) => btn(hud.settings.reticleStyle === r.style, r.label, undefined, () => game.updateSettings({ reticleStyle: r.style })))}
+          </div>
+          <div className="mb-0.5 mt-2 font-cond text-[11px] font-semibold tracking-widest text-white/50">DOT COLOR (MICRO REFLEX)</div>
+          <div className="flex flex-wrap gap-1">
+            {DOT_COLOR_UI.map((c) => btn(hud.settings.dotColor === c.id, c.label, undefined, () => game.updateSettings({ dotColor: c.id })))}
+          </div>
         </div>
         <div>
           <div className="mb-0.5 font-cond text-[11px] font-semibold tracking-widest text-white/50">MUZZLE</div>
@@ -860,14 +880,14 @@ function LoadoutPanel({ game, hud }: { game: Game; hud: HudState }) {
     );
   };
 
-  const nadeRow = (slot: "lethal" | "tactical", options: { kind: TacticalId; label: string }[]) => (
-    <div className="flex gap-1">
+  const nadeRow = (slot: "lethal" | "tactical", options: { kind: LethalId | TacticalId; label: string }[]) => (
+    <div className="flex flex-wrap gap-1">
       {options.map(({ kind: n, label }) => (
         <button
           key={n}
           type="button"
           onClick={() => set({ [slot]: n } as Partial<Loadout>)}
-          className={cn("flex-1 rounded-sm border py-1 text-sm font-bold", l[slot] === n ? "border-pubg bg-pubg text-neutral-900" : "border-white/25 bg-black/45 text-white/75")}
+          className={cn("flex-1 basis-[31%] whitespace-nowrap rounded-sm border px-0.5 py-1 text-[13px] font-bold", l[slot] === n ? "border-pubg bg-pubg text-neutral-900" : "border-white/25 bg-black/45 text-white/75")}
         >
           {label}
         </button>
@@ -931,11 +951,19 @@ function LoadoutPanel({ game, hud }: { game: Game; hud: HudState }) {
       <div className="grid grid-cols-2 gap-2">
         <div>
           <div className="mb-1 font-cond text-[13px] font-semibold tracking-widest text-white/60">LETHAL (G)</div>
-          {nadeRow("lethal", [{ kind: "frag", label: "FRAG" }, { kind: "molotov", label: "MOLOTOV" }, { kind: "knife", label: "THROWING KNIFE" }])}
+          {nadeRow("lethal", [
+            { kind: "frag", label: "FRAG" }, { kind: "sticky", label: "STICKY" }, { kind: "thermite", label: "THERMITE" },
+            { kind: "drill", label: "BREACH DRILL" }, { kind: "c4", label: "REMOTE C4" }, { kind: "mine", label: "SPRING MINE" },
+            { kind: "molotov", label: "MOLOTOV" }, { kind: "knife", label: "KNIFE" },
+          ])}
         </div>
         <div>
-          <div className="mb-1 font-cond text-[13px] font-semibold tracking-widest text-white/60">TACTICAL (T)</div>
-          {nadeRow("tactical", [{ kind: "smoke", label: "SMOKE" }, { kind: "flash", label: "FLASH" }, { kind: "scanner", label: "BIO-SCANNER" }])}
+          <div className="mb-1 font-cond text-[13px] font-semibold tracking-widest text-white/60">TACTICAL (Q)</div>
+          {nadeRow("tactical", [
+            { kind: "smoke", label: "SMOKE" }, { kind: "stim", label: "COMBAT STIM" }, { kind: "stun", label: "STUN" },
+            { kind: "flash", label: "FLASHBANG" }, { kind: "pulse", label: "PULSE SCAN" }, { kind: "gas", label: "TEAR GAS" },
+            { kind: "scanner", label: "BIO-SCANNER" },
+          ])}
         </div>
       </div>
       <div>

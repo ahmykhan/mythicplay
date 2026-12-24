@@ -3,7 +3,7 @@ import type { OpticId, WeaponId } from "./config";
 import type { FriendEntry } from "./friends";
 import type { Loadout } from "./loadout";
 import type { StreakId } from "./killstreaks";
-import type { FriendPresenceState, LobbyPlayer, MatchMode, Nade, TacticalId } from "./types";
+import type { FriendPresenceState, LethalId, LobbyPlayer, MatchMode, TacticalId } from "./types";
 
 export type Phase = "auth" | "menu" | "lobby" | "playing" | "paused" | "results";
 
@@ -106,6 +106,10 @@ export interface Settings {
   sixthSense: boolean;
   /** visual preset: gritty tactical grade (default) or classic bright */
   visual: "gritty" | "bright";
+  /** reticle artwork style: 0 Classic Dot · 1 Precision Cross · 2 Tactical Chevron · 3 Blue Dot */
+  reticleStyle: number;
+  /** micro-reflex dot colour: red / cyan / green */
+  dotColor: "red" | "cyan" | "green";
 }
 
 export type PopKind = "armor" | "elim" | "head" | "long" | "multi" | "info" | "silent" | "melee" | "cash" | "downed";
@@ -178,11 +182,7 @@ export interface HudState {
   inGas: boolean;
   helmet: boolean;
   medkits: number;
-  frags: number;
   knives: number;
-  smokes: number;
-  molotovs: number;
-  flashes: number;
   knifeInv: number;
   /** flashbang whiteout 0..1 (decaying) */
   flash: number;
@@ -193,7 +193,7 @@ export interface HudState {
   fallSpeed: number;
   /** dive intensity 0..1 (wind streaks overlay) */
   airDive: number;
-  lethal: Nade;
+  lethal: LethalId;
   tactical: TacticalId;
   /** 3-slot perk package ids ("marathon" | "scavenger" | "flak" | "" etc) */
   perk1: string;
@@ -224,6 +224,38 @@ export interface HudState {
   scopeK: number;
   scopeSwayX: number;
   scopeSwayY: number;
+  /** dynamic scope-shadow offset (px, recoil/flick driven) */
+  scopeShadowX: number;
+  scopeShadowY: number;
+  /** optic toggled-mode active (canted dot / flipped magnifier / 11x / thermal on) */
+  opticAlt: boolean;
+  /** thermal vision currently rendering heat silhouettes */
+  thermalOn: boolean;
+  /** thermal palette: 0 orange-hot on indigo · 1 white-hot */
+  thermalPal: number;
+  /** breath-hold state: 0 none · 1 holding steady · 2 exhale recovery */
+  breathState: number;
+  /** seconds of breath-hold left while holding */
+  breathLeft: number;
+  /** ballistic rangefinder: live centre distance in m (-1 none) */
+  rangeDist: number;
+  /** ballistic locked distance in m (-1 none) */
+  rangeLock: number;
+  /** ballistic drop dot vertical offset as a fraction of lens radius (0 = centre) */
+  dropK: number;
+  /** frag cook progress 0..1 while holding a primed frag (4 s fuse) */
+  cookK: number;
+  /** live enemy frag within throw-back range */
+  throwBack: boolean;
+  /** directional grenade threats orbiting centre screen */
+  threats: { ang: number; lethal: boolean }[];
+  /** combat-stim edge flash 0..1 (first half-second after injection) */
+  stimFlash: number;
+  /** tear-gas vision interference 0..1 while exposed (no gas mask) */
+  gasVision: number;
+  /** lethal/tactical inventory counts for the equipment chips */
+  lethalN: number;
+  tacticalN: number;
   /** raw ADS blend 0..1 */
   aimK: number;
   stance: number;

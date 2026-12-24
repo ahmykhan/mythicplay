@@ -11,7 +11,7 @@ recordings are used.
 
 Build note: outbound access to public CC0 hosts (kenney.nl, freesound.org)
 was unavailable from the build environment, so no downloaded CC0 packs were
-used; all 97 slots are original bakes.
+used; all 108 slots are original bakes.
 
 ## Assets
 
@@ -22,6 +22,7 @@ used; all 97 slots are original bakes.
 - `armor_break` — Original Procedural Acoustic Bake
 - `atv_loop` (loop) — Original Procedural Acoustic Bake
 - `bolt_click` — Original Procedural Acoustic Bake
+- `breath_hold` — Original Procedural Acoustic Bake
 - `breath_recover` — Original Procedural Acoustic Bake
 - `buy_confirm` — Original Procedural Acoustic Bake
 - `car_crash` — Original Procedural Acoustic Bake
@@ -35,8 +36,10 @@ used; all 97 slots are original bakes.
 - `crate_deploy` — Original Procedural Acoustic Bake
 - `crate_hum` (loop) — Original Procedural Acoustic Bake
 - `crate_open` — Original Procedural Acoustic Bake
+- `crossing_bell_loop` (loop) — Original Procedural Acoustic Bake
 - `door_bash` — Original Procedural Acoustic Bake
 - `door_open` — Original Procedural Acoustic Bake
+- `drill_burrow` — Original Procedural Acoustic Bake
 - `drone_hum_loop` (loop) — Original Procedural Acoustic Bake
 - `explosion_close` — Original Procedural Acoustic Bake
 - `explosion_far` — Original Procedural Acoustic Bake
@@ -47,6 +50,7 @@ used; all 97 slots are original bakes.
 - `fountain_loop` (loop) — Original Procedural Acoustic Bake
 - `glass_crack` — Original Procedural Acoustic Bake
 - `glass_shatter` — Original Procedural Acoustic Bake
+- `grenade_bounce` — Original Procedural Acoustic Bake
 - `gun_ar` — Original Procedural Acoustic Bake
 - `gun_pistol` — Original Procedural Acoustic Bake
 - `gun_shotgun` — Original Procedural Acoustic Bake
@@ -73,6 +77,9 @@ used; all 97 slots are original bakes.
 - `molotov_shatter` — Original Procedural Acoustic Bake
 - `mortar_impact` — Original Procedural Acoustic Bake
 - `mortar_whistle` — Original Procedural Acoustic Bake
+- `optic_toggle` — Original Procedural Acoustic Bake
+- `optic_zoom` — Original Procedural Acoustic Bake
+- `pin_pull` — Original Procedural Acoustic Bake
 - `ping_enemy` — Original Procedural Acoustic Bake
 - `ping_normal` — Original Procedural Acoustic Bake
 - `plane_exterior_loop` (loop) — Original Procedural Acoustic Bake
@@ -82,7 +89,9 @@ used; all 97 slots are original bakes.
 - `plate_shove` — Original Procedural Acoustic Bake
 - `pod_deploy` — Original Procedural Acoustic Bake
 - `pod_intercept` — Original Procedural Acoustic Bake
+- `pulse_scan` — Original Procedural Acoustic Bake
 - `radio_squelch` — Original Procedural Acoustic Bake
+- `rail_crossing_clunk` — Original Procedural Acoustic Bake
 - `ramp_hydraulic` — Original Procedural Acoustic Bake
 - `redeploy_alert` — Original Procedural Acoustic Bake
 - `reload_bolt` — Original Procedural Acoustic Bake
@@ -97,9 +106,11 @@ used; all 97 slots are original bakes.
 - `slide_gravel` — Original Procedural Acoustic Bake
 - `smoke_hiss` — Original Procedural Acoustic Bake
 - `squad_wipe` — Original Procedural Acoustic Bake
+- `sticky_beep` — Original Procedural Acoustic Bake
 - `stim_inject` — Original Procedural Acoustic Bake
 - `suv_idle` (loop) — Original Procedural Acoustic Bake
 - `suv_rev` (loop) — Original Procedural Acoustic Bake
+- `thermite_burn_loop` (loop) — Original Procedural Acoustic Bake
 - `tire_flat_loop` (loop) — Original Procedural Acoustic Bake
 - `tire_pop` — Original Procedural Acoustic Bake
 - `tire_skid` (loop) — Original Procedural Acoustic Bake
@@ -113,4 +124,4 @@ used; all 97 slots are original bakes.
 - `zip_detach` — Original Procedural Acoustic Bake
 - `zip_motor_loop` (loop) — Original Procedural Acoustic Bake
 
-Total payload: 1673 KB across 97 slots.
+Total payload: 1794 KB across 108 slots.

@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
-import type { EnemyKind, MagSlot, MuzzleSlot, OpticId, WeaponId } from "./config";
+import { OPTICS, type EnemyKind, type MagSlot, type MuzzleSlot, type OpticId, type WeaponId } from "./config";
 import * as Tex from "./textures";
 
 export type V3 = [number, number, number];
@@ -230,14 +230,19 @@ export const GUN_SIGHTS: Record<WeaponId, { railY: number; iron: V3; opticZ: num
   p9x: { railY: 0.058, iron: [0, 0.09, 0.2], opticZ: 0.03 },
 };
 
-/** Optic tube dimensions per tier (shared by the first-person hollow build and the soldier housing). */
+/** Optic dimensions per roster entry (shared by the FP hollow build and the soldier housing). */
 export const OPTIC_TUBES: Record<Exclude<OpticId, "iron">, { r: number; len: number; lift: number }> = {
-  reddot: { r: 0.018, len: 0.05, lift: 0.04 },
-  holo: { r: 0.022, len: 0.06, lift: 0.046 },
-  "2x": { r: 0.024, len: 0.135, lift: 0.05 },
-  "3x": { r: 0.027, len: 0.15, lift: 0.052 },
-  "4x": { r: 0.029, len: 0.165, lift: 0.055 },
-  "8x": { r: 0.033, len: 0.19, lift: 0.055 },
+  micro: { r: 0.021, len: 0.035, lift: 0.038 },
+  tube: { r: 0.02, len: 0.055, lift: 0.04 },
+  holo: { r: 0.024, len: 0.06, lift: 0.046 },
+  eagle: { r: 0.024, len: 0.11, lift: 0.05 },
+  vkl: { r: 0.027, len: 0.16, lift: 0.055 },
+  canted: { r: 0.026, len: 0.15, lift: 0.055 },
+  flip: { r: 0.024, len: 0.06, lift: 0.046 },
+  htherm: { r: 0.026, len: 0.05, lift: 0.048 },
+  atherm: { r: 0.03, len: 0.17, lift: 0.057 },
+  avar: { r: 0.032, len: 0.21, lift: 0.058 },
+  ballistic: { r: 0.033, len: 0.2, lift: 0.06 },
 };
 
 /** Folded flip-up backup sights lying flush on the rail while an optic is fitted. */
@@ -265,12 +270,69 @@ function opticHousing(railY: number, zc: number, optic: OpticId): Geo[] {
   const x90: V3 = [Math.PI / 2, 0, 0];
   const cy = railY + t.lift;
   const mountH = Math.max(0.008, t.lift - t.r * 0.35);
-  return [
-    box(0.026, mountH, Math.min(0.075, t.len * 0.55), GUN_DARK, [0, railY + mountH / 2, zc]),
+  const mount = box(0.026, mountH, Math.min(0.075, t.len * 0.55), GUN_DARK, [0, railY + mountH / 2, zc]);
+  const tubeGeo: Geo[] = [
     cyl(t.r, t.r * 0.96, t.len, GUN_DARK, [0, cy, zc], x90, 14),
     cyl(t.r * 0.9, t.r * 0.9, 0.005, 0x35566b, [0, cy, zc - t.len / 2 + 0.003], x90, 14),
     cyl(t.r * 0.85, t.r * 0.85, 0.005, 0x1c2229, [0, cy, zc + t.len / 2 - 0.003], x90, 14),
   ];
+  switch (optic) {
+    case "micro": // open arched frame: slim posts + top bar + glass pane
+      return [mount,
+        box(0.006, t.r * 1.7, 0.03, GUN_METAL, [t.r, cy, zc]), box(0.006, t.r * 1.7, 0.03, GUN_METAL, [-t.r, cy, zc]),
+        box(t.r * 2.2, 0.006, 0.03, GUN_METAL, [0, cy + t.r * 0.85, zc]),
+        box(t.r * 1.8, t.r * 1.6, 0.003, 0x35566b, [0, cy, zc])];
+    case "tube": // closed cylinder + side turrets
+      return [mount, ...tubeGeo,
+        cyl(0.009, 0.009, 0.012, GUN_DARK, [t.r + 0.004, cy, zc], [0, 0, Math.PI / 2], 8),
+        cyl(0.009, 0.009, 0.012, GUN_DARK, [0, cy + t.r + 0.003, zc], undefined, 8)];
+    case "holo": case "flip": { // boxy protective shroud (flip adds the rear magnifier tube)
+      const w = t.r * 2.1, h = t.r * 1.9, d = t.len;
+      const frame: Geo[] = [
+        box(w, 0.007, d, GUN_DARK, [0, cy + h / 2, zc]), box(w, 0.007, d, GUN_DARK, [0, cy - h / 2, zc]),
+        box(0.007, h, d, GUN_DARK, [w / 2, cy, zc]), box(0.007, h, d, GUN_DARK, [-w / 2, cy, zc]),
+        box(w * 0.55, 0.014, d * 0.5, GUN_METAL, [w * 0.22, cy + h / 2 + 0.008, zc]), // battery hood
+        box(w * 0.86, h * 0.82, 0.003, 0x35566b, [0, cy, zc - d * 0.2]),
+      ];
+      if (optic === "flip") frame.push(cyl(0.021, 0.021, 0.07, GUN_DARK, [0, cy, zc + d / 2 + 0.045], x90, 12));
+      return [mount, ...frame];
+    }
+    case "eagle": // beveled prism body over a short tube
+      return [mount, ...tubeGeo,
+        box(0.04, 0.02, t.len * 0.62, GUN_DARK, [0, cy + t.r * 0.62, zc + 0.01]),
+        cyl(0.01, 0.01, 0.014, GUN_METAL, [0, cy + t.r + 0.004, zc - 0.02], undefined, 8)];
+    case "vkl": case "canted": { // long tube + rubber eye-cup (+ canted mini on the side)
+      const cup: Geo[] = [cyl(t.r * 1.18, t.r * 1.05, 0.026, 0x141519, [0, cy, zc + t.len / 2 + 0.01], x90, 14),
+        cyl(0.011, 0.011, 0.014, GUN_DARK, [0, cy + t.r + 0.004, zc], undefined, 8),
+        cyl(0.011, 0.011, 0.014, GUN_DARK, [t.r + 0.005, cy, zc], [0, 0, Math.PI / 2], 8)];
+      if (optic === "canted") cup.push(
+        box(0.005, 0.03, 0.026, GUN_METAL, [0.048, cy + 0.002, zc + 0.01]),
+        box(0.03, 0.005, 0.026, GUN_METAL, [0.048, cy + 0.018, zc + 0.01]),
+        box(0.032, 0.004, 0.028, GUN_DARK, [0.048, cy - 0.014, zc + 0.01]));
+      return [mount, ...tubeGeo, ...cup];
+    }
+    case "htherm": // rectangular thermal screen housing
+      return [mount,
+        box(0.056, 0.052, 0.05, GUN_DARK, [0, cy, zc]),
+        box(0.046, 0.042, 0.004, 0x1c2a33, [0, cy, zc + 0.026]),
+        box(0.02, 0.01, 0.03, GUN_METAL, [0.02, cy + 0.03, zc])];
+    case "atherm": // hooded long tube
+      return [mount, ...tubeGeo,
+        cyl(t.r * 1.22, t.r * 1.1, 0.035, GUN_DARK, [0, cy, zc - t.len / 2 - 0.012], x90, 14),
+        cyl(t.r * 1.15, t.r * 1.02, 0.024, 0x141519, [0, cy, zc + t.len / 2 + 0.008], x90, 14)];
+    case "avar": case "ballistic": { // full-length precision tube + turrets + sunshade
+      const extra: Geo[] = [
+        cyl(t.r * 1.16, t.r * 1.05, 0.04, GUN_DARK, [0, cy, zc - t.len / 2 - 0.014], x90, 14), // sunshade
+        cyl(0.013, 0.013, 0.018, GUN_DARK, [0, cy + t.r + 0.006, zc - 0.03], undefined, 10), // elevation turret
+        cyl(0.011, 0.011, 0.016, GUN_DARK, [t.r + 0.006, cy, zc - 0.03], [0, 0, Math.PI / 2], 10), // windage
+        cyl(0.012, 0.012, 0.014, GUN_METAL, [-t.r - 0.005, cy, zc + 0.03], [0, 0, Math.PI / 2], 10), // parallax dial
+      ];
+      if (optic === "ballistic") extra.push(box(0.034, 0.026, 0.09, GUN_METAL, [0, cy + t.r + 0.014, zc - t.len * 0.28])); // rangefinder box
+      return [mount, ...tubeGeo, ...extra];
+    }
+    default:
+      return [mount, ...tubeGeo];
+  }
 }
 
 const gunCache = new Map<string, Geo>();
@@ -290,17 +352,7 @@ export function gunGeometry(id: WeaponId, optic: OpticId = "iron", bare = false,
   const irons = optic === "iron";
   const top: Geo[] = irons ? [] : foldedBuis(sight.railY, sight.opticZ - 0.035, sight.opticZ + 0.035);
   if (!bare && !irons) {
-    if ((id === "sniper" || id === "hdr50") && optic === "8x") {
-      top.push(
-        cyl(0.037, 0.037, 0.28, GUN_DARK, [0, 0.125, 0.02], x90, 10),
-        cyl(0.05, 0.045, 0.07, GUN_DARK, [0, 0.125, 0.18], x90, 10),
-        cyl(0.046, 0.042, 0.06, GUN_DARK, [0, 0.125, -0.13], x90, 10),
-        box(0.025, 0.05, 0.03, GUN_DARK, [0, 0.08, -0.06]),
-        box(0.025, 0.05, 0.03, GUN_DARK, [0, 0.08, 0.1]),
-      );
-    } else {
-      top.push(...opticHousing(sight.railY, sight.opticZ, optic));
-    }
+    top.push(...opticHousing(sight.railY, sight.opticZ, optic));
   }
   if (id === "rifle") {
     g = merge([
@@ -873,13 +925,31 @@ export function gunParts(id: WeaponId, optic: OpticId): WeaponParts {
 }
 
 /**
- * First-person hollow optic: open-ended tube + slim bezel rings + tinted lens
- * + glowing reticle quad, with the sightAnchor dead-centre in the lens. The
- * group origin sits on the weapon's rail top; the returned anchor (in the
- * group's local space) is what local.ts centres on screen at the optic's
- * eye relief. Iron returns an empty group anchored at the front-post tip.
+ * First-person hollow optic: open-ended tube / open frame + bezel rings +
+ * tinted lens + glowing reticle quad, with the sightAnchor dead-centre in
+ * the lens. The group origin sits on the weapon's rail top; the returned
+ * anchor (in the group's local space) is what local.ts centres on screen
+ * at the optic's eye relief. Iron returns an empty group anchored at the
+ * front-post tip. Dual-mode optics also return an altAnchor and/or an
+ * animated part (canted mini-sight anchor, flip-magnifier pivot, thermal
+ * screen mesh) for local.ts to drive.
  */
-export function buildOptic(id: WeaponId, optic: OpticId): { group: THREE.Group; sightAnchor: THREE.Object3D } {
+export interface BuiltOptic {
+  group: THREE.Group;
+  sightAnchor: THREE.Object3D;
+  /** toggled-mode anchor (canted dot); absent when both modes share the axis */
+  altAnchor?: THREE.Object3D;
+  /** flip-magnifier pivot group (rotated by local.ts during the flip) */
+  flipPivot?: THREE.Group;
+  /** magnified-mode reticle quad (flip hybrid); hidden until flipped in */
+  hiReticle?: THREE.Mesh;
+  /** primary reticle quad (flip hybrid low mode) */
+  loReticle?: THREE.Mesh;
+  /** thermal screen glass (htherm); material tint swaps with thermal state */
+  screenMesh?: THREE.Mesh;
+}
+
+export function buildOptic(id: WeaponId, optic: OpticId, reticleStyle = 0, dotColor = "255,64,40"): BuiltOptic {
   const group = new THREE.Group();
   const sight = GUN_SIGHTS[id];
   const sightAnchor = new THREE.Object3D();
@@ -893,52 +963,237 @@ export function buildOptic(id: WeaponId, optic: OpticId): { group: THREE.Group; 
   group.position.set(0, sight.railY, sight.opticZ);
   const housingMat = new THREE.MeshStandardMaterial({ color: 0x1b1e22, roughness: 0.45, metalness: 0.65 });
   const rimMat = new THREE.MeshStandardMaterial({ color: 0x2a2f36, roughness: 0.35, metalness: 0.75 });
-  // rail riser (never reaches the lens centre)
+  const darkMat = new THREE.MeshStandardMaterial({ color: 0x15181c, roughness: 0.5, metalness: 0.6, side: THREE.DoubleSide });
+  const rubberMat = new THREE.MeshStandardMaterial({ color: 0x101114, roughness: 0.9, metalness: 0.1 });
   const mountH = Math.max(0.008, cy - t.r * 0.35);
   const mount = new THREE.Mesh(new THREE.BoxGeometry(0.026, mountH, Math.min(0.075, t.len * 0.55)), housingMat);
   mount.position.set(0, mountH / 2, 0);
   group.add(mount);
-  // hollow outer tube: open-ended + DoubleSide so the inner wall renders dark — never a solid cap
-  const tube = new THREE.Mesh(
-    new THREE.CylinderGeometry(t.r, t.r * 0.96, t.len, 20, 1, true),
-    new THREE.MeshStandardMaterial({ color: 0x15181c, roughness: 0.5, metalness: 0.6, side: THREE.DoubleSide }),
-  );
-  tube.rotation.x = Math.PI / 2;
-  tube.position.set(0, cy, 0);
-  group.add(tube);
-  // slim front/rear bezel rings give the crisp circular optic rim
-  const rearRing = new THREE.Mesh(new THREE.TorusGeometry(t.r, 0.0032, 8, 24), rimMat);
-  rearRing.position.set(0, cy, t.len / 2);
-  const frontRing = new THREE.Mesh(new THREE.TorusGeometry(t.r * 0.96, 0.003, 8, 24), rimMat);
-  frontRing.position.set(0, cy, -t.len / 2);
-  group.add(rearRing, frontRing);
-  // lightly tinted clear lens glass
-  const lens = new THREE.Mesh(
-    new THREE.CircleGeometry(t.r * 0.94, 24),
-    new THREE.MeshBasicMaterial({ color: 0x9fd0ff, transparent: true, opacity: 0.1, depthWrite: false, side: THREE.DoubleSide }),
-  );
-  lens.position.set(0, cy, -t.len * 0.16);
-  lens.renderOrder = 5;
-  group.add(lens);
-  // glowing reticle centred exactly on the anchor
-  const retKind = optic === "reddot" ? "dot" : optic === "holo" ? "holo" : optic === "2x" ? "2x" : "mil";
-  const reticle = new THREE.Mesh(
-    new THREE.PlaneGeometry(t.r * 1.85, t.r * 1.85),
-    new THREE.MeshBasicMaterial({
-      map: Tex.reticleTexture(retKind),
-      transparent: true,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      side: THREE.DoubleSide,
-    }),
-  );
-  reticle.rotation.y = Math.PI;
-  reticle.position.set(0, cy, -t.len * 0.1);
-  reticle.renderOrder = 6;
-  group.add(reticle);
+
+  const out: BuiltOptic = { group, sightAnchor };
+  const retKind = OPTICS[optic].retKind;
+  const addBox = (w: number, h: number, d: number, mat: THREE.Material, x: number, y: number, z: number) => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+    m.position.set(x, y, z);
+    group.add(m);
+    return m;
+  };
+  const addTube = (r: number, len: number, x: number, y: number, z: number, parent: THREE.Object3D = group) => {
+    const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r * 0.96, len, 20, 1, true), darkMat);
+    m.rotation.x = Math.PI / 2;
+    m.position.set(x, y, z);
+    parent.add(m);
+    return m;
+  };
+  const addRing = (r: number, x: number, y: number, z: number, parent: THREE.Object3D = group) => {
+    const m = new THREE.Mesh(new THREE.TorusGeometry(r, 0.0032, 8, 24), rimMat);
+    m.position.set(x, y, z);
+    parent.add(m);
+    return m;
+  };
+  const addLens = (r: number, z: number, tint = 0x9fd0ff, opacity = 0.1) => {
+    const m = new THREE.Mesh(
+      new THREE.CircleGeometry(r * 0.94, 24),
+      new THREE.MeshBasicMaterial({ color: tint, transparent: true, opacity, depthWrite: false, side: THREE.DoubleSide }),
+    );
+    m.position.set(0, cy, z);
+    m.renderOrder = 5;
+    group.add(m);
+    return m;
+  };
+  const addReticle = (kind: string, size: number, z: number, parent: THREE.Object3D = group, y = cy) => {
+    const m = new THREE.Mesh(
+      new THREE.PlaneGeometry(size, size),
+      new THREE.MeshBasicMaterial({
+        map: Tex.reticleTexture(kind, reticleStyle, dotColor),
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+      }),
+    );
+    m.rotation.y = Math.PI;
+    m.position.set(0, y, z);
+    m.renderOrder = 6;
+    parent.add(m);
+    return m;
+  };
+  const addTurret = (x: number, y: number, z: number, rx: number, rz: number, r = 0.01) => {
+    const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, 0.014, 12), housingMat);
+    m.rotation.set(rx, 0, rz);
+    m.position.set(x, y, z);
+    group.add(m);
+    return m;
+  };
+
+  switch (optic) {
+    case "micro": { // open arched frame + crystal pane + crisp dot
+      addBox(0.005, t.r * 1.75, t.len, housingMat, t.r, cy, 0);
+      addBox(0.005, t.r * 1.75, t.len, housingMat, -t.r, cy, 0);
+      addBox(t.r * 2.1, 0.006, t.len, housingMat, 0, cy + t.r * 0.88, 0);
+      addBox(t.r * 2.1, 0.007, t.len * 0.8, housingMat, 0, cy - t.r * 0.8, 0);
+      addLens(t.r * 0.92, -t.len * 0.1, 0xbfe0ff, 0.07);
+      addReticle(retKind, t.r * 1.85, -t.len * 0.05);
+      break;
+    }
+    case "tube": { // closed cylinder + turrets, tinted lens
+      addTube(t.r, t.len, 0, cy, 0);
+      addRing(t.r, 0, cy, t.len / 2);
+      addRing(t.r * 0.96, 0, cy, -t.len / 2);
+      addTurret(t.r + 0.005, cy, 0, 0, Math.PI / 2);
+      addTurret(0, cy + t.r + 0.004, 0, 0, 0);
+      addLens(t.r * 0.94, -t.len * 0.16, 0x8fb8d8, 0.13);
+      addReticle(retKind, t.r * 1.85, -t.len * 0.1);
+      break;
+    }
+    case "holo": case "flip": { // rugged box shroud; flip adds rear magnifier on a side pivot
+      const w = t.r * 2.1, h = t.r * 1.9;
+      addBox(w, 0.007, t.len, housingMat, 0, cy + h / 2, 0);
+      addBox(w, 0.007, t.len, housingMat, 0, cy - h / 2, 0);
+      addBox(0.007, h, t.len, housingMat, w / 2, cy, 0);
+      addBox(0.007, h, t.len, housingMat, -w / 2, cy, 0);
+      addBox(w * 0.55, 0.013, t.len * 0.5, rimMat, w * 0.22, cy + h / 2 + 0.008, 0); // battery hood
+      addLens(t.r * 0.95, -t.len * 0.18, 0xa8d4ff, 0.08);
+      const lo = addReticle(retKind, t.r * 1.9, -t.len * 0.08);
+      if (optic === "flip") {
+        out.loReticle = lo;
+        const pivot = new THREE.Group();
+        pivot.position.set(-0.052, cy, t.len / 2 + 0.012); // screen-right rear hinge (gun -X)
+        group.add(pivot);
+        out.flipPivot = pivot;
+        const magTube = addTube(0.021, 0.07, 0.052, 0, 0.035, pivot);
+        magTube.position.set(0.052, 0, 0.035);
+        const magLens = new THREE.Mesh(
+          new THREE.CircleGeometry(0.019, 20),
+          new THREE.MeshBasicMaterial({ color: 0x9fd0ff, transparent: true, opacity: 0.1, depthWrite: false, side: THREE.DoubleSide }),
+        );
+        magLens.position.set(0.052, 0, 0.012);
+        magLens.renderOrder = 5;
+        pivot.add(magLens);
+        const hi = new THREE.Mesh(
+          new THREE.PlaneGeometry(0.04, 0.04),
+          new THREE.MeshBasicMaterial({ map: Tex.reticleTexture("mil", reticleStyle, dotColor), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide }),
+        );
+        hi.rotation.y = Math.PI;
+        hi.position.set(0.052, 0, 0.02);
+        hi.renderOrder = 6;
+        hi.visible = false;
+        pivot.add(hi);
+        out.hiReticle = hi;
+      }
+      break;
+    }
+    case "eagle": { // prism scope: beveled hood over a hollow tube, chevron reticle
+      addTube(t.r, t.len, 0, cy, 0);
+      addRing(t.r, 0, cy, t.len / 2);
+      addRing(t.r * 0.96, 0, cy, -t.len / 2);
+      addBox(0.042, 0.02, t.len * 0.62, housingMat, 0, cy + t.r * 0.62, 0.01);
+      addTurret(0, cy + t.r + 0.005, -0.02, 0, 0, 0.011);
+      addTurret(t.r + 0.005, cy, -0.02, 0, Math.PI / 2, 0.011);
+      addLens(t.r * 0.94, -t.len * 0.16);
+      addReticle(retKind, t.r * 1.85, -t.len * 0.1);
+      break;
+    }
+    case "vkl": case "canted": { // long tube, rubber eye-cup, turrets (+ canted mini dot)
+      addTube(t.r, t.len, 0, cy, 0);
+      addRing(t.r, 0, cy, -t.len / 2);
+      const cup = new THREE.Mesh(new THREE.CylinderGeometry(t.r * 1.18, t.r * 1.02, 0.028, 20, 1, true), rubberMat);
+      cup.rotation.x = Math.PI / 2;
+      cup.position.set(0, cy, t.len / 2 + 0.012);
+      group.add(cup);
+      addTurret(0, cy + t.r + 0.005, -0.01, 0, 0, 0.012);
+      addTurret(t.r + 0.006, cy, -0.01, 0, Math.PI / 2, 0.012);
+      addLens(t.r * 0.94, -t.len * 0.18, 0x9fc4e8, 0.12);
+      addReticle(retKind, t.r * 1.85, -t.len * 0.12);
+      if (optic === "canted") {
+        // 45° rail mini-reflex on the gun's right flank (+X gun space)
+        const mx = 0.048, my = cy - 0.002, mz = 0.01;
+        addBox(0.006, 0.034, 0.03, housingMat, mx + 0.016, my, mz);
+        addBox(0.006, 0.03, 0.03, housingMat, mx - 0.002, my - 0.002, mz);
+        addBox(0.036, 0.006, 0.03, housingMat, mx + 0.007, my + 0.017, mz);
+        addBox(0.04, 0.005, 0.034, rimMat, mx + 0.007, my - 0.016, mz);
+        addBox(0.03, 0.02, 0.01, housingMat, mx + 0.007, my - 0.028, mz); // 45° riser foot on the rail cheek
+        const dot = new THREE.Mesh(
+          new THREE.PlaneGeometry(0.034, 0.034),
+          new THREE.MeshBasicMaterial({ map: Tex.reticleTexture("dot", reticleStyle, dotColor), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide }),
+        );
+        dot.rotation.y = Math.PI;
+        dot.position.set(mx + 0.007, my, mz - 0.004);
+        dot.renderOrder = 6;
+        group.add(dot);
+        const alt = new THREE.Object3D();
+        alt.position.set(mx + 0.007, my, mz);
+        group.add(alt);
+        out.altAnchor = alt;
+      }
+      break;
+    }
+    case "htherm": { // rectangular thermal screen housing with a live glass pane
+      addBox(0.056, 0.052, 0.05, housingMat, 0, cy, 0);
+      addBox(0.06, 0.056, 0.008, rimMat, 0, cy, 0.024); // rear bezel
+      const screen = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.046, 0.042),
+        new THREE.MeshBasicMaterial({ color: 0x24333d, transparent: true, opacity: 0.92, side: THREE.DoubleSide }),
+      );
+      screen.position.set(0, cy, 0.029);
+      screen.renderOrder = 5;
+      group.add(screen);
+      out.screenMesh = screen;
+      addBox(0.02, 0.01, 0.03, rimMat, 0.02, cy + 0.031, 0); // top control pod
+      addTurret(0.031, cy, 0, 0, Math.PI / 2, 0.009);
+      addReticle(retKind, 0.05, 0.0315);
+      break;
+    }
+    case "atherm": { // hooded long-range thermal tube
+      addTube(t.r, t.len, 0, cy, 0);
+      addRing(t.r, 0, cy, -t.len / 2);
+      const hood = new THREE.Mesh(new THREE.CylinderGeometry(t.r * 1.22, t.r * 1.1, 0.04, 20, 1, true), darkMat);
+      hood.rotation.x = Math.PI / 2;
+      hood.position.set(0, cy, -t.len / 2 - 0.014);
+      group.add(hood);
+      const cup = new THREE.Mesh(new THREE.CylinderGeometry(t.r * 1.15, t.r * 1.02, 0.026, 20, 1, true), rubberMat);
+      cup.rotation.x = Math.PI / 2;
+      cup.position.set(0, cy, t.len / 2 + 0.01);
+      group.add(cup);
+      addTurret(0, cy + t.r + 0.006, -0.02, 0, 0, 0.013);
+      addLens(t.r * 0.94, -t.len * 0.18, 0xffc98a, 0.1);
+      addReticle(retKind, t.r * 1.85, -t.len * 0.12);
+      break;
+    }
+    case "avar": case "ballistic": { // full-length precision tube, turrets, sunshade (+ rangefinder box)
+      addTube(t.r, t.len, 0, cy, 0);
+      addRing(t.r, 0, cy, -t.len / 2);
+      const shade = new THREE.Mesh(new THREE.CylinderGeometry(t.r * 1.16, t.r * 1.05, 0.045, 20, 1, true), darkMat);
+      shade.rotation.x = Math.PI / 2;
+      shade.position.set(0, cy, -t.len / 2 - 0.016);
+      group.add(shade);
+      const cup = new THREE.Mesh(new THREE.CylinderGeometry(t.r * 1.12, t.r * 1.0, 0.024, 20, 1, true), rubberMat);
+      cup.rotation.x = Math.PI / 2;
+      cup.position.set(0, cy, t.len / 2 + 0.009);
+      group.add(cup);
+      addTurret(0, cy + t.r + 0.007, -0.03, 0, 0, 0.014);
+      addTurret(t.r + 0.007, cy, -0.03, 0, Math.PI / 2, 0.012);
+      addTurret(-t.r - 0.006, cy, 0.03, 0, Math.PI / 2, 0.013); // parallax dial
+      if (optic === "ballistic") {
+        addBox(0.034, 0.026, 0.09, rimMat, 0, cy + t.r + 0.015, -t.len * 0.28); // laser rangefinder crown box
+        addLens(t.r * 0.94, -t.len * 0.18, 0xbfe3c8, 0.1);
+      } else {
+        addLens(t.r * 0.94, -t.len * 0.18, 0x9fd0ff, 0.1);
+      }
+      addReticle(retKind, t.r * 1.85, -t.len * 0.12);
+      break;
+    }
+    default: { // generic hollow tube fallback
+      addTube(t.r, t.len, 0, cy, 0);
+      addRing(t.r, 0, cy, t.len / 2);
+      addRing(t.r * 0.96, 0, cy, -t.len / 2);
+      addLens(t.r * 0.94, -t.len * 0.16);
+      addReticle(retKind, t.r * 1.85, -t.len * 0.1);
+    }
+  }
   sightAnchor.position.set(0, cy, 0);
   group.add(sightAnchor);
-  return { group, sightAnchor };
+  return out;
 }
 
 export const characterMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82, metalness: 0.05 });
@@ -1238,8 +1493,8 @@ export function createSignalCanister() {
   return new THREE.Mesh(geo, characterMaterial);
 }
 
-export type LootType = "ammo" | "medkit" | "armor" | "helmet" | "frag" | "smoke" | "molotov" | "flash" | "plate" | "stim" | "gasmask" | "cash" | "trophy" | "knife" | "fieldup" | "scanner" | "selfrevive" | "strike" | "mortar" | "drone" | "loadout";
-export const LOOT_COLORS: Record<LootType, number> = { ammo: 0xf2b41e, medkit: 0xff4a4a, armor: 0x48a8ff, helmet: 0x8fe06a, frag: 0xff8a1f, smoke: 0xd8d8d8, molotov: 0xff7a2a, flash: 0xf2f2f2, plate: 0x6fb7ff, stim: 0x35e0ff, gasmask: 0xb8e62e, cash: 0x7dff6a, trophy: 0x53d8ff, knife: 0xffc23d, fieldup: 0x35d8f2, scanner: 0x35f2a0, selfrevive: 0x8fe06a, strike: 0xffb52e, mortar: 0xff7a2a, drone: 0x53d8ff, loadout: 0x35e8c8 };
+export type LootType = "ammo" | "medkit" | "armor" | "helmet" | "frag" | "smoke" | "molotov" | "flash" | "plate" | "stim" | "gasmask" | "cash" | "trophy" | "knife" | "fieldup" | "scanner" | "selfrevive" | "strike" | "mortar" | "drone" | "loadout" | "sticky" | "thermite" | "drill" | "c4" | "mine" | "stun" | "pulse" | "gas";
+export const LOOT_COLORS: Record<LootType, number> = { ammo: 0xf2b41e, medkit: 0xff4a4a, armor: 0x48a8ff, helmet: 0x8fe06a, frag: 0xff8a1f, smoke: 0xd8d8d8, molotov: 0xff7a2a, flash: 0xf2f2f2, plate: 0x6fb7ff, stim: 0x35e0ff, gasmask: 0xb8e62e, cash: 0x7dff6a, trophy: 0x53d8ff, knife: 0xffc23d, fieldup: 0x35d8f2, scanner: 0x35f2a0, selfrevive: 0x8fe06a, strike: 0xffb52e, mortar: 0xff7a2a, drone: 0x53d8ff, loadout: 0x35e8c8, sticky: 0xff8a2a, thermite: 0xffb52e, drill: 0xff5240, c4: 0x7dff6a, mine: 0xffb020, stun: 0x6fb7ff, pulse: 0xff7a2a, gas: 0xc8e62e };
 
 const lootCache = new Map<LootType, Geo>();
 const ringGeometry = new THREE.RingGeometry(0.46, 0.6, 28);
@@ -1688,6 +1943,50 @@ export function createLoot(type: LootType) {
         ball(0.14, body, [0.15, 0.16, 0.05]),
         box(0.06, 0.08, 0.06, 0x222222, [-0.12, 0.33, 0]),
         box(0.06, 0.08, 0.06, 0x222222, [0.15, 0.33, 0.05]),
+      ]);
+    } else if (type === "sticky") {
+      geo = merge([
+        box(0.24, 0.24, 0.09, 0xc96a1e, [-0.13, 0.18, 0]), box(0.25, 0.05, 0.1, 0x8a4a12, [-0.13, 0.3, 0]),
+        box(0.24, 0.24, 0.09, 0xc96a1e, [0.16, 0.18, 0.05]), box(0.25, 0.05, 0.1, 0x8a4a12, [0.16, 0.3, 0.05]),
+      ]);
+    } else if (type === "thermite") {
+      geo = merge([
+        cyl(0.045, 0.045, 0.44, 0x8a8f96, [-0.1, 0.14, 0], [0, 0, Math.PI / 2]),
+        cyl(0.055, 0.055, 0.08, 0xd8d8d8, [-0.3, 0.14, 0], [0, 0, Math.PI / 2]),
+        cyl(0.045, 0.045, 0.44, 0x7a7f86, [0.14, 0.2, 0.06], [0, 0, Math.PI / 2]),
+        cyl(0.055, 0.055, 0.08, 0xd8d8d8, [-0.06, 0.2, 0.06], [0, 0, Math.PI / 2]),
+      ]);
+    } else if (type === "drill") {
+      geo = merge([
+        cyl(0.075, 0.09, 0.26, 0x2e3138, [-0.13, 0.16, 0]), cyl(0.09, 0.09, 0.05, 0xc22e20, [-0.13, 0.05, 0]),
+        cyl(0.075, 0.09, 0.26, 0x2e3138, [0.16, 0.16, 0.05]), cyl(0.09, 0.09, 0.05, 0xc22e20, [0.16, 0.05, 0.05]),
+      ]);
+    } else if (type === "c4") {
+      geo = merge([
+        box(0.34, 0.12, 0.22, 0x3a3f36, [-0.14, 0.08, 0]), box(0.35, 0.03, 0.23, 0x2a2e26, [-0.14, 0.15, 0]),
+        box(0.34, 0.12, 0.22, 0x3a3f36, [0.18, 0.08, 0.06]), box(0.35, 0.03, 0.23, 0x2a2e26, [0.18, 0.15, 0.06]),
+        cyl(0.008, 0.008, 0.3, 0x222222, [-0.26, 0.3, -0.05], [0, 0, 0.3]),
+      ]);
+    } else if (type === "mine") {
+      geo = merge([
+        cyl(0.16, 0.18, 0.07, 0x33382c, [-0.15, 0.04, 0]), cyl(0.06, 0.06, 0.03, 0xffb020, [-0.15, 0.09, 0]),
+        cyl(0.16, 0.18, 0.07, 0x33382c, [0.18, 0.04, 0.06]), cyl(0.06, 0.06, 0.03, 0xffb020, [0.18, 0.09, 0.06]),
+      ]);
+    } else if (type === "stun") {
+      geo = merge([
+        cyl(0.08, 0.08, 0.34, 0x4a5560, [-0.12, 0.17, 0]), cyl(0.09, 0.09, 0.05, 0x22282e, [-0.12, 0.24, 0]),
+        cyl(0.08, 0.08, 0.34, 0x4a5560, [0.15, 0.17, 0.05]), cyl(0.09, 0.09, 0.05, 0x22282e, [0.15, 0.24, 0.05]),
+      ]);
+    } else if (type === "pulse") {
+      geo = merge([
+        box(0.22, 0.3, 0.1, 0x2c3438, [-0.13, 0.18, 0]), box(0.17, 0.22, 0.02, 0xff7a2a, [-0.13, 0.19, 0.06]),
+        box(0.22, 0.3, 0.1, 0x2c3438, [0.16, 0.18, 0.05]), box(0.17, 0.22, 0.02, 0xff7a2a, [0.16, 0.19, 0.11]),
+        cyl(0.008, 0.008, 0.24, 0x222222, [-0.04, 0.42, 0], [0, 0, -0.3]),
+      ]);
+    } else if (type === "gas") {
+      geo = merge([
+        cyl(0.085, 0.085, 0.32, 0xa8b545, [-0.12, 0.16, 0]), cyl(0.04, 0.04, 0.07, 0x2a2d30, [-0.12, 0.36, 0]),
+        cyl(0.085, 0.085, 0.32, 0xa8b545, [0.15, 0.16, 0.05]), cyl(0.04, 0.04, 0.07, 0x2a2d30, [0.15, 0.36, 0.05]),
       ]);
     } else {
       geo = merge([

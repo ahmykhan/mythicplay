@@ -3,7 +3,7 @@ import { Actor, CHUTE, FALL, GROUND, PLANE, ZIP, bodyHeight, descend, eyeHeight 
 import { PLANE_SPEED } from "./flight";
 import { PlateAnimation } from "./plateAnim";
 import type { AudioEngine } from "./audio";
-import { MAX_ARMOR, MOVE, OPTICS, PLATE_ARMOR, WEAPONS, ATTACHMENT_OPTIC, OPTIC_ATTACHMENT, damageAt, effectiveDef, opticLegal, WEAPON_ORDER, type BuyItemId, type LevelConfig, type OpticId, type OpticSlot, type WeaponAttachments, type WeaponDef, type WeaponId } from "./config";
+import { MAX_ARMOR, MOVE, OPTICS, OPTIC_ORDER, PLATE_ARMOR, WEAPONS, ATTACHMENT_OPTIC, OPTIC_ATTACHMENT, damageAt, effectiveDef, normalizeOpticSlot, opticLegal, WEAPON_ORDER, type BuyItemId, type LevelConfig, type OpticId, type OpticSlot, type WeaponAttachments, type WeaponDef, type WeaponId } from "./config";
 import type { Effects } from "./effects";
 import { gunSkinGeometry, type OutfitDef } from "./cosmetics";
 import { box, buildOptic, createBinoculars, createBioScanner, createKnifeHandViewmodel, createSignalCanister, createStimViewmodel, gunParts, merge, MUZZLE_Z, type BioScanner, type GunPart } from "./models";
@@ -14,12 +14,12 @@ import type { LootType } from "./models";
 import { loadoutSlots, type Loadout } from "./loadout";
 import { raycastTires, raycastVehicles, seatOccupant, type Vehicle } from "./vehicles";
 import type { Pickups } from "./pickups";
-import { ARC_SEGMENTS, simulateArc, type Knives } from "./props";
-import type { Nade, Perk, Req } from "./types";
+import { ARC_SEGMENTS, simulateArc, type Grenades, type Knives } from "./props";
+import type { LethalId, Nade, Perk, Req } from "./types";
 import { TAU, clamp, damp, lerp, rand, wrapAngle } from "./utils";
 import { WATER_Y, type World } from "./world";
 import { ZIP_GRAB_RANGE, balloonRayHit, zipDirAt, zipNearest, zipPointAt, zipRayHit, type ZipAnchor } from "./ziplines";
-import { AMMO_LOCAL, CAR_LENGTHS, LEVER_BRAKE, LEVER_HORN, fromCarLocal, trainCarLocal, type RailFrame, type TrainRig } from "./train";
+import { AMMO_LOCAL, CAR_LENGTHS, LEVER_BRAKE, LEVER_HORN, collideTrainWalls, fromCarLocal, trainCarLocal, type RailFrame, type TrainRig } from "./train";
 
 const HEAL_TIME = 2.8;
 const SLIDE_CD = 2.5;
@@ -50,6 +50,8 @@ export interface LocalDeps {
   train?: TrainRig;
   /** world throwing-knife simulation (silent walk-over recovery) */
   knives?: Knives;
+  /** world grenade simulation (throw-back snatch, C4 count, gid allocation) */
+  grenades?: Grenades;
   /** Munitions Crate id at a bullet endpoint (-1 = none; host owns crate HP) */
   crateAt?: (x: number, y: number, z: number) => number;
   /** SURGE REDEPLOY: aerial spectate centre while the countdown runs */
@@ -66,6 +68,10 @@ export interface LocalFrame {
   blocked: boolean;
   autoFire: boolean;
   sensitivity: number;
+  /** reticle artwork style 0..3 (Settings) */
+  reticleStyle: number;
+  /** micro dot colour pick (Settings) */
+  dotColor: "red" | "cyan" | "green";
   /** stage-1 cargo-bay cinematic camera pose (null = normal camera rig) */
   infilCam: { pos: THREE.Vector3; look: THREE.Vector3 } | null;
 }
@@ -177,13 +183,83 @@ export function reloadPose(style: WeaponDef["reloadStyle"], p: number): ReloadPo
   }
 }
 
+/** Tactical-slot throwable kinds (everything else projectile-like is a Lethal). */
+function isTacKind(kind: Nade): boolean {
+  return kind === "smoke" || kind === "stun" || kind === "flash" || kind === "pulse" || kind === "gas";
+}
+
+function lam(color: number) {
+  return new THREE.MeshLambertMaterial({ color });
+}
+function led(color: number) {
+  return new THREE.MeshBasicMaterial({ color });
+}
+
 /** Throwable prop riding the left glove while a throw is held/wind-up. */
-function buildHandNade() {
+function buildHandProp(kind: string) {
   const g = new THREE.Group();
-  const body = new THREE.Mesh(new THREE.SphereGeometry(0.032, 10, 8), new THREE.MeshLambertMaterial({ color: 0x3d4a2a }));
-  const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.013, 0.025, 8), new THREE.MeshLambertMaterial({ color: 0x222222 }));
-  cap.position.y = 0.04;
-  g.add(body, cap);
+  const add = (mesh: THREE.Mesh, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) => {
+    mesh.position.set(x, y, z);
+    mesh.rotation.set(rx, ry, rz);
+    g.add(mesh);
+    return mesh;
+  };
+  switch (kind) {
+    case "sticky":
+      add(new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.075, 0.032), lam(0xc96a1e)));
+      add(new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.014, 0.006), led(0xff3b30)), 0.02, 0.02, 0.02);
+      break;
+    case "thermite":
+      add(new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.17, 8), lam(0x8a8f96)), 0, 0, -0.02, 0, 0, Math.PI / 2);
+      add(new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.017, 0.03, 8), lam(0xd8d8d8)), -0.07, 0, -0.02, 0, 0, Math.PI / 2);
+      break;
+    case "drill":
+      add(new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.03, 0.07, 8), lam(0x2e3138)), 0, 0, -0.01);
+      add(new THREE.Mesh(new THREE.ConeGeometry(0.02, 0.05, 8), lam(0x9aa0a8)), 0, 0.055, -0.01);
+      add(new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.012, 0.008), led(0xff3b30)), 0.018, 0.02, 0.02);
+      break;
+    case "c4":
+      add(new THREE.Mesh(new THREE.BoxGeometry(0.115, 0.04, 0.075), lam(0x3a3f36)));
+      add(new THREE.Mesh(new THREE.CylinderGeometry(0.002, 0.002, 0.09, 4), lam(0x222222)), -0.04, 0.055, -0.02, 0, 0, 0.35);
+      add(new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.012, 0.006), led(0x53ff5e)), 0.04, 0.012, 0.04);
+      break;
+    case "mine":
+      add(new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.055, 0.022, 12), lam(0x33382c)));
+      add(new THREE.Mesh(new THREE.BoxGeometry(0.01, 0.008, 0.01), led(0xffb52e)), 0.03, 0.014, 0);
+      break;
+    case "molotov":
+      add(new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.032, 0.11, 10), lam(0x9a5a1e)), 0, -0.01, 0);
+      add(new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.02, 0.05, 8), lam(0x9a5a1e)), 0, 0.07, 0);
+      add(new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.012, 0.045, 6), lam(0xd8d0b8)), 0, 0.11, 0);
+      break;
+    case "smoke":
+    case "gas":
+      add(new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.095, 10), lam(kind === "gas" ? 0xa8b545 : 0x8d949c)));
+      add(new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.02, 8), lam(0x2a2d30)), 0, 0.058, 0);
+      break;
+    case "stun":
+      add(new THREE.Mesh(new THREE.CylinderGeometry(0.027, 0.027, 0.1, 10), lam(0x4a5560)));
+      add(new THREE.Mesh(new THREE.TorusGeometry(0.028, 0.006, 6, 14), lam(0x22282e)), 0, 0.025, 0, Math.PI / 2);
+      add(new THREE.Mesh(new THREE.TorusGeometry(0.028, 0.006, 6, 14), lam(0x22282e)), 0, -0.025, 0, Math.PI / 2);
+      break;
+    case "flash":
+      add(new THREE.Mesh(new THREE.CylinderGeometry(0.027, 0.027, 0.1, 10), lam(0xb9bfc4)));
+      add(new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.013, 0.02, 8), lam(0x555b60)), 0, 0.06, 0);
+      break;
+    case "pulse":
+      add(new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.1, 0.035), lam(0x2c3438)));
+      add(new THREE.Mesh(new THREE.PlaneGeometry(0.05, 0.06), led(0xff7a2a)), 0, 0.005, 0.019);
+      add(new THREE.Mesh(new THREE.CylinderGeometry(0.002, 0.002, 0.07, 4), lam(0x222222)), 0.025, 0.08, 0, 0, 0, -0.3);
+      break;
+    default: // frag + anything else: olive sphere with a fuse cap
+      add(new THREE.Mesh(new THREE.SphereGeometry(0.032, 10, 8), lam(0x3d4a2a)));
+      add(new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.013, 0.025, 8), lam(0x222222)), 0, 0.04, 0);
+  }
+  return g;
+}
+
+function buildHandNade() {
+  const g = buildHandProp("frag");
   g.position.set(0, -0.045, -0.055);
   g.rotation.x = 0.5;
   return g;
@@ -205,10 +281,18 @@ export class LocalPlayer {
   reserve: Record<WeaponId, number>;
   medkits: number;
   plates = 2;
-  frags = 0;
-  smokes = 0;
-  molotovs = 0;
-  flashes = 0;
+  /** pooled Lethal-slot count (frag/sticky/thermite/drill/c4/mine/molotov) */
+  lethalCount = 0;
+  /** pooled Tactical-slot count (smoke/stun/flash/pulse/gas) */
+  tacticalCount = 0;
+  /** HUD: frag cook progress 0..1 across the 4.0 s fuse while primed */
+  cookK = 0;
+  /** HUD: a live enemy frag is inside throw-back range this frame */
+  throwBackActive = false;
+  /** HUD: combat-stim edge flash 0..1 (decays after the jab) */
+  stimFlashK = 0;
+  /** HUD: tear-gas vision interference 0..1 while exposed */
+  gasVisionK = 0;
   heal = -1;
   plateT = -1;
   plateFlashT = 0;
@@ -234,6 +318,9 @@ export class LocalPlayer {
   uavCharges = 1;
   private stimAnimT = 0;
   private stimApplied = false;
+  private stimHealT = 0;
+  private lastFTapT = -9;
+  private coughT = 0;
   /** silent plate timer while driving (consumables work in-vehicle, FPP viewmodels stay hidden in TPP) */
   private plateDriveT = 0;
   private prevVehSpeed = 0;
@@ -284,7 +371,7 @@ export class LocalPlayer {
   /** sprint key was already held when the current reload began (rising-edge sprint cancel) */
   private reloadSprintHeld = false;
   /** throwable hold-to-aim state (null when not holding the throw key) */
-  private throwHold: { kind: Nade; action: Action; t: number } | null = null;
+  private throwHold: { kind: Nade; action: Action; t: number; cookSec: number } | null = null;
   private throwHoldK = 0;
   /* Bio-Scanner (tactical device): raised/lowered tablet, battery, pulse cycle */
   /** last auto-opened door + time (approach trigger debounce) */
@@ -410,8 +497,32 @@ export class LocalPlayer {
   /** ladder climb staging point (just outside the wall face) + active flag */
   private readonly mantleMid = new THREE.Vector3();
   private ladderClimb = false;
+  private ladderRung = -1;
   private breathT = 0;
   private breathCd = 0;
+  // optic dual-mode state (reset on ADS exit / swap / vehicle / death)
+  private cantOn = false;
+  private cantK = 0;
+  private flipOn = false;
+  private flipK = 0;
+  private varHi = false;
+  private varK = 0;
+  private thermalMode = 0; // 0 off · 1 orange-hot · 2 white-hot (atherm only)
+  private rangeLive = -1;
+  private rangeLocked = -1;
+  private rangeTickT = 0;
+  private shadowX = 0;
+  private shadowY = 0;
+  private retStyle = 0;
+  private dotColorName: "red" | "cyan" | "green" = "red";
+  private opticFlipPivot: THREE.Group | null = null;
+  private opticHiReticle: THREE.Mesh | null = null;
+  private opticLoReticle: THREE.Mesh | null = null;
+  private opticScreen: THREE.Mesh | null = null;
+  private readonly adsAnchorAlt = new THREE.Vector3();
+  private hasAltAnchor = false;
+  private readonly rangeStart = new THREE.Vector3();
+  private readonly rangeDir = new THREE.Vector3();
   private landDip = 0;
   /** movement slowdown right after a hard landing, decaying over ~0.6s */
   private stagger = 0;
@@ -523,8 +634,8 @@ export class LocalPlayer {
     this.slots = loadoutSlots(loadout, sandboxGuns);
     this.attachments = {} as Record<WeaponId, { optic: OpticSlot; muzzle: "standard" | "suppressor" | "compensator"; mag: "standard" | "extended_mag" | "fast_hands" }>;
     for (const id of WEAPON_ORDER) {
-      const att = { ...loadout.attachments[id] };
-      if (!opticLegal(WEAPONS[id], att.optic)) att.optic = "reflex";
+      const att = { ...loadout.attachments[id], optic: normalizeOpticSlot(loadout.attachments[id].optic) };
+      if (!opticLegal(WEAPONS[id], att.optic)) att.optic = "micro";
       this.attachments[id] = att;
     }
     this.optics = {} as Record<WeaponId, OpticId>;
@@ -539,15 +650,13 @@ export class LocalPlayer {
       this.mag[id] = Math.min(cap, Math.max(this.mag[id], WEAPONS[id].mag));
     }
     this.medkits = campaign ? cfg.bonus.medkits : 2;
-    const grantNade = (kind: Nade, base: number) => {
-      if (kind === "frag") this.frags += base;
-      else if (kind === "smoke") this.smokes += base;
-      else if (kind === "molotov") this.molotovs += base;
-      else if (kind === "knife") this.knives = Math.min(2, this.knives + base);
-      else this.flashes += base;
+    const grantLethal = (kind: LethalId, base: number) => {
+      if (kind === "knife") this.knives = Math.min(2, this.knives + base);
+      else this.lethalCount += base;
     };
-    grantNade(loadout.lethal, 2);
-    if (loadout.tactical !== "scanner") grantNade(loadout.tactical, 1);
+    grantLethal(loadout.lethal, 2);
+    if (loadout.tactical === "stim") this.stims = Math.max(this.stims, 2); // Combat Stim carries 2
+    else if (loadout.tactical !== "scanner") this.tacticalCount += 1;
 
     // cosmetics: outfit on the third-person soldier, gun skin on both gun models
     if (cosmetics) {
@@ -632,9 +741,18 @@ export class LocalPlayer {
       });
       this.opticGroup = null;
     }
-    const built = buildOptic(id, optic);
+    const dotRgb = this.dotColorName === "cyan" ? "64,220,255" : this.dotColorName === "green" ? "90,255,140" : "255,64,40";
+    const built = buildOptic(id, optic, this.retStyle, dotRgb);
     this.opticGroup = built.group;
     this.viewGun.add(built.group);
+    this.opticFlipPivot = built.flipPivot ?? null;
+    this.opticHiReticle = built.hiReticle ?? null;
+    this.opticLoReticle = built.loReticle ?? null;
+    this.opticScreen = built.screenMesh ?? null;
+    this.hasAltAnchor = !!built.altAnchor;
+    if (built.altAnchor) this.adsAnchorAlt.copy(built.group.position).add(built.altAnchor.position);
+    this.resetOpticModes();
+    if (this.opticFlipPivot) this.opticFlipPivot.rotation.z = 0;
     // articulated parts (mag/bolt/pump/slide) animated for reloads and cycling
     for (const m of [this.magMesh, this.boltMesh, this.pumpMesh, this.slideMesh]) {
       if (m) this.viewGun.remove(m);
@@ -836,21 +954,23 @@ export class LocalPlayer {
       this.plates = Math.min(8, this.plates + 1);
       return "+1 ARMOR PLATE";
     }
-    if (loot === "frag") {
-      this.frags = Math.min(5, this.frags + 2);
-      return "+2 FRAG GRENADES";
+    const lethalLoot: Partial<Record<LootType, [string, number]>> = {
+      frag: ["FRAG GRENADES", 2], sticky: ["STICKY CHARGE", 1], thermite: ["THERMITE ROD", 1],
+      drill: ["BREACH DRILL", 1], c4: ["REMOTE C4", 1], mine: ["SPRING MINE", 1], molotov: ["MOLOTOVS", 2],
+    };
+    const ll = lethalLoot[loot];
+    if (ll) {
+      this.lethalCount = Math.min(4, this.lethalCount + ll[1]);
+      return `+${ll[1]} ${ll[0]}`;
     }
-    if (loot === "smoke") {
-      this.smokes = Math.min(5, this.smokes + 2);
-      return "+2 SMOKE GRENADES";
-    }
-    if (loot === "molotov") {
-      this.molotovs = Math.min(5, this.molotovs + 2);
-      return "+2 MOLOTOVS";
-    }
-    if (loot === "flash") {
-      this.flashes = Math.min(5, this.flashes + 2);
-      return "+2 FLASHBANGS";
+    const tacLoot: Partial<Record<LootType, [string, number]>> = {
+      smoke: ["SMOKE GRENADES", 2], flash: ["FLASHBANGS", 2], stun: ["STUN GRENADE", 1],
+      pulse: ["PULSE SCAN", 1], gas: ["TEAR GAS", 1],
+    };
+    const tl = tacLoot[loot];
+    if (tl) {
+      this.tacticalCount = Math.min(4, this.tacticalCount + tl[1]);
+      return `+${tl[1]} ${tl[0]}`;
     }
     if (loot === "knife") {
       this.knives = Math.min(2, this.knives + 1);
@@ -909,7 +1029,8 @@ export class LocalPlayer {
    *  slot with its attachments; the old gun is already lying on the floor. */
   equipGroundWeapon(w: WeaponId, atts: WeaponAttachments) {
     const att = { ...atts };
-    if (!opticLegal(WEAPONS[w], att.optic)) att.optic = "reflex";
+    att.optic = normalizeOpticSlot(att.optic);
+    if (!opticLegal(WEAPONS[w], att.optic)) att.optic = "micro";
     this.attachments[w] = att;
     this.optics[w] = ATTACHMENT_OPTIC[att.optic];
     const idx = Math.max(0, this.slots.indexOf(this.me.weapon));
@@ -938,7 +1059,7 @@ export class LocalPlayer {
   /** Cycle this weapon's fitting through the Gunsmith optics legal for its class. */
   private cycleOptic() {
     const me = this.me;
-    const legal: OpticSlot[] = (["iron", "reflex", "optic2x", "scope4x", "sniper8x"] as OpticSlot[]).filter((o) => opticLegal(WEAPONS[me.weapon], o));
+    const legal: OpticSlot[] = OPTIC_ORDER.filter((o) => opticLegal(WEAPONS[me.weapon], o));
     const cur = this.attachments[me.weapon].optic;
     const nextSlot = legal[(legal.indexOf(cur) + 1) % legal.length];
     this.attachments[me.weapon] = { ...this.attachments[me.weapon], optic: nextSlot };
@@ -993,28 +1114,24 @@ export class LocalPlayer {
     this.perk = next.perk;
     this.slots = loadoutSlots(next, false);
     for (const id of WEAPON_ORDER) {
-      const att = { ...next.attachments[id] };
-      if (!opticLegal(WEAPONS[id], att.optic)) att.optic = "reflex";
+      const att = { ...next.attachments[id], optic: normalizeOpticSlot(next.attachments[id].optic) };
+      if (!opticLegal(WEAPONS[id], att.optic)) att.optic = "micro";
       this.attachments[id] = att;
       this.optics[id] = ATTACHMENT_OPTIC[att.optic];
       this.reserve[id] = WEAPONS[id].maxReserve;
       this.mag[id] = this.effDef(id).mag;
     }
     me.weapon = next.primary;
-    this.frags = 0;
-    this.smokes = 0;
-    this.molotovs = 0;
-    this.flashes = 0;
+    this.lethalCount = 0;
+    this.tacticalCount = 0;
     this.knives = 0;
-    const grantNade = (kind: Nade, base: number) => {
-      if (kind === "frag") this.frags += base;
-      else if (kind === "smoke") this.smokes += base;
-      else if (kind === "molotov") this.molotovs += base;
-      else if (kind === "knife") this.knives = Math.min(2, this.knives + base);
-      else this.flashes += base;
+    const grantLethal = (kind: LethalId, base: number) => {
+      if (kind === "knife") this.knives = Math.min(2, this.knives + base);
+      else this.lethalCount += base;
     };
-    grantNade(next.lethal, 2);
-    if (next.tactical !== "scanner") grantNade(next.tactical, 1);
+    grantLethal(next.lethal, 2);
+    if (next.tactical === "stim") this.stims = Math.max(this.stims, 2);
+    else if (next.tactical !== "scanner") this.tacticalCount += 1;
     this.reloadT = 0;
     this.throwT = 0;
     this.switchT = 0.24;
@@ -1032,10 +1149,8 @@ export class LocalPlayer {
     }
     this.medkits = Math.min(6, this.medkits + 3);
     this.plates = Math.min(8, this.plates + 3);
-    this.frags = 5;
-    this.smokes = 3;
-    this.molotovs = 3;
-    this.flashes = 3;
+    this.lethalCount = Math.max(this.lethalCount, 3);
+    this.tacticalCount = Math.max(this.tacticalCount, 2);
     this.knives = 2;
     this.reloadT = 0;
     this.d.audio.heal();
@@ -1056,10 +1171,8 @@ export class LocalPlayer {
     this.reserve[weapon] = this.effDef(weapon).maxReserve;
     this.plates = 0;
     this.medkits = 0;
-    this.frags = nade === "frag" ? 1 : 0;
-    this.flashes = nade === "flash" ? 1 : 0;
-    this.smokes = 0;
-    this.molotovs = 0;
+    this.lethalCount = nade === "frag" ? 1 : 0;
+    this.tacticalCount = nade === "flash" ? 1 : 0;
     this.knives = 0;
     this.applyViewWeapon(weapon);
   }
@@ -1132,10 +1245,8 @@ export class LocalPlayer {
           this.reserve[id] = this.effDef(id).maxReserve;
           this.mag[id] = this.effDef(id).mag;
         }
-        this.frags = 5;
-        this.smokes = 3;
-        this.molotovs = 3;
-        this.flashes = 3;
+        this.lethalCount = Math.max(this.lethalCount, 3);
+        this.tacticalCount = Math.max(this.tacticalCount, 2);
         this.knives = 2;
         return "MUNITIONS REFILLED";
       }
@@ -1174,6 +1285,11 @@ export class LocalPlayer {
     const { input } = this.d;
     const me = this.me;
     this.t += dt;
+    if (f.reticleStyle !== this.retStyle || f.dotColor !== this.dotColorName) {
+      this.retStyle = f.reticleStyle;
+      this.dotColorName = f.dotColor;
+      this.applyViewWeapon(me.weapon); // rebuild the hollow optic with the new reticle art
+    }
     this.updateSurvivalFeel(dt);
     if (!me.downed) this.selfReviveT = 0;
     this.updatePing();
@@ -1264,9 +1380,9 @@ export class LocalPlayer {
     const { input } = this.d;
     const look = input.takeLook();
     if (!this.me.alive || f.blocked) return;
-    const zoom = clamp(lerp(1, this.optic.sensMultiplier, this.aimT), 0.15, 1);
+    const zoom = clamp(lerp(1, this.sensNow(), this.aimT), 0.1, 1);
     const sticky = this.onTarget && input.lookSource !== "mouse" ? 0.65 : 1;
-    const sens = f.sensitivity * zoom * sticky;
+    const sens = f.sensitivity * zoom * sticky * (f.mt < this.me.stunUntil ? 0.35 : 1); // Stun Grenade -65% sens
     this.yaw -= look.x * 0.0023 * sens;
     this.pitch -= look.y * 0.002 * sens;
     const k = input.keyLook();
@@ -2169,8 +2285,9 @@ export class LocalPlayer {
       this.mantleFrom.copy(me.pos);
       this.mantleMid.set(lad.x + lad.nx * 0.55, lad.y1, lad.z + lad.nz * 0.55);
       this.mantleTo.set(lad.x - lad.nx * 0.95, lad.y1, lad.z - lad.nz * 0.95);
-      this.mantleArc = 0.3;
-      this.mantleT = Math.min(1.7, Math.max(0.45, (lad.y1 - me.pos.y) * 0.3));
+      this.mantleArc = 1.15; // arc clears the parapet while stepping over
+      this.ladderRung = -1;
+      this.mantleT = clamp((lad.y1 - me.pos.y) / 3.0, 0.6, 5.5); // ~3 m/s climb
       this.inspectT = 0;
       this.vy = 0;
       this.grounded = false;
@@ -2347,12 +2464,23 @@ export class LocalPlayer {
       this.mantleT -= dt;
       const k = smooth(clamp(1 - Math.max(0, this.mantleT) / this.mantleDur, 0, 1));
       if (this.ladderClimb) {
-        // rise vertically at the ladder line first, then step over the parapet
-        const ka = smooth(clamp(k / 0.3, 0, 1));
+        // phase A (k<0.62): move to the ladder line and rise the FULL height
+        // in 0.42 m rung steps (soft catch per rung + grip sound); only then
+        // phase B steps over the parapet — the old path cut diagonally
+        // through the parapet/wall because Y lagged the horizontal step-over
+        const ka = smooth(clamp(k / 0.62, 0, 1));
         const kx = smooth(clamp((k - 0.62) / 0.38, 0, 1));
         me.pos.x = lerp(lerp(this.mantleFrom.x, this.mantleMid.x, ka), this.mantleTo.x, kx);
         me.pos.z = lerp(lerp(this.mantleFrom.z, this.mantleMid.z, ka), this.mantleTo.z, kx);
-        me.pos.y = lerp(this.mantleFrom.y, this.mantleTo.y, k) + Math.sin(kx * Math.PI) * this.mantleArc;
+        const riseTotal = Math.max(0.01, this.mantleTo.y - this.mantleFrom.y);
+        const rungP = (ka * riseTotal) / 0.42;
+        const rungIdx = Math.floor(rungP);
+        if (rungIdx !== this.ladderRung) {
+          this.ladderRung = rungIdx;
+          if (rungIdx > 0 && this.mantleT > 0.1) this.d.audio.step(0.45);
+        }
+        const rungY = this.mantleFrom.y + (rungIdx + smooth(rungP - rungIdx)) * 0.42;
+        me.pos.y = Math.min(rungY, this.mantleTo.y) + Math.sin(kx * Math.PI) * this.mantleArc;
       } else {
         me.pos.lerpVectors(this.mantleFrom, this.mantleTo, k);
         me.pos.y += Math.sin(k * Math.PI) * this.mantleArc; // arc over the sill instead of clipping through it
@@ -2360,6 +2488,7 @@ export class LocalPlayer {
       me.speed = 0;
       if (this.mantleT <= 0) {
         this.ladderClimb = false;
+        this.ladderRung = -1;
         if (this.mantleDrop) {
           // window exit over a long drop: release into freefall (Space = chute)
           this.mantleDrop = false;
@@ -2442,7 +2571,11 @@ export class LocalPlayer {
     if (this.loadout.perks[0] === "marathon" && me.stance === 1) speed *= 1.25; // MARATHON crouch pace
     if (this.silentT > 0 && (this.sprinting || this.tacSprint)) speed *= 1.12; // SILENT STEP ghost pace
     speed *= this.aimT > 0.5 ? WEAPONS[me.weapon].adsStrafeMult : WEAPONS[me.weapon].moveSpeedMult;
-    if (this.stimT > 0) speed *= 1.12; // stim surge
+    if (this.aimT > 0.5 && me.stance === 0) speed = clamp(speed, 3.0, 3.5); // ADS strafe band (weapon-scaled)
+    if (this.stimT > 0) speed *= 1.1; // combat-stim burst (+10% for 2.5 s)
+    if (f.mt < me.stunUntil) speed *= 0.45; // Stun Grenade: -55% move
+    if (f.mt < me.gasUntil) speed *= 0.65; // Tear Gas: -35% speed
+    speed = Math.min(speed, MOVE.maxSprint); // hard cap incl. SILENT STEP/MARATHON/stim: never near the 17.5 m/s freight
     // wading: waist-deep river/pool/stream water drags the pace down
     const wade = world.wadeDepth(me.pos.x, me.pos.z, me.pos.y);
     if (wade > 0.12) speed *= wade > 0.55 ? 0.55 : 0.74;
@@ -2574,6 +2707,16 @@ export class LocalPlayer {
       this.fallStartY = 0;
     } else this.grounded = false;
 
+    // solid car-local hulls: walls/ends/nose push the capsule out every frame
+    // (doorways, window slots and the caboose ramp stay clean gaps)
+    if (this.d.train) {
+      const tw = this.trainPtTmp;
+      if (collideTrainWalls(this.d.train.sim, me.pos.x, me.pos.y, me.pos.z, me.stance === 2 ? 0.48 : 0.38, bodyHeight(me.stanceT), tw)) {
+        me.pos.x = tw.x;
+        me.pos.z = tw.z;
+      }
+    }
+
     // walked/jumped off a tall edge: once clear of the takeoff point this is
     // a real freefall — chute rules + fall damage take over (updateSkydive)
     if (!this.grounded && me.air === GROUND && this.vy < -2) {
@@ -2599,6 +2742,15 @@ export class LocalPlayer {
 
     // interaction targets: supply crates by proximity, ground weapons by aim
     this.updateInteractTargets();
+    this.throwBackActive = !f.blocked && me.veh < 0 && !!this.d.grenades && this.d.grenades.findThrowback(me.pos, me.id) >= 0;
+    if (!this.throwHold) this.cookK = damp(this.cookK, 0, 8, dt);
+    this.gasVisionK = damp(this.gasVisionK, f.mt < me.gasUntil ? 1 : 0, 6, dt);
+    this.stimFlashK = Math.max(0, this.stimFlashK - dt * 1.6);
+    if (f.mt < me.gasUntil) {
+      this.coughT -= dt;
+      if (this.coughT <= 0) { this.coughT = 1.15; this.d.audio.cough(); }
+    }
+    if (f.mt < me.stunUntil) this.shake = Math.max(this.shake, 0.14); // double-vision jolt
     this.updateZipTarget();
     vehicles.forEach((v, i) => {
       if (!v.exploded && v.pos.distanceTo(me.pos) < 3.4 && this.openSeatFor(v, i) >= 0) this.nearVehicle = i;
@@ -2609,7 +2761,11 @@ export class LocalPlayer {
       this.tryEnterVehicle(true);
     }
     if (input.consume("use") && !f.blocked) {
-      if (this.zipTargetId >= 0) {
+      if (this.tryThrowback()) {
+        // snatched a live frag — F consumed by the throw-back
+      } else if (this.tryC4DoubleTap()) {
+        // double-tap F detonated a placed Remote C4
+      } else if (this.zipTargetId >= 0) {
         this.attachZip(world.zips[this.zipTargetId], this.zipTargetT);
       } else if (this.trainTargetKind === "horn") {
         this.d.req({ k: "trainHorn" });
@@ -2891,7 +3047,8 @@ export class LocalPlayer {
     }
     if (input.consume("reload")) this.startReload();
     if (input.consume("inspect") && !f.blocked) this.startInspect();
-    if (input.consume("ping") && !f.blocked) this.placePing();
+    if (input.consume("opticToggle") && !f.blocked) this.toggleOpticMode(true);
+    else if (input.consume("ping") && !f.blocked) this.placePing();
     const streakTap = input.consume("streak") && !f.blocked;
     if (streakTap) {
       if (this.binoc) {
@@ -3189,15 +3346,22 @@ export class LocalPlayer {
   }
 
   private nadeCount(kind: Nade) {
-    return kind === "frag" ? this.frags : kind === "smoke" ? this.smokes : kind === "molotov" ? this.molotovs : kind === "knife" ? this.knives : this.flashes;
+    if (kind === "knife") return this.knives;
+    return isTacKind(kind) ? this.tacticalCount : this.lethalCount;
   }
 
   private spendNade(kind: Nade) {
-    if (kind === "frag") this.frags--;
-    else if (kind === "smoke") this.smokes--;
-    else if (kind === "molotov") this.molotovs--;
-    else if (kind === "knife") this.knives--;
-    else this.flashes--;
+    if (kind === "knife") this.knives--;
+    else if (isTacKind(kind)) this.tacticalCount--;
+    else this.lethalCount--;
+  }
+
+  /** Swap the held glove prop to the drawn throwable's shape. */
+  private setHandProp(kind: Nade) {
+    const g = this.handNade;
+    if (!g) return;
+    while (g.children.length) g.remove(g.children[0]);
+    for (const c of buildHandProp(kind).children) g.add(c);
   }
 
   /**
@@ -3238,11 +3402,9 @@ export class LocalPlayer {
 
   /** Grant nades by kind (RESTOCK cadence, crate refill). */
   addNade(kind: Nade, base: number) {
-    if (kind === "frag") this.frags += base;
-    else if (kind === "smoke") this.smokes += base;
-    else if (kind === "molotov") this.molotovs += base;
-    else if (kind === "knife") this.knives = Math.min(2, this.knives + base);
-    else this.flashes += base;
+    if (kind === "knife") this.knives = Math.min(2, this.knives + base);
+    else if (isTacKind(kind)) this.tacticalCount += base;
+    else this.lethalCount += base;
   }
 
   /** TEMPERED plates are worth 75 (2 x 75 = 150 max); everyone else 50. */
@@ -3283,7 +3445,8 @@ export class LocalPlayer {
     }
     this.addNade(this.loadout.lethal, 1);
     if (this.scannerEquipped()) this.scannerBattery = 1;
-    else if (this.loadout.tactical !== "scanner") this.addNade(this.loadout.tactical, 1);
+    else if (this.loadout.tactical === "stim") this.stims = Math.min(3, this.stims + 1);
+    else if (this.loadout.tactical !== "scanner") this.addNade(this.loadout.tactical as Nade, 1);
     this.d.audio.pickup();
   }
 
@@ -3442,7 +3605,8 @@ export class LocalPlayer {
         this.restockT = 32;
         this.addNade(this.loadout.lethal, 1);
         if (this.scannerEquipped()) this.scannerBattery = 1;
-        else if (this.loadout.tactical !== "scanner") this.addNade(this.loadout.tactical, 1);
+        else if (this.loadout.tactical === "stim") this.stims = Math.min(3, this.stims + 1);
+    else if (this.loadout.tactical !== "scanner") this.addNade(this.loadout.tactical as Nade, 1);
         this.d.audio.pickup();
         this.d.say("RESTOCK", "+1 LETHAL / +1 TACTICAL", "info");
       }
@@ -3458,15 +3622,79 @@ export class LocalPlayer {
     }
   }
 
+  /** Combat Stim: 0.45 s left-hand syringe jab (usable sprinting/sliding/
+   *  hip-firing) — then +100 HP over 1.4 s, full stamina refill, and a 2.5 s
+   *  +10% sprint burst with a blue-white edge flash. */
+  private useStim() {
+    const me = this.me;
+    if (this.stims <= 0 || this.stimAnimT > 0 || me.downed || !me.alive) return;
+    this.stims--;
+    this.stimAnimT = 0.45;
+    this.stimApplied = false;
+  }
+
+  /** F: snatch a live enemy frag inside 2.4 m and one-hand toss it back along
+   *  the crosshair — ownership resets to you with a >=1.2 s fuse refresh. */
+  private tryThrowback(): boolean {
+    if (!this.throwBackActive) return false;
+    const g = this.d.grenades;
+    const gid = g?.findThrowback(this.me.pos, this.me.id) ?? -1;
+    if (!g || gid < 0) return false;
+    const live = g.liveFrags().find((x) => x.gid === gid);
+    this.aimBasis();
+    const v = this.forward.clone().multiplyScalar(15);
+    v.y += 2.5;
+    const fuse = Math.max(1.2, live?.fuse ?? 1.2);
+    g.applyThrowback(gid, this.me.id, [v.x, v.y, v.z], fuse);
+    this.d.req({ k: "nadeBack", gid, v: [v.x, v.y, v.z], fuse });
+    this.d.audio.swap();
+    this.throwDur = 0.3;
+    this.throwT = 0.3;
+    return true;
+  }
+
+  /** F double-tap: detonate your placed Remote C4 (the host adds the 0.35 s
+   *  chirp). The first tap still falls through to doors/crates/etc. */
+  private tryC4DoubleTap(): boolean {
+    const g = this.d.grenades;
+    if (!g?.hasPlacedC4(this.me.id)) {
+      this.lastFTapT = this.t;
+      return false;
+    }
+    if (this.t - this.lastFTapT < 0.35) {
+      this.lastFTapT = -9;
+      this.d.req({ k: "c4Boom" });
+      this.d.audio.c4Beep(0.8, 0);
+      return true;
+    }
+    this.lastFTapT = this.t;
+    return false;
+  }
+
+  /** Release velocity, shared by the dashed preview arc and the real throw. */
+  private throwVel(kind: Nade, charge: number, out: THREE.Vector3): THREE.Vector3 {
+    throwVelocity(this.forward, charge, out);
+    if (kind === "thermite") { out.multiplyScalar(1.35); out.y *= 0.45; } // fast, flat rod launch
+    else if (kind === "c4") out.multiplyScalar(0.55); // heavy brick, short arc
+    else if (kind === "mine") out.multiplyScalar(0.8); // lobbed flat onto floors/roads
+    else if (kind === "drill") out.multiplyScalar(1.1);
+    return out;
+  }
+
   /**
-   * Hold-to-aim throwables: holding G/T raises the grenade and previews the
-   * 28-segment ballistic arc (glass passes at 85% velocity, exactly like the
-   * real flight); releasing throws with charge-scaled power. Touch taps
-   * (queued press without a held key) throw instantly at medium charge.
-   * Firing or getting blocked cancels the hold without spending the item.
+   * Hold-to-preview throwables: holding G/Q pulls the pin (frag cooks on a
+   * 4.0 s fuse) and previews the dashed ballistic arc; releasing throws with
+   * charge-scaled power. Pressing 1/2/R while holding a primed non-cooked
+   * throwable (or any non-frag) re-inserts the pin and stows — nothing spent.
+   * A cooked frag held the full 4.0 s detonates in hand. Firing or getting
+   * blocked cancels the hold without spending the item. Touch taps (queued
+   * press without a held key) throw instantly at medium charge.
    */
   private updateThrowInput(dt: number, f: LocalFrame) {
     const input = this.d.input;
+    const me = this.me;
+    // Combat Stim is a Tactical you use, not throw: Q tap = jab (B still works).
+    if (this.loadout.tactical === "stim" && input.consume("tactical") && !f.blocked && !me.downed) this.useStim();
     const pairs: [Action, Nade, boolean][] = [["lethal", this.loadout.lethal, false], ["tactical", this.scannerEquipped() ? "smoke" : (this.loadout.tactical as Nade), this.scannerEquipped()]];
     for (const [action, kind, isScanner] of pairs) {
       if (isScanner) {
@@ -3477,6 +3705,7 @@ export class LocalPlayer {
         if (queued || held) this.scannerTap = true;
         continue;
       }
+      if (action === "tactical" && this.loadout.tactical === "stim") continue; // used above
       const queued = input.consume(action);
       const held = input.actionDown(action);
       if (f.blocked || this.throwHold || this.throwT > 0) continue;
@@ -3488,14 +3717,19 @@ export class LocalPlayer {
         }
         continue;
       }
+      // Remote C4 clacker: the Lethal key with none left to throw detonates
+      // a placed charge (F double-tap works anytime, see tryC4DoubleTap).
+      if (kind === "c4" && queued && this.lethalCount <= 0 && this.d.grenades?.hasPlacedC4(me.id)) {
+        this.d.req({ k: "c4Boom" });
+        this.d.audio.c4Beep(0.9, 0);
+        return;
+      }
       if (held && this.nadeCount(kind) > 0) {
-        this.throwHold = { kind, action, t: 0 };
-        const body = this.handNade?.children[0] as THREE.Mesh | undefined;
-        if (body) {
-          (body.material as THREE.MeshLambertMaterial).color.setHex(kind === "molotov" ? 0x9a5a1e : kind === "flash" ? 0xb9bfc4 : kind === "smoke" ? 0x8d949c : 0x3d4a2a);
-        }
+        this.throwHold = { kind, action, t: 0, cookSec: 0 };
+        this.setHandProp(kind);
+        if (kind === "frag") this.d.audio.pinPull(); // pin out — the 4.0 s fuse is burning
       } else if (queued && this.nadeCount(kind) > 0 && this.throwT <= 0) {
-        this.releaseThrow(kind, 0.5);
+        this.releaseThrow(kind, 0.5, kind === "frag" ? 4 : undefined);
         return;
       }
     }
@@ -3511,18 +3745,43 @@ export class LocalPlayer {
       return;
     }
     hold.t += dt;
+    // Clean cancel: 1/2/R re-inserts the pin and stows (nothing spent) — but a
+    // cooking frag is already live, so only the first draw beat can cancel it.
+    const cancelTap = input.consume("slot1") || input.consume("slot2") || input.consume("reload");
+    if (cancelTap && (hold.kind !== "frag" || hold.t < 0.25)) {
+      this.throwHold = null;
+      this.d.audio.bounceClink(0.5, 0);
+      if (this.throwArc) this.throwArc.visible = false;
+      return;
+    }
     this.throwHoldK = damp(this.throwHoldK, 1, 12, dt);
-    if (!input.actionDown(hold.action) || hold.t > 1.8) {
+    if (hold.kind === "frag") {
+      this.cookK = clamp(hold.t / 4, 0, 1);
+      const sec = Math.floor(hold.t);
+      if (sec > hold.cookSec) {
+        hold.cookSec = sec;
+        if (sec < 4) this.d.audio.pinPull(); // fuse tick each second (reticle pulses faster too)
+      }
+      if (hold.t >= 4) {
+        // Held the full fuse: it cooks off in your hand.
+        this.throwHold = null;
+        if (this.throwArc) this.throwArc.visible = false;
+        this.releaseThrow("frag", 0, 0.05);
+        return;
+      }
+    }
+    if (!input.actionDown(hold.action) || (hold.kind !== "frag" && hold.t > 1.8)) {
       this.throwHold = null;
       if (this.throwArc) this.throwArc.visible = false;
-      this.releaseThrow(hold.kind, clamp(hold.t / 1.1, 0, 1));
+      const fuse = hold.kind === "frag" ? Math.max(0.08, 4 - hold.t) : undefined;
+      this.releaseThrow(hold.kind, clamp(hold.t / 1.1, 0, 1), fuse);
       return;
     }
     // refresh the aim preview from the live crosshair ray
     this.aimBasis();
     const p = this.me.pos;
     const from: [number, number, number] = [p.x + this.forward.x * 0.4, p.y + eyeHeight(this.me.stanceT) + 0.1, p.z + this.forward.z * 0.4];
-    const v = throwVelocity(this.forward, clamp(hold.t / 1.1, 0, 1), this.tmpThrowVel);
+    const v = this.throwVel(hold.kind, clamp(hold.t / 1.1, 0, 1), this.tmpThrowVel);
     const n = simulateArc(this.d.world, from, [v.x, v.y, v.z], this.throwArcPoints);
     if (this.throwArc && n > 1) {
       const attr = this.throwArc.geometry.getAttribute("position") as THREE.BufferAttribute;
@@ -3530,12 +3789,12 @@ export class LocalPlayer {
       attr.needsUpdate = true;
       this.throwArc.geometry.setDrawRange(0, n);
       this.throwArc.computeLineDistances();
-      (this.throwArc.material as THREE.LineDashedMaterial).color.setHex(hold.kind === "molotov" ? 0xff8a2a : hold.kind === "flash" ? 0xffffff : hold.kind === "smoke" ? 0xd8d8d8 : 0xffd23a);
+      (this.throwArc.material as THREE.LineDashedMaterial).color.setHex(hold.kind === "molotov" ? 0xff8a2a : hold.kind === "flash" ? 0xffffff : hold.kind === "thermite" ? 0xffb52e : hold.kind === "gas" ? 0xc8e62e : hold.kind === "pulse" ? 0xff7a2a : hold.kind === "smoke" ? 0xd8d8d8 : 0xffd23a);
       this.throwArc.visible = true;
     }
   }
 
-  private releaseThrow(kind: Nade, charge: number) {
+  private releaseThrow(kind: Nade, charge: number, fuse?: number) {
     if (this.nadeCount(kind) <= 0) return;
     this.spendNade(kind);
     this.throwDur = this.loadout.perks[2] === "amped" ? 0.44 : 0.55;
@@ -3548,11 +3807,11 @@ export class LocalPlayer {
     this.aimBasis();
     const p = this.me.pos;
     const from: [number, number, number] = [p.x + this.forward.x * 0.4, p.y + eyeHeight(this.me.stanceT) + 0.1, p.z + this.forward.z * 0.4];
-    const v = throwVelocity(this.forward, charge, this.tmpThrowVel);
-    this.d.audio.swap();
-    this.d.req({ k: "nade", kind, p: from, v: [v.x, v.y, v.z] });
+    const v = this.throwVel(kind, charge, this.tmpThrowVel);
+    if (kind !== "frag") this.d.audio.swap(); // frag: pin already pulled, fuse ticks instead
+    const gid = this.d.grenades ? this.d.grenades.allocGid(this.me.id) : undefined;
+    this.d.req({ k: "nade", kind, p: from, v: [v.x, v.y, v.z], fuse, gid });
   }
-
   spread() {
     const me = this.me;
     const def = this.effDef(me.weapon);
@@ -3909,30 +4168,32 @@ export class LocalPlayer {
       this.stimVm.visible = false;
       this.plateAnim.group.visible = false;
     }
-    // stim: 0.65s syringe jab -> +35 HP now, then a 2.5s speed/stamina surge with HP regen
-    if (this.d.input.consume("stim") && this.stims > 0 && this.stimAnimT <= 0 && !me.downed) {
-      this.stims--;
-      this.stimAnimT = 0.65;
-      this.stimApplied = false;
-      this.stopPlating();
-      this.heal = -1;
-      this.reloadT = 0;
-      this.inspectT = 0;
+    // combat stim: 0.45s syringe jab -> +100 HP over 1.4s, stamina refill, 2.5s +10% burst
+    const stimTap = this.d.input.consume("stim");
+    if (stimTap && this.optic.mode === "ballistic" && this.aimT > 0.5) {
+      this.lockRange(); // B while scoped through Ballistic Smart = range zero (stim stays on B otherwise)
+    } else if (stimTap) {
+      this.useStim(); // 0.45 s jab — sprint/slide/hip-fire stay live (no plate/heal cancel)
     }
     if (this.stimAnimT > 0) {
       this.stimAnimT -= dt;
       if (this.stimAnimT <= 0 && !this.stimApplied) {
         this.stimApplied = true;
-        me.hp = Math.min(100, me.hp + 35);
+        this.stimHealT = 1.4; // +100 HP streamed over 1.4 s
         this.stimT = 2.5;
+        this.stamina = 1; // 100% tac-sprint stamina refill
+        this.tacExhausted = false;
+        this.stimFlashK = 1;
         this.d.audio.stim();
       }
     }
+    if (this.stimHealT > 0) {
+      this.stimHealT -= dt;
+      me.hp = Math.min(100, me.hp + (100 / 1.4) * dt);
+    }
     if (this.stimT > 0) {
       this.stimT -= dt;
-      this.stamina = 1; // refill held for the whole surge
-      this.tacExhausted = false;
-      if (me.hp < 100) me.hp = Math.min(100, me.hp + 16 * dt);
+      this.tacExhausted = false; // burst keeps tac-sprint breathing room for 2.5 s
     }
     // UAV: U brings up a 20s sweep (a 3-kill streak triggers it automatically too).
     // Launching while one is already airborne stacks it: 3 stacked = Advanced UAV.
@@ -4115,13 +4376,190 @@ export class LocalPlayer {
     return this.optic.scopeMode === "2d_overlay" && this.aimT >= 0.82;
   }
 
-  /** subtle reticle drift inside the 2D scope lens (px) */
+  /** subtle reticle drift inside the 2D scope lens (px); >=6x glass adds a
+   *  gentle figure-8 breathing sway (stilled by breath-hold, worsened in exhale) */
   get scopeSwayX() {
-    return this.swayX * 26;
+    let x = this.swayX * 26;
+    if (this.optic.zoomFactor >= 6 && this.aimT > 0.5) {
+      const amp = this.breathT > 0 ? 0.6 : this.breathCd > 0 ? 7 : 2.2;
+      x += Math.sin(this.t * 0.9) * amp + Math.sin(this.t * 2.3 + 1.1) * amp * 0.45;
+    }
+    return x;
   }
 
   get scopeSwayY() {
-    return -this.swayY * 26;
+    let y = -this.swayY * 26;
+    if (this.optic.zoomFactor >= 6 && this.aimT > 0.5) {
+      const amp = this.breathT > 0 ? 0.6 : this.breathCd > 0 ? 7 : 2.2;
+      y += Math.cos(this.t * 0.9 + 0.7) * amp;
+    }
+    return y;
+  }
+
+  /** ADS FOV right now (primary or toggled mode) */
+  private fovNow(): number {
+    const o = this.optic;
+    if (o.mode === "canted" && this.cantOn) return o.fovAlt ?? o.fov;
+    if (o.mode === "flip" && this.flipOn) return o.fovAlt ?? o.fov;
+    if (o.mode === "varzoom" && this.varHi) return o.fovAlt ?? o.fov;
+    return o.fov;
+  }
+
+  /** look-sensitivity multiplier right now (primary or toggled mode) */
+  private sensNow(): number {
+    const o = this.optic;
+    if (o.mode === "canted" && this.cantOn) return o.sensAlt ?? o.sensMultiplier;
+    if (o.mode === "flip" && this.flipOn) return o.sensAlt ?? o.sensMultiplier;
+    if (o.mode === "varzoom" && this.varHi) return o.sensAlt ?? o.sensMultiplier;
+    return o.sensMultiplier;
+  }
+
+  /** eye relief right now, blended through cant/flip/zoom transitions */
+  private eyeNow(): number {
+    const o = this.optic;
+    if (o.mode === "canted" && o.eyeAlt !== undefined) return lerp(o.eyeRelief, o.eyeAlt, this.cantK);
+    if (o.mode === "flip" && o.eyeAlt !== undefined) return lerp(o.eyeRelief, o.eyeAlt, this.flipK);
+    if (o.mode === "varzoom" && o.eyeAlt !== undefined) return lerp(o.eyeRelief, o.eyeAlt, this.varK);
+    return o.eyeRelief;
+  }
+
+  /** any toggled optic mode currently engaged (HUD badge) */
+  get opticAltActive(): boolean {
+    return this.cantOn || this.flipOn || this.varHi || this.thermalMode > 0;
+  }
+
+  /** thermal heat-vision rendering right now (ADS through a live thermal optic) */
+  get thermalActive(): boolean {
+    return this.thermalMode > 0 && this.aimT > 0.5 && this.me.alive && !this.me.downed;
+  }
+
+  /** 0 = orange-hot, 1 = white-hot */
+  get thermalPal(): number {
+    return this.thermalMode === 2 ? 1 : 0;
+  }
+
+  /** 0 none · 1 breath held (steady) · 2 exhale recovery */
+  get breathState(): number {
+    return this.breathT > 0 ? 1 : this.breathCd > 0 ? 2 : 0;
+  }
+
+  get breathLeft(): number {
+    return this.breathT > 0 ? Math.max(0, 4.5 - this.breathT) : 0;
+  }
+
+  get rangeDist(): number {
+    return this.rangeLive;
+  }
+  get rangeLock(): number {
+    return this.rangeLocked;
+  }
+
+  /** ballistic drop dot offset as a fraction of the lens radius (same gravity
+   *  model as the bolt-action shot solver: zeroed at 90 m, drop beyond). The
+   *  true drop at 250 m is ~1 mrad (under 1% of the lens), so the indicator
+   *  is display-amplified x12 to read inside the glass — monotonic in the
+   *  real solver drop, which is computed exactly from velocity + gravity. */
+  get dropK(): number {
+    if (this.rangeLocked <= 0 || this.optic.mode !== "ballistic") return 0;
+    const d = this.rangeLocked;
+    if (d <= SNIPER_ZERO) return 0;
+    const v = this.effDef(this.me.weapon).bulletVelocity;
+    const dropM = (0.5 * GRAVITY * d * (d - SNIPER_ZERO)) / (v * v);
+    const ang = dropM / d;
+    const fovRad = THREE.MathUtils.degToRad(this.fovNow());
+    return clamp((Math.tan(ang) / Math.tan(fovRad / 2)) * 12, 0, 0.95);
+  }
+
+  /** dynamic scope-shadow drift (px): fast flicks + recoil kick shove the
+   *  lens shadow, then it settles back to centre */
+  get scopeShadowX(): number {
+    return this.shadowX * this.scopeK;
+  }
+  get scopeShadowY(): number {
+    return this.shadowY * this.scopeK;
+  }
+
+  /** guaranteed cleanup: modes never survive ADS exit, swaps, vehicles, death */
+  private resetOpticModes() {
+    this.cantOn = false;
+    this.flipOn = false;
+    this.varHi = false;
+    this.thermalMode = 0;
+    this.rangeLocked = -1;
+    this.rangeLive = -1;
+    this.breathT = 0;
+    if (this.opticScreen) (this.opticScreen.material as THREE.MeshBasicMaterial).color.setHex(0x24333d);
+  }
+
+  /** T / middle-mouse while ADS drives the fitted optic's mode; off-ADS it pings */
+  private toggleOpticMode(fromMouse: boolean) {
+    const me = this.me;
+    if (!me.alive || me.downed || me.veh >= 0) return;
+    const mode = this.optic.mode;
+    if (this.aimT <= 0.35 || mode === "none") {
+      if (fromMouse) this.placePing();
+      return;
+    }
+    const audio = this.d.audio;
+    switch (mode) {
+      case "canted":
+        this.cantOn = !this.cantOn;
+        audio.opticToggle();
+        break;
+      case "flip":
+        this.flipOn = !this.flipOn;
+        audio.opticToggle();
+        break;
+      case "thermal": {
+        const maxMode = this.opticId === "atherm" ? 2 : 1; // atherm cycles off -> orange -> white
+        this.thermalMode = this.thermalMode >= maxMode ? 0 : this.thermalMode + 1;
+        if (this.opticScreen) {
+          (this.opticScreen.material as THREE.MeshBasicMaterial).color.setHex(this.thermalMode === 2 ? 0xf5f5f5 : this.thermalMode === 1 ? 0xff7b26 : 0x24333d);
+        }
+        audio.opticToggle();
+        break;
+      }
+      case "varzoom":
+        this.varHi = !this.varHi;
+        audio.opticZoom();
+        break;
+      case "ballistic":
+        this.lockRange();
+        break;
+    }
+  }
+
+  /** BALLISTIC SMART: lock the live rangefinder distance as the scope zero */
+  private lockRange() {
+    if (this.optic.mode !== "ballistic" || this.aimT <= 0.35) return;
+    if (this.rangeLive > 0) {
+      this.rangeLocked = this.rangeLive;
+      this.d.audio.rangeZero();
+      this.d.say(`ZERO ${Math.round(this.rangeLocked)} m`, "ballistic drop set", "info");
+    } else {
+      this.d.say("NO RANGE", "aim at a surface to lock", "warn");
+    }
+  }
+
+  /** throttled centre-line rangefinder raycast (ballistic optic only) */
+  private updateRangefinder(dt: number) {
+    const active = this.optic.mode === "ballistic" && this.aimT > 0.5 && this.me.alive && !this.me.downed;
+    if (!active) {
+      this.rangeLive = -1;
+      return;
+    }
+    this.rangeTickT -= dt;
+    if (this.rangeTickT > 0) return;
+    this.rangeTickT = 0.08;
+    this.aimRay(this.rangeStart, this.rangeDir);
+    const hit = this.d.world.raycastHit(this.rangeStart, this.rangeDir, 450, 0, true);
+    let d = hit ? hit.t : Infinity;
+    for (const e of this.enemies()) {
+      const h = e.intersect(this.rangeStart, this.rangeDir, d, 0.08);
+      if (h) d = h.t;
+    }
+    this.rangeLive = Number.isFinite(d) ? d : -1;
+    if (this.rangeLocked > 0 && this.rangeLive > 0 && Math.abs(this.rangeLocked - this.rangeLive) > 60) this.rangeLocked = -1; // re-aimed far away: drop the stale zero
   }
 
   /* -------------------------------------------------------------- camera */
@@ -4138,9 +4576,11 @@ export class LocalPlayer {
     const onFoot = me.alive && me.air === GROUND && me.veh < 0 && !me.downed;
     const passenger = me.veh >= 0 && me.seat > 0;
     const atvRear = passenger && this.d.vehicles[me.veh]?.kind === "atv"; // exposed rack gunner may ADS
-    const wantsAim = (onFoot || atvRear || (me.alive && (me.air === FALL || me.air === ZIP) && me.veh < 0)) && !f.blocked && input.aiming() && this.switchT <= 0 && this.sprintOut <= 0 && this.adsBlockT <= 0 && this.mantleT <= 0; // ADS allowed mid-reload; firing stays gated
+    const wantsAim = (onFoot || atvRear || (me.alive && (me.air === FALL || me.air === ZIP) && me.veh < 0)) && !f.blocked && f.mt >= me.gasUntil && input.aiming() && this.switchT <= 0 && this.sprintOut <= 0 && this.adsBlockT <= 0 && this.mantleT <= 0; // ADS allowed mid-reload; firing stays gated; Tear Gas forces hip fire
     // heavier weapons take longer to bring up to the eye
     this.aimT = damp(this.aimT, wantsAim ? 1 : 0, 2.6 / def.adsTime, dt);
+    if (this.aimT < 0.06 && (this.cantOn || this.flipOn || this.varHi || this.thermalMode > 0 || this.rangeLocked > 0)) this.resetOpticModes();
+    this.updateRangefinder(dt);
     // bolt-action: cycling the bolt drops the scope briefly (chamber kick), then it re-raises
     if (def.fireMode === "bolt" && this.boltT > this.boltDur * 0.35) this.aimT = damp(this.aimT, 0, 11, dt);
     const scoped = onFoot && this.scoped;
@@ -4308,26 +4748,33 @@ export class LocalPlayer {
         camera.rotateX(0.22 * jk * jk);
       }
       if (onFoot) camera.rotateZ(-lean * 0.085 - this.strafeK * 0.026 + this.slideK * 0.0785 * this.slideRollDir + this.meleeRoll);
-      // scoped breathing sway; hold Shift to hold your breath
-      if (scoped) {
+      // scoped breathing sway; HOLD Shift while scoped >=6x to hold breath
+      // (up to 4.5 s dead-steady, then a 2.5 s exhale-recovery sway)
+      if (scoped && this.optic.zoomFactor >= 6) {
         this.breathCd = Math.max(0, this.breathCd - dt);
-        if (input.sprintHeld() && this.breathCd <= 0 && this.breathT <= 0) {
-          this.breathT = 4;
-          // that Shift press was for holding breath, not for locking sprint
-          input.sprintLocked = false;
+        const holding = input.sprintHeld() && this.breathCd <= 0;
+        if (holding) {
+          if (this.breathT <= 0) {
+            this.d.audio.breathHold();
+            input.sprintLocked = false; // that Shift is for breath, not sprint-lock
+          }
+          this.breathT += dt;
+          if (this.breathT >= 4.5) { this.breathT = 0; this.breathCd = 2.5; } // lungs spent: forced exhale
+        } else if (this.breathT > 0) {
+          if (this.breathT >= 0.4) this.breathCd = 2.5; // meaningful hold -> brief recovery sway
+          this.breathT = 0;
         }
-        if (this.breathT > 0) {
-          this.breathT -= dt;
-          if (this.breathT <= 0) this.breathCd = 2.5;
-        }
-        const sway = this.breathT > 0 ? 0.12 : 1;
+        const sway = this.breathT > 0 ? 0.12 : this.breathCd > 0 ? 1.9 : 1;
         camera.rotateX(Math.sin(this.t * 0.9) * 0.0007 * sway);
         camera.rotateY(Math.sin(this.t * 0.7 + 1.3) * 0.0009 * sway);
+      } else {
+        this.breathT = 0;
+        this.breathCd = Math.max(0, this.breathCd - dt);
       }
     }
 
     const base = this.baseFov();
-    let fov = lerp(base, this.optic.fov, this.aimT); // absolute ADS FOV from the fitted optic
+    let fov = lerp(base, this.fovNow(), this.aimT); // absolute ADS FOV from the fitted optic (mode-aware)
     // locomotion FOV kicks: sprint +5, tac-sprint +6, slide +15 (ADS takes over via aimT)
     if (me.alive && me.air === GROUND) {
       const kick = this.slideT > 0 ? 15 : this.tacSprint ? 6 : this.sprinting ? 5 : 0;
@@ -4369,14 +4816,24 @@ export class LocalPlayer {
     const dpitch = this.pitch - this.lastPitch;
     this.lastYaw = this.yaw;
     this.lastPitch = this.pitch;
-    this.swayX = damp(this.swayX, clamp(-dyaw * 1.8, -0.3, 0.3), 9, dt);
-    this.swayY = damp(this.swayY, clamp(dpitch * 1.4, -0.2, 0.2), 9, dt);
+    const breathScale = this.breathT > 0 ? 0.15 : this.breathCd > 0 ? 1.8 : 1;
+    this.swayX = damp(this.swayX, clamp(-dyaw * 1.8, -0.3, 0.3) * breathScale, 9, dt);
+    this.swayY = damp(this.swayY, clamp(dpitch * 1.4, -0.2, 0.2) * breathScale, 9, dt);
+    // scope shadow: fast flicks + recoil shove the lens shadow, then it settles
+    this.shadowX = damp(this.shadowX, clamp(-dyaw * 42, -6, 6) + this.viewKick * 26, 8, dt);
+    this.shadowY = damp(this.shadowY, clamp(dpitch * 34, -6, 6) - this.viewKick * 14, 8, dt);
     this.viewKick = damp(this.viewKick, 0, 12, dt);
     this.meleeK = damp(this.meleeK, this.meleeT > 0 ? 1 : 0, 14, dt);
     this.tacK = damp(this.tacK, this.tacSprint ? 1 : 0, 10, dt);
     this.landDip = damp(this.landDip, 0, 7, dt);
     this.landDip2 = damp(this.landDip2, this.landDip, 16, dt); // wrist settle lags the gun dip
     this.zipGripK = damp(this.zipGripK, me.air === ZIP ? 1 : 0, 14, dt); // glove snaps onto the pulley handle
+    this.cantK = damp(this.cantK, this.cantOn ? 1 : 0, 16, dt); // ~0.18 s roll
+    this.flipK = damp(this.flipK, this.flipOn ? 1 : 0, 13, dt); // ~0.22 s magnifier flip
+    this.varK = damp(this.varK, this.varHi ? 1 : 0, 13, dt);
+    if (this.opticFlipPivot) this.opticFlipPivot.rotation.z = -1.85 * this.flipK;
+    if (this.opticHiReticle) this.opticHiReticle.visible = this.flipK > 0.5;
+    if (this.opticLoReticle) this.opticLoReticle.visible = this.flipK <= 0.5;
     if (!this.view.visible) { this.armR.visible = this.armL.visible = false; return; }
     this.armR.visible = !this.binoc;
     this.armL.visible = !this.binoc && this.scannerK < 0.4; // the tablet's own glove replaces the left arm
@@ -4413,9 +4870,16 @@ export class LocalPlayer {
     // no shared hardcoded ADS pose. (viewGun is rotY(PI) + scale 0.68, so the
     // anchor lands at P + 0.68*(-ax, ay, -az); solve P for (0, 0, -eyeRelief).)
     const adsDef = this.optic;
-    const adsX = 0.68 * this.adsAnchor.x;
-    const adsY = -0.68 * this.adsAnchor.y;
-    const adsZ = 0.68 * this.adsAnchor.z - adsDef.eyeRelief;
+    void adsDef;
+    const axNow = this.hasAltAnchor ? lerp(this.adsAnchor.x, this.adsAnchorAlt.x, this.cantK) : this.adsAnchor.x;
+    const ayNow = this.hasAltAnchor ? lerp(this.adsAnchor.y, this.adsAnchorAlt.y, this.cantK) : this.adsAnchor.y;
+    const azNow = this.hasAltAnchor ? lerp(this.adsAnchor.z, this.adsAnchorAlt.z, this.cantK) : this.adsAnchor.z;
+    const cantRoll = -this.cantK * (Math.PI / 4);
+    const vxP = -0.68 * axNow, vyP = 0.68 * ayNow;
+    const cosR = Math.cos(cantRoll), sinR = Math.sin(cantRoll);
+    const adsX = vxP * cosR - vyP * sinR;
+    const adsY = vxP * sinR + vyP * cosR;
+    const adsZ = 0.68 * azNow - this.eyeNow();
     let px = lerp(0.17, adsX, ads);
     let py = lerp(-0.1, adsY, ads);
     let pz = lerp(-0.52, adsZ, ads);
@@ -4499,6 +4963,7 @@ export class LocalPlayer {
     rx += (this.swayY + this.viewKick * 0.07) * kickK + this.meleeK * 0.5 + this.landDip * 0.1 * (1 - ads * 0.7);
     ry += this.swayX * kickK + this.meleeK * 0.4;
     rz += this.slideK * 0.52 + this.meleeK * 0.3;
+    rz += cantRoll * ads; // canted hybrid: whole gun (+ hands, via grips) rolls onto the offset dot
     if (this.meleeT > 0) {
       const mp = clamp(1 - this.meleeT / this.meleeDur, 0, 1);
       const mwp = Math.sin(mp * Math.PI);
@@ -4510,8 +4975,13 @@ export class LocalPlayer {
       py -= mwp * (blade ? 0.09 : 0.05);
       pz += mwp * 0.12 * amp;
     }
-    // plating: weapon drops down-right out of frame while the plate goes in
-    const hide = this.plateAnim.weaponHideAmount;
+    // plating/stim: weapon drops down-right out of frame while the plate
+    // goes in / the syringe jabs — without this the raised gun (both FP
+    // hands on it) plus the stim glove read as a glitchy third hand
+    const stimHide = this.stimAnimT > 0
+      ? smooth(clamp((1 - this.stimAnimT / 0.65) / 0.3, 0, 1)) * smooth(clamp(this.stimAnimT / 0.12, 0, 1))
+      : 0;
+    const hide = Math.max(this.plateAnim.weaponHideAmount, stimHide);
     if (hide > 0.001) {
       px += 0.14 * hide;
       py -= 0.28 * hide;
@@ -4608,7 +5078,7 @@ export class LocalPlayer {
       }
     }
     this.leftGripT = Math.max(0, this.leftGripT - dt);
-    const wantGrip = !this.tacSprint || this.aimT >= 0.35 || this.leftGripT > 0 || this.slideT > 0 || this.throwHold !== null || this.throwT > 0 || (this.reloadT > 0 && (rPose.handToMag > 0.05 || rPose.handToBolt > 0.05));
+    const wantGrip = this.stimAnimT <= 0 && (!this.tacSprint || this.aimT >= 0.35 || this.leftGripT > 0 || this.slideT > 0 || this.throwHold !== null || this.throwT > 0 || (this.reloadT > 0 && (rPose.handToMag > 0.05 || rPose.handToBolt > 0.05)));
     this.leftGrip = damp(this.leftGrip, wantGrip ? 1 : 0, wantGrip ? 30 : 8, dt);
     const swing = Math.sin(this.armPhase);
     const drop = Math.abs(Math.cos(this.armPhase));

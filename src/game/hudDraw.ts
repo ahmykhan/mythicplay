@@ -885,3 +885,107 @@ export function drawVehicleHud(canvas: HTMLCanvasElement, s: VehicleHudState, ti
   g.fillText("km/h", x + pw - 12, y + 40);
   g.textAlign = "left";
 }
+
+/* ------------------------------------------------------------ thermal vision */
+
+/** One projected heat source for the thermal overlay (engine-computed px). */
+export interface ThermalTarget {
+  x: number;
+  y: number;
+  /** nominal height in px at the target distance */
+  s: number;
+  kind: "person" | "vehicle" | "fire";
+  /** PHANTOM signature: renders as dim cool grey instead of hot */
+  dim: boolean;
+  /** 0..1 heat intensity (burning wrecks / fires read brightest) */
+  hot: number;
+}
+
+/**
+ * Thermal-optic heat silhouettes: high-contrast glowing bodies drawn over
+ * the 3D view (so they read through smoke volumes). Palette 0 = orange-hot
+ * on deep indigo, 1 = white-hot. PHANTOM movers stay dim cool grey.
+ */
+export function drawThermal(canvas: HTMLCanvasElement, targets: ThermalTarget[], pal: number, timeSec: number) {
+  const { g } = prepare(canvas);
+  for (const t of targets) {
+    const s = Math.max(5, t.s);
+    if (t.kind === "fire") {
+      const flick = 1 + Math.sin(timeSec * 13 + t.x * 0.7) * 0.18;
+      const fh = s * 1.5 * flick;
+      const fw = s * 0.62;
+      const grad = g.createLinearGradient(t.x, t.y + fh / 2, t.x, t.y - fh / 2);
+      if (t.dim) {
+        grad.addColorStop(0, "rgba(120,126,138,0.55)");
+        grad.addColorStop(1, "rgba(90,96,110,0.35)");
+      } else if (pal === 1) {
+        grad.addColorStop(0, "rgba(255,255,255,0.95)");
+        grad.addColorStop(0.6, "rgba(255,230,190,0.75)");
+        grad.addColorStop(1, "rgba(255,200,140,0.15)");
+      } else {
+        grad.addColorStop(0, "rgba(255,240,200,0.98)");
+        grad.addColorStop(0.55, "rgba(255,150,40,0.85)");
+        grad.addColorStop(1, "rgba(255,80,10,0.12)");
+      }
+      g.save();
+      if (!t.dim) { g.shadowColor = pal === 1 ? "rgba(255,240,210,0.9)" : "rgba(255,130,30,0.9)"; g.shadowBlur = 16 * t.hot; }
+      g.fillStyle = grad;
+      g.beginPath();
+      g.moveTo(t.x - fw / 2, t.y + fh / 2);
+      g.quadraticCurveTo(t.x - fw / 2, t.y - fh * 0.1, t.x + fw * 0.08, t.y - fh / 2);
+      g.quadraticCurveTo(t.x + fw / 2, t.y + fh * 0.16, t.x + fw / 2, t.y + fh / 2);
+      g.closePath();
+      g.fill();
+      g.restore();
+      continue;
+    }
+    if (t.kind === "vehicle") {
+      const vw = s * 2.4, vh = s * 0.85;
+      g.save();
+      if (t.dim) {
+        g.fillStyle = "rgba(112,118,130,0.5)";
+      } else if (pal === 1) {
+        g.fillStyle = "rgba(240,244,250,0.88)";
+        g.shadowColor = "rgba(255,255,255,0.8)";
+        g.shadowBlur = 12 * t.hot;
+      } else {
+        g.fillStyle = "rgba(255,170,80,0.85)";
+        g.shadowColor = "rgba(255,120,25,0.85)";
+        g.shadowBlur = 13 * t.hot;
+      }
+      rrPath(g, t.x - vw / 2, t.y - vh / 2, vw, vh, Math.min(6, vh * 0.3));
+      g.fill();
+      g.shadowBlur = 0;
+      // cabin mass + hot engine block at the front
+      g.globalAlpha = 0.75;
+      rrPath(g, t.x - vw * 0.18, t.y - vh * 0.95, vw * 0.36, vh * 0.5, 3);
+      g.fill();
+      g.globalAlpha = t.dim ? 0.8 : 0.95;
+      g.fillStyle = t.dim ? "rgba(150,156,168,0.75)" : pal === 1 ? "rgba(255,255,255,1)" : "rgba(255,225,170,1)";
+      rrPath(g, t.x + vw * 0.28, t.y - vh * 0.32, vw * 0.2, vh * 0.62, 3);
+      g.fill();
+      g.restore();
+      continue;
+    }
+    // person: head + torso silhouette
+    const bw = s * 0.42, bh = s * 0.78, hr = s * 0.13;
+    g.save();
+    if (t.dim) {
+      g.fillStyle = "rgba(122,128,140,0.55)";
+    } else if (pal === 1) {
+      g.fillStyle = "rgba(255,250,240,0.95)";
+      g.shadowColor = "rgba(255,255,255,0.85)";
+      g.shadowBlur = 11 * t.hot;
+    } else {
+      g.fillStyle = "rgba(255,196,110,0.95)";
+      g.shadowColor = "rgba(255,120,20,0.9)";
+      g.shadowBlur = 12 * t.hot;
+    }
+    g.beginPath();
+    g.arc(t.x, t.y - bh / 2 - hr * 0.8, hr, 0, Math.PI * 2);
+    g.fill();
+    rrPath(g, t.x - bw / 2, t.y - bh / 2 + hr * 0.4, bw, bh, Math.min(5, bw * 0.35));
+    g.fill();
+    g.restore();
+  }
+}
