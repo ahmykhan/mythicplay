@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { isSharedGeometry } from "./geometryCache";
 import { ATTACHMENT_OPTIC, BUY_STATIONS, TROPHY_CHARGES, TROPHY_RADIUS, type BuyStationDef, type MagSlot, type MuzzleSlot, type OpticSlot, type WeaponId } from "./config";
 import type { Effects } from "./effects";
 import { box, characterMaterial, createAirdropCrate, createLoadoutCrate, createLoot, createParachute, createPlane, createRadarDrone, createStrikeJet, cyl, gunGeometry, gunMaterial, merge, type LootType } from "./models";
@@ -330,7 +331,7 @@ export class Pickups {
     this.plane.visible = this.crate.visible = this.chute.visible = false;
     for (const gw of this.weapons.values()) {
       this.scene.remove(gw.group);
-      gw.group.traverse((o) => { if (o instanceof THREE.Mesh) o.geometry.dispose(); });
+      gw.group.traverse((o) => { if (o instanceof THREE.Mesh && !isSharedGeometry(o.geometry)) o.geometry.dispose(); });
     }
     this.weapons.clear();
     for (const c of this.crates) {
@@ -395,7 +396,7 @@ export class Pickups {
     const gw = this.weapons.get(id);
     if (!gw) return;
     this.scene.remove(gw.group);
-    gw.group.traverse((o) => { if (o instanceof THREE.Mesh) o.geometry.dispose(); });
+    gw.group.traverse((o) => { if (o instanceof THREE.Mesh && !isSharedGeometry(o.geometry)) o.geometry.dispose(); });
     this.weapons.delete(id);
   }
 
@@ -1013,7 +1014,7 @@ export class Pickups {
       }
       if (f.t > 4.5) {
         this.scene.remove(f.mesh);
-        f.mesh.geometry.dispose();
+        if (!isSharedGeometry(f.mesh.geometry)) f.mesh.geometry.dispose();
         (f.mesh.material as THREE.Material).dispose();
         this.flares.splice(i, 1);
       }

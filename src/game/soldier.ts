@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { WEAPON_OPTICS, type MagSlot, type MuzzleSlot, type OpticId, type WeaponId } from "./config";
 import { gunSkinGeometry } from "./cosmetics";
 import { MUZZLE_Z, PALETTES, ball, box, characterMaterial, cyl, gunMaterial, headgear, headgearStyle, merge, type HeadStyle, type Palette, type SoldierKind } from "./models";
+import { getSharedGeometry } from "./geometryCache";
 import { clamp, damp, lerp } from "./utils";
 
 export interface Pose {
@@ -42,12 +43,7 @@ const GRIP_Z: Record<WeaponId, number> = {
 };
 
 type Geo = THREE.BufferGeometry;
-const cache = new Map<string, Geo>();
-const cached = (key: string, build: () => Geo) => {
-  let g = cache.get(key);
-  if (!g) cache.set(key, (g = build()));
-  return g;
-};
+const cached = (key: string, build: () => Geo) => getSharedGeometry(`soldier:${key}`, build);
 
 /** Deterministic leafy shag for ghillie suits: small tufts stuck around the torso. */
 function ghillieShag(p: Palette, on: boolean) {
@@ -255,14 +251,17 @@ export class Soldier {
     this.neck.position.y = 0.58;
     this.gun = add(this.gunHolder, gunSkinGeometry(weapon, this.gunSkinId), gunMaterial);
     // visible SAPI plate the left hand shoves into the vest while plating (third person)
-    const pShape = new THREE.Shape();
-    pShape.moveTo(-0.115, -0.145); pShape.lineTo(0.115, -0.145);
-    pShape.lineTo(0.115, 0.113); pShape.lineTo(0.083, 0.145);
-    pShape.lineTo(-0.083, 0.145); pShape.lineTo(-0.115, 0.113);
-    pShape.closePath();
-    const pGeo = new THREE.ExtrudeGeometry(pShape, { depth: 0.014, bevelEnabled: true, bevelThickness: 0.004, bevelSize: 0.004, bevelSegments: 2 });
-    pGeo.center();
-    const pStripe = new THREE.Mesh(new THREE.BoxGeometry(0.19, 0.02, 0.02), new THREE.MeshStandardMaterial({ color: 0x2ea8ff, emissive: 0x0a3860, roughness: 0.35 }));
+    const pGeo = getSharedGeometry("soldier:body-plate", () => {
+      const shape = new THREE.Shape();
+      shape.moveTo(-0.115, -0.145); shape.lineTo(0.115, -0.145);
+      shape.lineTo(0.115, 0.113); shape.lineTo(0.083, 0.145);
+      shape.lineTo(-0.083, 0.145); shape.lineTo(-0.115, 0.113);
+      shape.closePath();
+      const geometry = new THREE.ExtrudeGeometry(shape, { depth: 0.014, bevelEnabled: true, bevelThickness: 0.004, bevelSize: 0.004, bevelSegments: 2 });
+      geometry.center();
+      return geometry;
+    });
+    const pStripe = new THREE.Mesh(getSharedGeometry("soldier:body-plate-stripe", () => new THREE.BoxGeometry(0.19, 0.02, 0.02)), new THREE.MeshStandardMaterial({ color: 0x2ea8ff, emissive: 0x0a3860, roughness: 0.35 }));
     pStripe.position.set(0, 0.02, 0.003);
     this.bodyPlate = new THREE.Mesh(pGeo, new THREE.MeshStandardMaterial({ color: 0x1e242c, roughness: 0.55, metalness: 0.25 }));
     this.bodyPlate.add(pStripe);

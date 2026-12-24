@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { isSharedGeometry } from "./geometryCache";
 import type { Effects } from "./effects";
 import { ball, box, cyl, createThrowingKnife, gunMaterial, merge } from "./models";
 import type { Actor } from "./actor";
@@ -709,7 +710,7 @@ export class Grenades {
       const k = r.t / 0.7;
       if (k >= 1) {
         this.scene.remove(r.mesh);
-        (r.mesh.geometry as THREE.BufferGeometry).dispose();
+        if (!isSharedGeometry(r.mesh.geometry)) r.mesh.geometry.dispose();
         (r.mesh.material as THREE.Material).dispose();
         this.rings.splice(i, 1);
         continue;

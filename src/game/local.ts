@@ -7,6 +7,7 @@ import { MAX_ARMOR, MOVE, OPTICS, OPTIC_ORDER, PLATE_ARMOR, WEAPONS, ATTACHMENT_
 import type { Effects } from "./effects";
 import { gunSkinGeometry, type OutfitDef } from "./cosmetics";
 import { box, buildOptic, createBinoculars, createBioScanner, createKnifeHandViewmodel, createSignalCanister, createStimViewmodel, gunParts, merge, MUZZLE_Z, type BioScanner, type GunPart } from "./models";
+import { isSharedGeometry } from "./geometryCache";
 import { AIRSPACE_CD, BINOC_RANGE, type StreakId } from "./killstreaks";
 import { FIELD_KILL_CREDIT, FIELD_RECHARGE, SILENT_STEP_DUR, type FieldKind } from "./fieldUpgrades";
 import { bindLabel } from "./keybinds";
@@ -18,7 +19,7 @@ import type { Pickups } from "./pickups";
 import { ARC_SEGMENTS, simulateArc, type Grenades, type Knives } from "./props";
 import type { LethalId, Nade, Perk, Req } from "./types";
 import { TAU, clamp, damp, lerp, rand, wrapAngle } from "./utils";
-import { PLAY_RADIUS, WATER_Y, type World } from "./world";
+import { PLAY_RADIUS, WATER_Y, type Ladder, type World } from "./world";
 import { ZIP_GRAB_RANGE, balloonRayHit, zipDirAt, zipNearest, zipPointAt, zipRayHit, type ZipAnchor } from "./ziplines";
 import { AMMO_LOCAL, CAR_LENGTHS, LEVER_BRAKE, LEVER_HORN, collideTrainWalls, fromCarLocal, trainCarLocal, type RailFrame, type TrainRig } from "./train";
 
@@ -32,7 +33,7 @@ const GRAVITY = 9.8;
 
 export type PState =
   | "idle" | "walk" | "sprint" | "tacsprint" | "crouch" | "crouchwalk" | "slide" | "jump" | "fall"
-  | "mantle" | "ads" | "hipfire" | "reload" | "grenade" | "melee" | "downed" | "dead" | "zip";
+  | "mantle" | "ladder" | "ads" | "hipfire" | "reload" | "grenade" | "melee" | "downed" | "dead" | "zip";
 
 export interface LocalDeps {
   input: Input;
@@ -502,6 +503,8 @@ export class LocalPlayer {
   private stuckT = 0;
   private ladderClimb = false;
   private ladderRung = -1;
+  private activeLadder: Ladder | null = null;
+  private ladderRungY = -1;
   private breathT = 0;
   private breathCd = 0;
   // optic dual-mode state (reset on ADS exit / swap / vehicle / death)
@@ -755,7 +758,7 @@ export class LocalPlayer {
       this.opticGroup.traverse((o) => {
         const m = o as THREE.Mesh;
         if (!m.isMesh) return;
-        m.geometry.dispose();
+        if (!isSharedGeometry(m.geometry)) m.geometry.dispose();
         (m.material as THREE.Material).dispose();
       });
       this.opticGroup = null;
@@ -931,6 +934,10 @@ export class LocalPlayer {
    * while driving, and stacked on top of the current gun once on foot.
    */
   dispose() {
+    this.activeLadder = null;
+    this.mantleT = 0;
+    this.ladderClimb = false;
+    this.ladderRung = -1;
     this.view.visible = false;
     this.view.removeFromParent();
     this.armR.removeFromParent();
@@ -939,7 +946,7 @@ export class LocalPlayer {
       g.traverse((o) => {
         const mesh = o as THREE.Mesh;
         if (!mesh.isMesh) return;
-        mesh.geometry.dispose();
+        if (!isSharedGeometry(mesh.geometry)) mesh.geometry.dispose();
         const mat = mesh.material as THREE.Material | THREE.Material[];
         (Array.isArray(mat) ? mat : [mat]).forEach((m) => {
           (m as THREE.MeshBasicMaterial).map?.dispose(); // frees the scanner OLED CanvasTexture etc.
@@ -951,7 +958,7 @@ export class LocalPlayer {
       const mesh = o as THREE.Mesh;
       if (!mesh.isMesh) return;
       // the view gun's geometry comes from the shared cache in models.ts — never dispose it
-      if (mesh !== this.viewBody) mesh.geometry.dispose();
+      if (mesh !== this.viewBody && !isSharedGeometry(mesh.geometry)) mesh.geometry.dispose();
       const mat = mesh.material as THREE.Material | THREE.Material[];
       (Array.isArray(mat) ? mat : [mat]).forEach((m) => {
         (m as THREE.MeshBasicMaterial).map?.dispose();
@@ -1351,6 +1358,7 @@ export class LocalPlayer {
     if (!me.alive) this.state = "dead";
     else if (me.downed) this.state = "downed";
     else if (this.mantleT > 0) this.state = "mantle";
+    else if (this.activeLadder) this.state = "ladder";
     else if (this.slideT > 0) this.state = "slide";
     else if (!this.grounded) this.state = this.vy > 0 ? "jump" : "fall";
     else if (this.throwHold || this.throwT > 0) this.state = "grenade";
@@ -2261,54 +2269,20 @@ export class LocalPlayer {
   /** Jump toward a low wall and pull yourself up onto it. */
   private tryMantle(sprint = false) {
     const me = this.me;
-    // facade ladder: climb straight up the wall and over the parapet
-    // (a sprint-vault never grabs ladders — it is for sills and cover). The
-    // ride hugs the wall (rise at the ladder line, then step over) instead of
-    // lerping diagonally through it. Only grab it while facing the wall.
+    // Facade ladder: attach and let movement control the climb, like a
+    // Warzone ladder, instead of a one-shot teleport over the parapet.
     this.ladderClimb = false;
     const lad = sprint ? null : this.d.world.ladderAt(me.pos.x, me.pos.z, me.pos.y);
-    // validate the top-out before committing: a real floor at ladder-top
-    // height, headroom, and a capsule-free landing — deeper insets are
-    // tried first so a cheek wall/parapet/stair hole at the default spot
-    // can never deposit the player inside geometry (the old fixed 0.95 m
-    // landing wedged players into roof structures / dropped them through
-    // visual-only landings)
-    let landInset = -1;
-    let landX = 0, landZ = 0;
     if (lad && -(Math.sin(this.yaw) * lad.nx + Math.cos(this.yaw) * lad.nz) > 0.1) {
-      const w = this.d.world;
-      for (const inset of [0.95, 1.35, 1.75, 2.2, 2.7, 3.3, 4.0]) {
-        let lx = lad.x - lad.nx * inset;
-        let lz = lad.z - lad.nz * inset;
-        // the world-edge clamp would fake a huge probe displacement near the
-        // map border — pre-clamp the candidate so only real embeds register
-        const ld = Math.hypot(lx, lz);
-        if (ld > PLAY_RADIUS) { lx *= PLAY_RADIUS / ld; lz *= PLAY_RADIUS / ld; }
-        const sup = w.supportHeight(lx, lz, lad.y1);
-        if (Math.abs(sup - lad.y1) > 0.4 || !w.hasHeadroom(lx, lz, sup)) continue;
-        const probe = this.mantleProbe.set(lx, sup, lz);
-        w.moveCircle(probe, 0, 0, 0.45, bodyHeight(0));
-        if (Math.hypot(probe.x - lx, probe.z - lz) > 0.06) continue;
-        landInset = inset;
-        landX = lx;
-        landZ = lz;
-        break;
-      }
-    }
-    if (lad && landInset > 0) {
-      this.mantleDur = MANTLE_TIME;
-      this.mantleDrop = false;
-      this.ladderClimb = true;
-      this.mantleFrom.copy(me.pos);
-      this.mantleMid.set(lad.x + lad.nx * 0.55, lad.y1, lad.z + lad.nz * 0.55);
-      this.mantleTo.set(landX, lad.y1, landZ);
-      this.mantleArc = 1.15; // arc clears the parapet while stepping over
-      this.ladderRung = -1;
-      this.mantleT = clamp((lad.y1 - me.pos.y) / 3.0, 0.6, 5.5); // ~3 m/s climb
-      this.inspectT = 0;
+      this.activeLadder = lad;
+      this.ladderRungY = Math.floor((me.pos.y - lad.y0) / 0.42);
+      me.pos.x = lad.x + lad.nx * 0.55;
+      me.pos.z = lad.z + lad.nz * 0.55;
+      this.velX = 0;
+      this.velZ = 0;
       this.vy = 0;
       this.grounded = false;
-      this.d.audio.step(0.6);
+      this.inspectT = 0;
       return true;
     }
     const fx = Math.sin(this.yaw);
@@ -2437,6 +2411,120 @@ export class LocalPlayer {
     const sprintEdge = input.takeSprintEdge();
     if (input.consume("prone")) me.stance = me.stance === 2 ? 0 : 2;
     let jump = input.consume("jump") && !f.blocked;
+
+    // Warzone-style facade ladders: face one, hold W to attach and climb,
+    // hold S to descend, Space to jump away, and W at the top to mantle over.
+    if (this.activeLadder) {
+      const lad = this.activeLadder;
+      if (jump) {
+        this.activeLadder = null;
+        me.pos.x += lad.nx * 0.85;
+        me.pos.z += lad.nz * 0.85;
+        this.velX = lad.nx * 2.5;
+        this.velZ = lad.nz * 2.5;
+        this.vy = MOVE.jumpVel * 0.8;
+        this.grounded = false;
+        this.fallStartY = me.pos.y;
+      } else if (crouchPressed) {
+        this.activeLadder = null;
+        me.pos.x += lad.nx * 0.35;
+        me.pos.z += lad.nz * 0.35;
+        this.grounded = false;
+        this.vy = -1;
+      } else {
+        const vertical = clamp(move.y, -1, 1);
+        const speed = 2.8;
+        me.pos.x = lad.x + lad.nx * 0.55;
+        me.pos.z = lad.z + lad.nz * 0.55;
+        me.pos.y = clamp(me.pos.y + vertical * speed * dt, lad.y0, lad.y1 + 0.12);
+        me.stance = 0;
+        me.speed = Math.abs(vertical) * speed;
+        this.velX = 0;
+        this.velZ = 0;
+        this.vy = 0;
+        this.grounded = false;
+        this.inspectT = 0;
+
+        const rung = Math.floor((me.pos.y - lad.y0) / 0.42);
+        if (rung !== this.ladderRungY && Math.abs(vertical) > 0.05) {
+          this.ladderRungY = rung;
+          this.d.audio.step(Math.abs(vertical) * 0.42);
+        }
+
+        if (me.pos.y >= lad.y1 - 0.08 && vertical > 0.15) {
+          const world = this.d.world;
+          let landing = false;
+          let landX = 0;
+          let landY = lad.y1;
+          let landZ = 0;
+          for (const inset of [0.95, 1.35, 1.75, 2.2, 2.7, 3.3, 4.0]) {
+            let lx = lad.x - lad.nx * inset;
+            let lz = lad.z - lad.nz * inset;
+            const distance = Math.hypot(lx, lz);
+            if (distance > PLAY_RADIUS) {
+              lx *= PLAY_RADIUS / distance;
+              lz *= PLAY_RADIUS / distance;
+            }
+            const support = world.supportHeight(lx, lz, lad.y1);
+            if (Math.abs(support - lad.y1) > 0.4 || !world.hasHeadroom(lx, lz, support)) continue;
+            const probe = this.mantleProbe.set(lx, support, lz);
+            world.moveCircle(probe, 0, 0, 0.45, bodyHeight(0));
+            if (Math.hypot(probe.x - lx, probe.z - lz) > 0.06) continue;
+            landing = true;
+            landX = lx;
+            landY = support;
+            landZ = lz;
+            break;
+          }
+          if (landing) {
+            this.activeLadder = null;
+            this.mantleFrom.copy(me.pos);
+            this.mantleMid.set(lad.x + lad.nx * 0.55, lad.y1, lad.z + lad.nz * 0.55);
+            this.mantleTo.set(landX, landY, landZ);
+            this.mantleArc = 1.15;
+            this.mantleDur = MANTLE_TIME;
+            this.mantleDrop = false;
+            this.ladderClimb = true;
+            this.ladderRung = -1;
+            this.mantleT = this.mantleDur;
+            this.grounded = false;
+          } else {
+            me.pos.y = lad.y1 - 0.08;
+          }
+        } else if (me.pos.y <= lad.y0 + 0.06 && vertical < -0.15) {
+          this.activeLadder = null;
+          me.pos.y = lad.y0;
+          this.grounded = true;
+          this.vy = 0;
+        }
+      }
+      me.mx = 0;
+      me.mz = clamp(move.y, -1, 1);
+      me.yaw = this.yaw;
+      me.pitch = this.pitch;
+      return;
+    }
+
+    if (this.grounded && moving > 0.05 && move.y > 0.25) {
+      const lad = world.ladderAt(me.pos.x, me.pos.z, me.pos.y);
+      if (lad && -(Math.sin(this.yaw) * lad.nx + Math.cos(this.yaw) * lad.nz) > 0.1) {
+        this.activeLadder = lad;
+        this.ladderRungY = Math.floor((me.pos.y - lad.y0) / 0.42);
+        me.pos.x = lad.x + lad.nx * 0.55;
+        me.pos.z = lad.z + lad.nz * 0.55;
+        this.velX = 0;
+        this.velZ = 0;
+        this.vy = 0;
+        this.grounded = false;
+        this.inspectT = 0;
+        me.stance = 0;
+        me.mx = 0;
+        me.mz = clamp(move.y, -1, 1);
+        me.yaw = this.yaw;
+        me.pitch = this.pitch;
+        return;
+      }
+    }
 
     // sprinting builds into a tac-sprint; once cancelled it stays off until the weapon is raised
     // the cancel must also survive while aim/fire stays held — otherwise sprint re-engages

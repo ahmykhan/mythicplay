@@ -3,7 +3,7 @@ import { BIND_DEFS, getBinding, getBindings, onBindingsChanged } from "./keybind
 export type Action =
   | "reload" | "jump" | "crouch" | "prone" | "heal" | "lethal" | "tactical" | "use" | "plate" | "melee" | "inventory" | "ping"
   | "slot1" | "slot2" | "slot3" | "slot4" | "next" | "prev" | "pause" | "map" | "inspect" | "stim" | "uav" | "voiceChannel" | "streak"
-  | "seat1" | "seat2" | "seat3" | "seat4" | "trophy" | "vehicle" | "buy" | "buy7" | "buy8" | "buy9" | "mute" | "field" | "perf" | "opticToggle";
+  | "seat1" | "seat2" | "seat3" | "seat4" | "trophy" | "vehicle" | "buy" | "buy7" | "buy8" | "buy9" | "mute" | "field" | "perf" | "perfAudit" | "opticToggle";
 
 /** Binding ids that are held-state only (no queued tap action). */
 const HELD_ONLY = new Set(["forward", "back", "strafeLeft", "strafeRight", "sprint", "leanLeft", "leanRight", "ptt", "fire", "aim"]);
@@ -229,7 +229,12 @@ export class Input {
       }
       return;
     }
-    // lean-left peek key (hold) — reads from the held set even as a modifier
+    if (e.code === "F3" && e.shiftKey) {
+      e.preventDefault();
+      if (!e.repeat) this.queue.add("perfAudit");
+      return;
+    }
+    // lean-left peek key (hold, remappable) — reads from the held set even as a modifier
     if (code === this.leanLeftCode) {
       e.preventDefault();
       this.keys.add(code);
