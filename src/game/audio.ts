@@ -85,6 +85,7 @@ const ALL_SLOTS = [
   "train_chug_loop", "train_horn", "train_brake",
   "waterfall_loop", "fountain_loop",
   "rail_crossing_clunk", "crossing_bell_loop",
+  "optic_toggle", "optic_zoom", "breath_hold",
 ];
 /** Loaded first so combat audio is ready immediately after unlock. */
 const PRIORITY_SLOTS = [
@@ -1007,6 +1008,26 @@ export class AudioEngine {
   /** Crossing warning bell bed (per-crossing key; level 0 when the train clears). */
   crossingBell(idx: number, level: number, pan = 0) {
     this.loopBed("crossing_bell_loop", level, pan, `bell${idx}`, 0.5);
+  }
+
+  /** Machined steel detent click (hybrid flip / thermal toggle). */
+  opticToggle() {
+    if (!this.play("optic_toggle", 0.8)) this.burst({ dur: 0.08, gain: 0.25, freq: 3200, sweep: 1800, type: "bandpass", q: 1.6 });
+  }
+
+  /** Knurled zoom-ring ratchet (variable magnification snap). */
+  opticZoom() {
+    if (!this.play("optic_zoom", 0.85)) this.burst({ dur: 0.14, gain: 0.2, freq: 2200, sweep: 1500, type: "bandpass", q: 1.4 });
+  }
+
+  /** Quiet focused inhale as breath-hold steady aim engages. */
+  breathHold() {
+    if (!this.play("breath_hold", 0.7)) this.burst({ dur: 0.4, gain: 0.05, freq: 900, type: "bandpass", q: 0.7 });
+  }
+
+  /** Rangefinder lock confirmation beep (ballistic smart scope). */
+  rangeZero() {
+    if (!this.play("ping_enemy", 0.5)) this.tone({ freq: 1560, dur: 0.09, gain: 0.16 });
   }
 
   /** Air-brake screech + release hiss (vol/pan/dist from the locomotive). */

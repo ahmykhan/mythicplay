@@ -106,6 +106,10 @@ export interface Settings {
   sixthSense: boolean;
   /** visual preset: gritty tactical grade (default) or classic bright */
   visual: "gritty" | "bright";
+  /** reticle artwork style: 0 Classic Dot · 1 Precision Cross · 2 Tactical Chevron · 3 Blue Dot */
+  reticleStyle: number;
+  /** micro-reflex dot colour: red / cyan / green */
+  dotColor: "red" | "cyan" | "green";
 }
 
 export type PopKind = "armor" | "elim" | "head" | "long" | "multi" | "info" | "silent" | "melee" | "cash" | "downed";
@@ -224,6 +228,25 @@ export interface HudState {
   scopeK: number;
   scopeSwayX: number;
   scopeSwayY: number;
+  /** dynamic scope-shadow offset (px, recoil/flick driven) */
+  scopeShadowX: number;
+  scopeShadowY: number;
+  /** optic toggled-mode active (canted dot / flipped magnifier / 11x / thermal on) */
+  opticAlt: boolean;
+  /** thermal vision currently rendering heat silhouettes */
+  thermalOn: boolean;
+  /** thermal palette: 0 orange-hot on indigo · 1 white-hot */
+  thermalPal: number;
+  /** breath-hold state: 0 none · 1 holding steady · 2 exhale recovery */
+  breathState: number;
+  /** seconds of breath-hold left while holding */
+  breathLeft: number;
+  /** ballistic rangefinder: live centre distance in m (-1 none) */
+  rangeDist: number;
+  /** ballistic locked distance in m (-1 none) */
+  rangeLock: number;
+  /** ballistic drop dot vertical offset as a fraction of lens radius (0 = centre) */
+  dropK: number;
   /** raw ADS blend 0..1 */
   aimK: number;
   stance: number;

@@ -562,6 +562,48 @@ function crossingBellLoop(name) {
   return normalize(loopXfade(out, dur, xf), -6);
 }
 
+/** Optic detent click (0.16 s): crisp machined-steel snap — short filtered
+ *  noise strike + two resonant pings (latch + housing ring), quick decay. */
+function opticToggle(name) {
+  return oneShot(name, 0.16, (out, r) => {
+    const w = white(r, out.length);
+    seg(out, env(lp(w, 5200), { attack: 0.0005, tau: 0.012 }), 0, 0.9);      // latch snap
+    tick(out, r, { at: 0.002, f: 3400, q: 3.0, dur: 0.03, g: 0.55 });          // steel ping
+    seg(out, sineConst(4700, 0.045, { tau: 0.016 }), 0.003, 0.3);              // high ring
+    seg(out, sineConst(2150, 0.07, { tau: 0.028 }), 0.006, 0.22);              // housing body
+    tick(out, r, { at: 0.045, f: 2600, q: 2.2, dur: 0.02, g: 0.28 });          // detent seat
+  });
+}
+
+/** Zoom-ring ratchet (0.20 s): smooth knurled clicks sweeping in — four
+ *  staggered detent ticks with a low mechanical thunk bed. */
+function opticZoom(name) {
+  return oneShot(name, 0.2, (out, r) => {
+    const w = white(r, out.length);
+    seg(out, env(lp(w, 1800), { attack: 0.002, tau: 0.09 }), 0, 0.35);        // ring drag bed
+    thud(out, r, { at: 0.01, f: 320, dur: 0.06, g: 0.4 });                      // mechanism thunk
+    for (let k = 0; k < 4; k++) {
+      const at = 0.015 + k * 0.042;
+      tick(out, r, { at, f: 2900 - k * 220, q: 2.6, dur: 0.022, g: 0.4 });     // knurl ratchet clicks
+    }
+    tick(out, r, { at: 0.16, f: 1800, q: 2.0, dur: 0.03, g: 0.35 });           // final detent seat
+    seg(out, sineConst(1650, 0.05, { tau: 0.02 }), 0.162, 0.18);
+  });
+}
+
+/** Breath hold (0.55 s): quiet focused tactical inhale — slow swelling
+ *  band-passed breath noise, no harsh attack, gentle release tail. */
+function breathHold(name) {
+  return oneShot(name, 0.55, (out, r) => {
+    const w = white(r, out.length);
+    const br = bp(w, 900, 0.7);
+    const swelled = env(br, { attack: 0.16, tau: 0.34 });
+    seg(out, swelled, 0, 0.5);
+    const w2 = white(r, out.length);
+    seg(out, env(lp(w2, 1400), { attack: 0.2, tau: 0.3 }), 0.02, 0.16);       // soft chest undertone
+  });
+}
+
 function trainChugLoop(name) {
   const r = mulberry(hashStr(name));
   const dur = 1.6;
@@ -1409,6 +1451,9 @@ self_revive_loop: () => selfReviveLoop("self_revive_loop"),
   }),
   drone_hum_loop: () => droneHumLoop("drone_hum_loop"),
   train_chug_loop: () => trainChugLoop("train_chug_loop"),
+  optic_toggle: () => opticToggle("optic_toggle"),
+  optic_zoom: () => opticZoom("optic_zoom"),
+  breath_hold: () => breathHold("breath_hold"),
   rail_crossing_clunk: () => railCrossingClunk("rail_crossing_clunk"),
   crossing_bell_loop: () => crossingBellLoop("crossing_bell_loop"),
   waterfall_loop: () => waterfallLoop("waterfall_loop"),

@@ -706,17 +706,21 @@ export const puffTexture = () =>
 
 /* ------------------------------------------------------------ reticles */
 
-/** Glowing sight reticles drawn on transparent quads inside the 3D optics. */
+/** Glowing sight reticles drawn on transparent quads inside the 3D optics.
+ *  style: 0 Classic (per-kind artwork) · 1 Precision Cross · 2 Tactical
+ *  Chevron · 3 Blue Dot. color: reticle glow (red/cyan/green pick). */
 const reticleCache = new Map<string, THREE.CanvasTexture>();
-export function reticleTexture(kind: "dot" | "holo" | "2x" | "mil"): THREE.CanvasTexture {
-  let tex = reticleCache.get(kind);
+export function reticleTexture(kind: string, style = 0, color = "255,64,40"): THREE.CanvasTexture {
+  const key = `${kind}|${style}|${color}`;
+  let tex = reticleCache.get(key);
   if (tex) return tex;
+  const rgb = style === 3 ? "77,163,255" : color;
   tex = make(
     256,
     (g, s) => {
       const m = s / 2;
-      const red = "rgba(255,64,40,0.95)";
-      g.shadowColor = "rgba(255,50,25,0.85)";
+      const red = `rgba(${rgb},0.95)`;
+      g.shadowColor = `rgba(${rgb},0.85)`;
       g.shadowBlur = 7;
       g.fillStyle = red;
       g.strokeStyle = red;
@@ -732,8 +736,43 @@ export function reticleTexture(kind: "dot" | "holo" | "2x" | "mil"): THREE.Canva
         g.lineTo(x1, y1);
         g.stroke();
       };
-      if (kind === "dot") {
+      if (style === 3 || (style === 0 && kind === "dot")) {
         dot(m, m, 7);
+      } else if (style === 1) {
+        // Precision Cross: hairline crosshair + fine centre dot
+        g.shadowBlur = 3;
+        line(m - 92, m, m - 14, m, 3.5);
+        line(m + 14, m, m + 92, m, 3.5);
+        line(m, m - 92, m, m - 14, 3.5);
+        line(m, m + 14, m, m + 92, 3.5);
+        dot(m, m, 4.5);
+      } else if (style === 2 || kind === "chevron") {
+        // Tactical Chevron: inverted chevron apex over a fine cross
+        g.lineWidth = 7;
+        g.beginPath();
+        g.moveTo(m - 34, m - 62);
+        g.lineTo(m, m - 30);
+        g.lineTo(m + 34, m - 62);
+        g.stroke();
+        line(m - 86, m - 12, m - 20, m - 12, 5);
+        line(m + 20, m - 12, m + 86, m - 12, 5);
+        line(m, m + 16, m, m + 84, 5);
+        dot(m, m - 12, 6);
+      } else if (kind === "tpost") {
+        // VKL pattern: thick outer T-posts narrowing to a glowing centre cross
+        g.shadowBlur = 5;
+        line(m - 110, m, m - 42, m, 13);
+        line(m + 42, m, m + 110, m, 13);
+        line(m, m - 110, m, m - 40, 13);
+        line(m, m + 26, m, m + 108, 9);
+        for (const o of [44, 66, 88]) dot(m, m + o, 4); // bottom range stadia
+        dot(m, m, 7);
+      } else if (kind === "cross") {
+        line(m - 84, m, m - 16, m, 5);
+        line(m + 16, m, m + 84, m, 5);
+        line(m, m - 84, m, m - 16, 5);
+        line(m, m + 16, m, m + 84, 5);
+        dot(m, m, 5.5);
       } else if (kind === "holo") {
         g.lineWidth = 7;
         g.beginPath();
@@ -744,7 +783,7 @@ export function reticleTexture(kind: "dot" | "holo" | "2x" | "mil"): THREE.Canva
         line(m, m + 64, m, m + 92, 7);
         line(m - 92, m, m - 64, m, 7);
         line(m + 64, m, m + 92, m, 7);
-      } else if (kind === "2x") {
+      } else if (kind === "chevron2x") {
         // Battle-royale-style illuminated chevron over a fine cross with mil ticks
         g.lineWidth = 7;
         g.beginPath();
@@ -776,7 +815,7 @@ export function reticleTexture(kind: "dot" | "holo" | "2x" | "mil"): THREE.Canva
     },
     false,
   );
-  reticleCache.set(kind, tex);
+  reticleCache.set(key, tex);
   return tex;
 }
 

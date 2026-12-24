@@ -3,7 +3,7 @@ import { Actor, CHUTE, FALL, GROUND, PLANE, ZIP, bodyHeight, descend, eyeHeight 
 import { PLANE_SPEED } from "./flight";
 import { PlateAnimation } from "./plateAnim";
 import type { AudioEngine } from "./audio";
-import { MAX_ARMOR, MOVE, OPTICS, PLATE_ARMOR, WEAPONS, ATTACHMENT_OPTIC, OPTIC_ATTACHMENT, damageAt, effectiveDef, opticLegal, WEAPON_ORDER, type BuyItemId, type LevelConfig, type OpticId, type OpticSlot, type WeaponAttachments, type WeaponDef, type WeaponId } from "./config";
+import { MAX_ARMOR, MOVE, OPTICS, OPTIC_ORDER, PLATE_ARMOR, WEAPONS, ATTACHMENT_OPTIC, OPTIC_ATTACHMENT, damageAt, effectiveDef, normalizeOpticSlot, opticLegal, WEAPON_ORDER, type BuyItemId, type LevelConfig, type OpticId, type OpticSlot, type WeaponAttachments, type WeaponDef, type WeaponId } from "./config";
 import type { Effects } from "./effects";
 import { gunSkinGeometry, type OutfitDef } from "./cosmetics";
 import { box, buildOptic, createBinoculars, createBioScanner, createKnifeHandViewmodel, createSignalCanister, createStimViewmodel, gunParts, merge, MUZZLE_Z, type BioScanner, type GunPart } from "./models";
@@ -66,6 +66,10 @@ export interface LocalFrame {
   blocked: boolean;
   autoFire: boolean;
   sensitivity: number;
+  /** reticle artwork style 0..3 (Settings) */
+  reticleStyle: number;
+  /** micro dot colour pick (Settings) */
+  dotColor: "red" | "cyan" | "green";
   /** stage-1 cargo-bay cinematic camera pose (null = normal camera rig) */
   infilCam: { pos: THREE.Vector3; look: THREE.Vector3 } | null;
 }
@@ -413,6 +417,29 @@ export class LocalPlayer {
   private ladderRung = -1;
   private breathT = 0;
   private breathCd = 0;
+  // optic dual-mode state (reset on ADS exit / swap / vehicle / death)
+  private cantOn = false;
+  private cantK = 0;
+  private flipOn = false;
+  private flipK = 0;
+  private varHi = false;
+  private varK = 0;
+  private thermalMode = 0; // 0 off · 1 orange-hot · 2 white-hot (atherm only)
+  private rangeLive = -1;
+  private rangeLocked = -1;
+  private rangeTickT = 0;
+  private shadowX = 0;
+  private shadowY = 0;
+  private retStyle = 0;
+  private dotColorName: "red" | "cyan" | "green" = "red";
+  private opticFlipPivot: THREE.Group | null = null;
+  private opticHiReticle: THREE.Mesh | null = null;
+  private opticLoReticle: THREE.Mesh | null = null;
+  private opticScreen: THREE.Mesh | null = null;
+  private readonly adsAnchorAlt = new THREE.Vector3();
+  private hasAltAnchor = false;
+  private readonly rangeStart = new THREE.Vector3();
+  private readonly rangeDir = new THREE.Vector3();
   private landDip = 0;
   /** movement slowdown right after a hard landing, decaying over ~0.6s */
   private stagger = 0;
@@ -524,8 +551,8 @@ export class LocalPlayer {
     this.slots = loadoutSlots(loadout, sandboxGuns);
     this.attachments = {} as Record<WeaponId, { optic: OpticSlot; muzzle: "standard" | "suppressor" | "compensator"; mag: "standard" | "extended_mag" | "fast_hands" }>;
     for (const id of WEAPON_ORDER) {
-      const att = { ...loadout.attachments[id] };
-      if (!opticLegal(WEAPONS[id], att.optic)) att.optic = "reflex";
+      const att = { ...loadout.attachments[id], optic: normalizeOpticSlot(loadout.attachments[id].optic) };
+      if (!opticLegal(WEAPONS[id], att.optic)) att.optic = "micro";
       this.attachments[id] = att;
     }
     this.optics = {} as Record<WeaponId, OpticId>;
@@ -633,9 +660,18 @@ export class LocalPlayer {
       });
       this.opticGroup = null;
     }
-    const built = buildOptic(id, optic);
+    const dotRgb = this.dotColorName === "cyan" ? "64,220,255" : this.dotColorName === "green" ? "90,255,140" : "255,64,40";
+    const built = buildOptic(id, optic, this.retStyle, dotRgb);
     this.opticGroup = built.group;
     this.viewGun.add(built.group);
+    this.opticFlipPivot = built.flipPivot ?? null;
+    this.opticHiReticle = built.hiReticle ?? null;
+    this.opticLoReticle = built.loReticle ?? null;
+    this.opticScreen = built.screenMesh ?? null;
+    this.hasAltAnchor = !!built.altAnchor;
+    if (built.altAnchor) this.adsAnchorAlt.copy(built.group.position).add(built.altAnchor.position);
+    this.resetOpticModes();
+    if (this.opticFlipPivot) this.opticFlipPivot.rotation.z = 0;
     // articulated parts (mag/bolt/pump/slide) animated for reloads and cycling
     for (const m of [this.magMesh, this.boltMesh, this.pumpMesh, this.slideMesh]) {
       if (m) this.viewGun.remove(m);
@@ -910,7 +946,8 @@ export class LocalPlayer {
    *  slot with its attachments; the old gun is already lying on the floor. */
   equipGroundWeapon(w: WeaponId, atts: WeaponAttachments) {
     const att = { ...atts };
-    if (!opticLegal(WEAPONS[w], att.optic)) att.optic = "reflex";
+    att.optic = normalizeOpticSlot(att.optic);
+    if (!opticLegal(WEAPONS[w], att.optic)) att.optic = "micro";
     this.attachments[w] = att;
     this.optics[w] = ATTACHMENT_OPTIC[att.optic];
     const idx = Math.max(0, this.slots.indexOf(this.me.weapon));
@@ -939,7 +976,7 @@ export class LocalPlayer {
   /** Cycle this weapon's fitting through the Gunsmith optics legal for its class. */
   private cycleOptic() {
     const me = this.me;
-    const legal: OpticSlot[] = (["iron", "reflex", "optic2x", "scope4x", "sniper8x"] as OpticSlot[]).filter((o) => opticLegal(WEAPONS[me.weapon], o));
+    const legal: OpticSlot[] = OPTIC_ORDER.filter((o) => opticLegal(WEAPONS[me.weapon], o));
     const cur = this.attachments[me.weapon].optic;
     const nextSlot = legal[(legal.indexOf(cur) + 1) % legal.length];
     this.attachments[me.weapon] = { ...this.attachments[me.weapon], optic: nextSlot };
@@ -994,8 +1031,8 @@ export class LocalPlayer {
     this.perk = next.perk;
     this.slots = loadoutSlots(next, false);
     for (const id of WEAPON_ORDER) {
-      const att = { ...next.attachments[id] };
-      if (!opticLegal(WEAPONS[id], att.optic)) att.optic = "reflex";
+      const att = { ...next.attachments[id], optic: normalizeOpticSlot(next.attachments[id].optic) };
+      if (!opticLegal(WEAPONS[id], att.optic)) att.optic = "micro";
       this.attachments[id] = att;
       this.optics[id] = ATTACHMENT_OPTIC[att.optic];
       this.reserve[id] = WEAPONS[id].maxReserve;
@@ -1175,6 +1212,11 @@ export class LocalPlayer {
     const { input } = this.d;
     const me = this.me;
     this.t += dt;
+    if (f.reticleStyle !== this.retStyle || f.dotColor !== this.dotColorName) {
+      this.retStyle = f.reticleStyle;
+      this.dotColorName = f.dotColor;
+      this.applyViewWeapon(me.weapon); // rebuild the hollow optic with the new reticle art
+    }
     this.updateSurvivalFeel(dt);
     if (!me.downed) this.selfReviveT = 0;
     this.updatePing();
@@ -1265,7 +1307,7 @@ export class LocalPlayer {
     const { input } = this.d;
     const look = input.takeLook();
     if (!this.me.alive || f.blocked) return;
-    const zoom = clamp(lerp(1, this.optic.sensMultiplier, this.aimT), 0.15, 1);
+    const zoom = clamp(lerp(1, this.sensNow(), this.aimT), 0.1, 1);
     const sticky = this.onTarget && input.lookSource !== "mouse" ? 0.65 : 1;
     const sens = f.sensitivity * zoom * sticky;
     this.yaw -= look.x * 0.0023 * sens;
@@ -2917,7 +2959,8 @@ export class LocalPlayer {
     }
     if (input.consume("reload")) this.startReload();
     if (input.consume("inspect") && !f.blocked) this.startInspect();
-    if (input.consume("ping") && !f.blocked) this.placePing();
+    if (input.consume("opticToggle") && !f.blocked) this.toggleOpticMode(true);
+    else if (input.consume("ping") && !f.blocked) this.placePing();
     const streakTap = input.consume("streak") && !f.blocked;
     if (streakTap) {
       if (this.binoc) {
@@ -3936,7 +3979,10 @@ export class LocalPlayer {
       this.plateAnim.group.visible = false;
     }
     // stim: 0.65s syringe jab -> +35 HP now, then a 2.5s speed/stamina surge with HP regen
-    if (this.d.input.consume("stim") && this.stims > 0 && this.stimAnimT <= 0 && !me.downed) {
+    const stimTap = this.d.input.consume("stim");
+    if (stimTap && this.optic.mode === "ballistic" && this.aimT > 0.5) {
+      this.lockRange(); // B while scoped through Ballistic Smart = range zero (stim stays on B otherwise)
+    } else if (stimTap && this.stims > 0 && this.stimAnimT <= 0 && !me.downed) {
       this.stims--;
       this.stimAnimT = 0.65;
       this.stimApplied = false;
@@ -4141,13 +4187,190 @@ export class LocalPlayer {
     return this.optic.scopeMode === "2d_overlay" && this.aimT >= 0.82;
   }
 
-  /** subtle reticle drift inside the 2D scope lens (px) */
+  /** subtle reticle drift inside the 2D scope lens (px); >=6x glass adds a
+   *  gentle figure-8 breathing sway (stilled by breath-hold, worsened in exhale) */
   get scopeSwayX() {
-    return this.swayX * 26;
+    let x = this.swayX * 26;
+    if (this.optic.zoomFactor >= 6 && this.aimT > 0.5) {
+      const amp = this.breathT > 0 ? 0.6 : this.breathCd > 0 ? 7 : 2.2;
+      x += Math.sin(this.t * 0.9) * amp + Math.sin(this.t * 2.3 + 1.1) * amp * 0.45;
+    }
+    return x;
   }
 
   get scopeSwayY() {
-    return -this.swayY * 26;
+    let y = -this.swayY * 26;
+    if (this.optic.zoomFactor >= 6 && this.aimT > 0.5) {
+      const amp = this.breathT > 0 ? 0.6 : this.breathCd > 0 ? 7 : 2.2;
+      y += Math.cos(this.t * 0.9 + 0.7) * amp;
+    }
+    return y;
+  }
+
+  /** ADS FOV right now (primary or toggled mode) */
+  private fovNow(): number {
+    const o = this.optic;
+    if (o.mode === "canted" && this.cantOn) return o.fovAlt ?? o.fov;
+    if (o.mode === "flip" && this.flipOn) return o.fovAlt ?? o.fov;
+    if (o.mode === "varzoom" && this.varHi) return o.fovAlt ?? o.fov;
+    return o.fov;
+  }
+
+  /** look-sensitivity multiplier right now (primary or toggled mode) */
+  private sensNow(): number {
+    const o = this.optic;
+    if (o.mode === "canted" && this.cantOn) return o.sensAlt ?? o.sensMultiplier;
+    if (o.mode === "flip" && this.flipOn) return o.sensAlt ?? o.sensMultiplier;
+    if (o.mode === "varzoom" && this.varHi) return o.sensAlt ?? o.sensMultiplier;
+    return o.sensMultiplier;
+  }
+
+  /** eye relief right now, blended through cant/flip/zoom transitions */
+  private eyeNow(): number {
+    const o = this.optic;
+    if (o.mode === "canted" && o.eyeAlt !== undefined) return lerp(o.eyeRelief, o.eyeAlt, this.cantK);
+    if (o.mode === "flip" && o.eyeAlt !== undefined) return lerp(o.eyeRelief, o.eyeAlt, this.flipK);
+    if (o.mode === "varzoom" && o.eyeAlt !== undefined) return lerp(o.eyeRelief, o.eyeAlt, this.varK);
+    return o.eyeRelief;
+  }
+
+  /** any toggled optic mode currently engaged (HUD badge) */
+  get opticAltActive(): boolean {
+    return this.cantOn || this.flipOn || this.varHi || this.thermalMode > 0;
+  }
+
+  /** thermal heat-vision rendering right now (ADS through a live thermal optic) */
+  get thermalActive(): boolean {
+    return this.thermalMode > 0 && this.aimT > 0.5 && this.me.alive && !this.me.downed;
+  }
+
+  /** 0 = orange-hot, 1 = white-hot */
+  get thermalPal(): number {
+    return this.thermalMode === 2 ? 1 : 0;
+  }
+
+  /** 0 none · 1 breath held (steady) · 2 exhale recovery */
+  get breathState(): number {
+    return this.breathT > 0 ? 1 : this.breathCd > 0 ? 2 : 0;
+  }
+
+  get breathLeft(): number {
+    return this.breathT > 0 ? Math.max(0, 4.5 - this.breathT) : 0;
+  }
+
+  get rangeDist(): number {
+    return this.rangeLive;
+  }
+  get rangeLock(): number {
+    return this.rangeLocked;
+  }
+
+  /** ballistic drop dot offset as a fraction of the lens radius (same gravity
+   *  model as the bolt-action shot solver: zeroed at 90 m, drop beyond). The
+   *  true drop at 250 m is ~1 mrad (under 1% of the lens), so the indicator
+   *  is display-amplified x12 to read inside the glass — monotonic in the
+   *  real solver drop, which is computed exactly from velocity + gravity. */
+  get dropK(): number {
+    if (this.rangeLocked <= 0 || this.optic.mode !== "ballistic") return 0;
+    const d = this.rangeLocked;
+    if (d <= SNIPER_ZERO) return 0;
+    const v = this.effDef(this.me.weapon).bulletVelocity;
+    const dropM = (0.5 * GRAVITY * d * (d - SNIPER_ZERO)) / (v * v);
+    const ang = dropM / d;
+    const fovRad = THREE.MathUtils.degToRad(this.fovNow());
+    return clamp((Math.tan(ang) / Math.tan(fovRad / 2)) * 12, 0, 0.95);
+  }
+
+  /** dynamic scope-shadow drift (px): fast flicks + recoil kick shove the
+   *  lens shadow, then it settles back to centre */
+  get scopeShadowX(): number {
+    return this.shadowX * this.scopeK;
+  }
+  get scopeShadowY(): number {
+    return this.shadowY * this.scopeK;
+  }
+
+  /** guaranteed cleanup: modes never survive ADS exit, swaps, vehicles, death */
+  private resetOpticModes() {
+    this.cantOn = false;
+    this.flipOn = false;
+    this.varHi = false;
+    this.thermalMode = 0;
+    this.rangeLocked = -1;
+    this.rangeLive = -1;
+    this.breathT = 0;
+    if (this.opticScreen) (this.opticScreen.material as THREE.MeshBasicMaterial).color.setHex(0x24333d);
+  }
+
+  /** T / middle-mouse while ADS drives the fitted optic's mode; off-ADS it pings */
+  private toggleOpticMode(fromMouse: boolean) {
+    const me = this.me;
+    if (!me.alive || me.downed || me.veh >= 0) return;
+    const mode = this.optic.mode;
+    if (this.aimT <= 0.35 || mode === "none") {
+      if (fromMouse) this.placePing();
+      return;
+    }
+    const audio = this.d.audio;
+    switch (mode) {
+      case "canted":
+        this.cantOn = !this.cantOn;
+        audio.opticToggle();
+        break;
+      case "flip":
+        this.flipOn = !this.flipOn;
+        audio.opticToggle();
+        break;
+      case "thermal": {
+        const maxMode = this.opticId === "atherm" ? 2 : 1; // atherm cycles off -> orange -> white
+        this.thermalMode = this.thermalMode >= maxMode ? 0 : this.thermalMode + 1;
+        if (this.opticScreen) {
+          (this.opticScreen.material as THREE.MeshBasicMaterial).color.setHex(this.thermalMode === 2 ? 0xf5f5f5 : this.thermalMode === 1 ? 0xff7b26 : 0x24333d);
+        }
+        audio.opticToggle();
+        break;
+      }
+      case "varzoom":
+        this.varHi = !this.varHi;
+        audio.opticZoom();
+        break;
+      case "ballistic":
+        this.lockRange();
+        break;
+    }
+  }
+
+  /** BALLISTIC SMART: lock the live rangefinder distance as the scope zero */
+  private lockRange() {
+    if (this.optic.mode !== "ballistic" || this.aimT <= 0.35) return;
+    if (this.rangeLive > 0) {
+      this.rangeLocked = this.rangeLive;
+      this.d.audio.rangeZero();
+      this.d.say(`ZERO ${Math.round(this.rangeLocked)} m`, "ballistic drop set", "info");
+    } else {
+      this.d.say("NO RANGE", "aim at a surface to lock", "warn");
+    }
+  }
+
+  /** throttled centre-line rangefinder raycast (ballistic optic only) */
+  private updateRangefinder(dt: number) {
+    const active = this.optic.mode === "ballistic" && this.aimT > 0.5 && this.me.alive && !this.me.downed;
+    if (!active) {
+      this.rangeLive = -1;
+      return;
+    }
+    this.rangeTickT -= dt;
+    if (this.rangeTickT > 0) return;
+    this.rangeTickT = 0.08;
+    this.aimRay(this.rangeStart, this.rangeDir);
+    const hit = this.d.world.raycastHit(this.rangeStart, this.rangeDir, 450, 0, true);
+    let d = hit ? hit.t : Infinity;
+    for (const e of this.enemies()) {
+      const h = e.intersect(this.rangeStart, this.rangeDir, d, 0.08);
+      if (h) d = h.t;
+    }
+    this.rangeLive = Number.isFinite(d) ? d : -1;
+    if (this.rangeLocked > 0 && this.rangeLive > 0 && Math.abs(this.rangeLocked - this.rangeLive) > 60) this.rangeLocked = -1; // re-aimed far away: drop the stale zero
   }
 
   /* -------------------------------------------------------------- camera */
@@ -4167,6 +4390,8 @@ export class LocalPlayer {
     const wantsAim = (onFoot || atvRear || (me.alive && (me.air === FALL || me.air === ZIP) && me.veh < 0)) && !f.blocked && input.aiming() && this.switchT <= 0 && this.sprintOut <= 0 && this.adsBlockT <= 0 && this.mantleT <= 0; // ADS allowed mid-reload; firing stays gated
     // heavier weapons take longer to bring up to the eye
     this.aimT = damp(this.aimT, wantsAim ? 1 : 0, 2.6 / def.adsTime, dt);
+    if (this.aimT < 0.06 && (this.cantOn || this.flipOn || this.varHi || this.thermalMode > 0 || this.rangeLocked > 0)) this.resetOpticModes();
+    this.updateRangefinder(dt);
     // bolt-action: cycling the bolt drops the scope briefly (chamber kick), then it re-raises
     if (def.fireMode === "bolt" && this.boltT > this.boltDur * 0.35) this.aimT = damp(this.aimT, 0, 11, dt);
     const scoped = onFoot && this.scoped;
@@ -4334,26 +4559,33 @@ export class LocalPlayer {
         camera.rotateX(0.22 * jk * jk);
       }
       if (onFoot) camera.rotateZ(-lean * 0.085 - this.strafeK * 0.026 + this.slideK * 0.0785 * this.slideRollDir + this.meleeRoll);
-      // scoped breathing sway; hold Shift to hold your breath
-      if (scoped) {
+      // scoped breathing sway; HOLD Shift while scoped >=6x to hold breath
+      // (up to 4.5 s dead-steady, then a 2.5 s exhale-recovery sway)
+      if (scoped && this.optic.zoomFactor >= 6) {
         this.breathCd = Math.max(0, this.breathCd - dt);
-        if (input.sprintHeld() && this.breathCd <= 0 && this.breathT <= 0) {
-          this.breathT = 4;
-          // that Shift press was for holding breath, not for locking sprint
-          input.sprintLocked = false;
+        const holding = input.sprintHeld() && this.breathCd <= 0;
+        if (holding) {
+          if (this.breathT <= 0) {
+            this.d.audio.breathHold();
+            input.sprintLocked = false; // that Shift is for breath, not sprint-lock
+          }
+          this.breathT += dt;
+          if (this.breathT >= 4.5) { this.breathT = 0; this.breathCd = 2.5; } // lungs spent: forced exhale
+        } else if (this.breathT > 0) {
+          if (this.breathT >= 0.4) this.breathCd = 2.5; // meaningful hold -> brief recovery sway
+          this.breathT = 0;
         }
-        if (this.breathT > 0) {
-          this.breathT -= dt;
-          if (this.breathT <= 0) this.breathCd = 2.5;
-        }
-        const sway = this.breathT > 0 ? 0.12 : 1;
+        const sway = this.breathT > 0 ? 0.12 : this.breathCd > 0 ? 1.9 : 1;
         camera.rotateX(Math.sin(this.t * 0.9) * 0.0007 * sway);
         camera.rotateY(Math.sin(this.t * 0.7 + 1.3) * 0.0009 * sway);
+      } else {
+        this.breathT = 0;
+        this.breathCd = Math.max(0, this.breathCd - dt);
       }
     }
 
     const base = this.baseFov();
-    let fov = lerp(base, this.optic.fov, this.aimT); // absolute ADS FOV from the fitted optic
+    let fov = lerp(base, this.fovNow(), this.aimT); // absolute ADS FOV from the fitted optic (mode-aware)
     // locomotion FOV kicks: sprint +5, tac-sprint +6, slide +15 (ADS takes over via aimT)
     if (me.alive && me.air === GROUND) {
       const kick = this.slideT > 0 ? 15 : this.tacSprint ? 6 : this.sprinting ? 5 : 0;
@@ -4395,14 +4627,24 @@ export class LocalPlayer {
     const dpitch = this.pitch - this.lastPitch;
     this.lastYaw = this.yaw;
     this.lastPitch = this.pitch;
-    this.swayX = damp(this.swayX, clamp(-dyaw * 1.8, -0.3, 0.3), 9, dt);
-    this.swayY = damp(this.swayY, clamp(dpitch * 1.4, -0.2, 0.2), 9, dt);
+    const breathScale = this.breathT > 0 ? 0.15 : this.breathCd > 0 ? 1.8 : 1;
+    this.swayX = damp(this.swayX, clamp(-dyaw * 1.8, -0.3, 0.3) * breathScale, 9, dt);
+    this.swayY = damp(this.swayY, clamp(dpitch * 1.4, -0.2, 0.2) * breathScale, 9, dt);
+    // scope shadow: fast flicks + recoil shove the lens shadow, then it settles
+    this.shadowX = damp(this.shadowX, clamp(-dyaw * 42, -6, 6) + this.viewKick * 26, 8, dt);
+    this.shadowY = damp(this.shadowY, clamp(dpitch * 34, -6, 6) - this.viewKick * 14, 8, dt);
     this.viewKick = damp(this.viewKick, 0, 12, dt);
     this.meleeK = damp(this.meleeK, this.meleeT > 0 ? 1 : 0, 14, dt);
     this.tacK = damp(this.tacK, this.tacSprint ? 1 : 0, 10, dt);
     this.landDip = damp(this.landDip, 0, 7, dt);
     this.landDip2 = damp(this.landDip2, this.landDip, 16, dt); // wrist settle lags the gun dip
     this.zipGripK = damp(this.zipGripK, me.air === ZIP ? 1 : 0, 14, dt); // glove snaps onto the pulley handle
+    this.cantK = damp(this.cantK, this.cantOn ? 1 : 0, 16, dt); // ~0.18 s roll
+    this.flipK = damp(this.flipK, this.flipOn ? 1 : 0, 13, dt); // ~0.22 s magnifier flip
+    this.varK = damp(this.varK, this.varHi ? 1 : 0, 13, dt);
+    if (this.opticFlipPivot) this.opticFlipPivot.rotation.z = -1.85 * this.flipK;
+    if (this.opticHiReticle) this.opticHiReticle.visible = this.flipK > 0.5;
+    if (this.opticLoReticle) this.opticLoReticle.visible = this.flipK <= 0.5;
     if (!this.view.visible) { this.armR.visible = this.armL.visible = false; return; }
     this.armR.visible = !this.binoc;
     this.armL.visible = !this.binoc && this.scannerK < 0.4; // the tablet's own glove replaces the left arm
@@ -4439,9 +4681,16 @@ export class LocalPlayer {
     // no shared hardcoded ADS pose. (viewGun is rotY(PI) + scale 0.68, so the
     // anchor lands at P + 0.68*(-ax, ay, -az); solve P for (0, 0, -eyeRelief).)
     const adsDef = this.optic;
-    const adsX = 0.68 * this.adsAnchor.x;
-    const adsY = -0.68 * this.adsAnchor.y;
-    const adsZ = 0.68 * this.adsAnchor.z - adsDef.eyeRelief;
+    void adsDef;
+    const axNow = this.hasAltAnchor ? lerp(this.adsAnchor.x, this.adsAnchorAlt.x, this.cantK) : this.adsAnchor.x;
+    const ayNow = this.hasAltAnchor ? lerp(this.adsAnchor.y, this.adsAnchorAlt.y, this.cantK) : this.adsAnchor.y;
+    const azNow = this.hasAltAnchor ? lerp(this.adsAnchor.z, this.adsAnchorAlt.z, this.cantK) : this.adsAnchor.z;
+    const cantRoll = -this.cantK * (Math.PI / 4);
+    const vxP = -0.68 * axNow, vyP = 0.68 * ayNow;
+    const cosR = Math.cos(cantRoll), sinR = Math.sin(cantRoll);
+    const adsX = vxP * cosR - vyP * sinR;
+    const adsY = vxP * sinR + vyP * cosR;
+    const adsZ = 0.68 * azNow - this.eyeNow();
     let px = lerp(0.17, adsX, ads);
     let py = lerp(-0.1, adsY, ads);
     let pz = lerp(-0.52, adsZ, ads);
@@ -4525,6 +4774,7 @@ export class LocalPlayer {
     rx += (this.swayY + this.viewKick * 0.07) * kickK + this.meleeK * 0.5 + this.landDip * 0.1 * (1 - ads * 0.7);
     ry += this.swayX * kickK + this.meleeK * 0.4;
     rz += this.slideK * 0.52 + this.meleeK * 0.3;
+    rz += cantRoll * ads; // canted hybrid: whole gun (+ hands, via grips) rolls onto the offset dot
     if (this.meleeT > 0) {
       const mp = clamp(1 - this.meleeT / this.meleeDur, 0, 1);
       const mwp = Math.sin(mp * Math.PI);

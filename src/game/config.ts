@@ -274,14 +274,15 @@ export const WEAPON_ORDER: WeaponId[] = [
 
 /** Legendary-crate blueprint weapons: pre-kitted with 3 attachments each. */
 export const BLUEPRINTS: { w: WeaponId; optic: OpticSlot; muzzle: MuzzleSlot; mag: MagSlot }[] = [
-  { w: "vx45", optic: "reflex", muzzle: "suppressor", mag: "extended_mag" }, // Suppressed VX-45
-  { w: "st77", optic: "optic2x", muzzle: "compensator", mag: "extended_mag" }, // ST-77 2x
-  { w: "hdr50", optic: "sniper8x", muzzle: "suppressor", mag: "fast_hands" }, // HDR-50
-  { w: "ak762", optic: "reflex", muzzle: "compensator", mag: "extended_mag" }, // AK-762
-  { w: "pk249", optic: "scope4x", muzzle: "suppressor", mag: "extended_mag" }, // PK-249
+  { w: "vx45", optic: "micro", muzzle: "suppressor", mag: "extended_mag" }, // Suppressed VX-45
+  { w: "st77", optic: "eagle", muzzle: "compensator", mag: "extended_mag" }, // ST-77 Eagle 2.5x
+  { w: "hdr50", optic: "ballistic", muzzle: "suppressor", mag: "fast_hands" }, // HDR-50 Smart Scope
+  { w: "ak762", optic: "micro", muzzle: "compensator", mag: "extended_mag" }, // AK-762
+  { w: "pk249", optic: "vkl", muzzle: "suppressor", mag: "extended_mag" }, // PK-249 VKL 4x
 ];
 
-export type OpticSlot = "iron" | "reflex" | "optic2x" | "scope4x" | "sniper8x";
+/** Gunsmith optic slot = the full optic roster id (12 entries incl. iron). */
+export type OpticSlot = OpticId;
 export type MuzzleSlot = "standard" | "suppressor" | "compensator";
 export type MagSlot = "standard" | "extended_mag" | "fast_hands";
 
@@ -291,31 +292,42 @@ export interface WeaponAttachments {
   mag: MagSlot;
 }
 
-/** Gunsmith optic slot -> existing optic id (mesh/anchor machinery unchanged). */
+/** Gunsmith optic slot -> optic id (identity: the roster IS the slot list). */
 export const ATTACHMENT_OPTIC: Record<OpticSlot, OpticId> = {
-  iron: "iron",
-  reflex: "reddot",
-  optic2x: "2x",
-  scope4x: "4x",
-  sniper8x: "8x",
+  iron: "iron", micro: "micro", tube: "tube", holo: "holo", eagle: "eagle", vkl: "vkl",
+  canted: "canted", flip: "flip", htherm: "htherm", atherm: "atherm", avar: "avar", ballistic: "ballistic",
 };
 
-/** Reverse map for the in-game optic cycle (holo/3x have no gunsmith slot). */
-export const OPTIC_ATTACHMENT: Partial<Record<OpticId, OpticSlot>> = {
-  iron: "iron",
-  reddot: "reflex",
-  "2x": "optic2x",
-  "4x": "scope4x",
-  "8x": "sniper8x",
-};
+/** Reverse map for the in-game optic cycle (identity over the full roster). */
+export const OPTIC_ATTACHMENT: Partial<Record<OpticId, OpticSlot>> = { ...ATTACHMENT_OPTIC };
 
-/** Class legality: 8x glass only on snipers; 4x precision glass on AR/DMR/LMG/snipers. */
-export function opticLegal(def: WeaponDef, optic: OpticSlot): boolean {
-  if (optic === "sniper8x") return def.category === "sniper";
-  if (optic === "scope4x") {
-    return def.category === "ar" || def.category === "marksman" || def.category === "lmg" || def.category === "sniper";
+/** Legacy save slot names -> roster ids (pre-roster profiles migrate silently). */
+const LEGACY_OPTIC_SLOT: Record<string, OpticSlot> = {
+  reflex: "micro", optic2x: "eagle", scope4x: "vkl", sniper8x: "avar",
+  reddot: "micro", "2x": "eagle", "3x": "vkl", "4x": "vkl", "8x": "avar",
+};
+export function normalizeOpticSlot(raw: unknown): OpticSlot {
+  if (typeof raw === "string") {
+    if (raw in ATTACHMENT_OPTIC) return raw as OpticSlot;
+    const legacy = LEGACY_OPTIC_SLOT[raw];
+    if (legacy) return legacy;
   }
-  return true;
+  return "micro";
+}
+
+/** Class legality per optic archetype (see OPTICS). */
+export function opticLegal(def: WeaponDef, optic: OpticSlot): boolean {
+  const c = def.category;
+  switch (optic) {
+    case "ballistic": return c === "sniper";
+    case "avar": return c === "sniper" || c === "marksman";
+    case "atherm": return c === "marksman" || c === "sniper" || c === "lmg";
+    case "htherm": return c === "ar" || c === "smg" || c === "lmg";
+    case "canted": case "flip": case "vkl":
+      return c === "ar" || c === "marksman" || c === "lmg" || c === "sniper";
+    case "eagle": return c !== "pistol" && c !== "shotgun";
+    default: return true;
+  }
 }
 
 /**
@@ -325,11 +337,13 @@ export function opticLegal(def: WeaponDef, optic: OpticSlot): boolean {
  *  - compensator: -22% recoil
  *  - extended_mag: +35% capacity, +20 ms ADS, -2% move speed
  *  - fast_hands: -22% reloads, -18 ms ADS, -18% sprint-to-fire
- *  - optics: iron -20 ms, 2x +15 ms, 4x +40 ms, 8x +25 ms ADS
+ *  - optics: per-optic ADS delta (iron -20 ms .. ballistic +105 ms) + visual recoil cut
  */
 export function effectiveDef(def: WeaponDef, att: WeaponAttachments): WeaponDef {
   const d: WeaponDef = { ...def };
-  let adsDelta = att.optic === "iron" ? -20 : att.optic === "optic2x" ? 15 : att.optic === "scope4x" ? 40 : att.optic === "sniper8x" ? 25 : 0;
+  const opt = OPTICS[ATTACHMENT_OPTIC[att.optic]];
+  let adsDelta = opt.adsDelta;
+  d.recoil *= opt.recoilCut; // magnified glass steadies the view (visual recoil)
   if (att.muzzle === "suppressor") {
     adsDelta += 18;
     d.bulletVelocity = Math.round(d.bulletVelocity * 1.1);
@@ -369,55 +383,90 @@ export function damageAt(def: WeaponDef, dist: number): number {
 
 /* --------------------------------------------------------------- optics */
 
-export type OpticId = "iron" | "reddot" | "holo" | "2x" | "3x" | "4x" | "8x";
+export type OpticId =
+  | "iron" | "micro" | "tube" | "holo" | "eagle" | "vkl"
+  | "canted" | "flip" | "htherm" | "atherm" | "avar" | "ballistic";
+
+export type OpticMode = "none" | "canted" | "flip" | "thermal" | "varzoom" | "ballistic";
+export type OpticGlint = "none" | "small" | "large";
+export type ReticleKind = "dot" | "holo" | "chevron" | "mil" | "tpost" | "cross";
 
 export interface OpticDef {
   name: string;
-  /** absolute vertical FOV while ADS */
+  /** display magnification label, e.g. "2.5x" (dual-mode optics list both) */
+  zoomLabel: string;
+  /** absolute vertical FOV while ADS (primary mode) */
   fov: number;
+  /** ADS FOV in the toggled mode (canted dot / flipped magnifier / 11x zoom) */
+  fovAlt?: number;
   overlay: "none" | "dot" | "holo" | "scope";
   /** scope lens diameter in vmin (scope overlay only) */
   lens: number;
+  /** lens diameter in the toggled mode */
+  lensAlt?: number;
   /** hide the view-model gun once fully scoped in */
   hideGun: boolean;
   /** nominal magnification vs hip FOV */
   zoomFactor: number;
   /** metres from the eye to the sight anchor (front-post tip / lens centre) at full ADS */
   eyeRelief: number;
-  /** look-sensitivity multiplier at full ADS */
+  /** eye relief in the toggled mode */
+  eyeAlt?: number;
+  /** look-sensitivity multiplier at full ADS (primary / toggled) */
   sensMultiplier: number;
+  sensAlt?: number;
   /** iron: aligned iron sights · 3d_optic: hollow look-through tube · 2d_overlay: HUD scope at full ADS */
   scopeMode: "iron" | "3d_optic" | "2d_overlay";
+  /** lens glint tier shown in Gunsmith (enemy-visible glint is cosmetic-only here) */
+  glint: OpticGlint;
+  /** ADS time delta in ms vs the bare weapon */
+  adsDelta: number;
+  /** visual recoil multiplier while ADS (magnified glass steadies the view) */
+  recoilCut: number;
+  /** T-key / middle-mouse behaviour while ADS */
+  mode: OpticMode;
+  /** reticle artwork for the 3D lens quad */
+  retKind: ReticleKind;
 }
 
+/**
+ * The full optic roster. All names are original, public-release-safe
+ * designations — no third-party trademarks. FOVs are absolute vertical
+ * degrees; eye relief is measured from the camera to the sight anchor.
+ */
 export const OPTICS: Record<OpticId, OpticDef> = {
-  iron: { name: "IRON SIGHTS", fov: 55, overlay: "none", lens: 0, hideGun: false, zoomFactor: 1.2, eyeRelief: 0.52, sensMultiplier: 0.83, scopeMode: "iron" },
-  reddot: { name: "RED DOT", fov: 55, overlay: "dot", lens: 0, hideGun: false, zoomFactor: 1.3, eyeRelief: 0.24, sensMultiplier: 0.77, scopeMode: "3d_optic" },
-  holo: { name: "HOLO", fov: 49, overlay: "holo", lens: 0, hideGun: false, zoomFactor: 1.4, eyeRelief: 0.24, sensMultiplier: 0.71, scopeMode: "3d_optic" },
-  "2x": { name: "2X SCOPE", fov: 37, overlay: "none", lens: 0, hideGun: false, zoomFactor: 2.0, eyeRelief: 0.21, sensMultiplier: 0.5, scopeMode: "3d_optic" },
-  "3x": { name: "3X SCOPE", fov: 25, overlay: "scope", lens: 82, hideGun: true, zoomFactor: 3.5, eyeRelief: 0.19, sensMultiplier: 0.29, scopeMode: "2d_overlay" },
-  "4x": { name: "4X SCOPE", fov: 19, overlay: "scope", lens: 77, hideGun: true, zoomFactor: 4.5, eyeRelief: 0.17, sensMultiplier: 0.22, scopeMode: "2d_overlay" },
-  "8x": { name: "8X SNIPER", fov: 15, overlay: "scope", lens: 70, hideGun: true, zoomFactor: 6.0, eyeRelief: 0.16, sensMultiplier: 0.17, scopeMode: "2d_overlay" },
+  iron: { name: "IRON SIGHTS", zoomLabel: "1.0x", fov: 55, overlay: "none", lens: 0, hideGun: false, zoomFactor: 1.2, eyeRelief: 0.52, sensMultiplier: 0.83, scopeMode: "iron", glint: "none", adsDelta: -20, recoilCut: 1, mode: "none", retKind: "cross" },
+  micro: { name: "MICRO REFLEX", zoomLabel: "1.0x", fov: 55, overlay: "dot", lens: 0, hideGun: false, zoomFactor: 1.3, eyeRelief: 0.24, sensMultiplier: 0.8, scopeMode: "3d_optic", glint: "none", adsDelta: 0, recoilCut: 1, mode: "none", retKind: "dot" },
+  tube: { name: "TUBE DOT V4", zoomLabel: "1.3x", fov: 52, overlay: "dot", lens: 0, hideGun: false, zoomFactor: 1.45, eyeRelief: 0.22, sensMultiplier: 0.75, scopeMode: "3d_optic", glint: "none", adsDelta: 5, recoilCut: 0.92, mode: "none", retKind: "dot" },
+  holo: { name: "HOLO-BOX E1", zoomLabel: "1.5x", fov: 48, overlay: "holo", lens: 0, hideGun: false, zoomFactor: 1.55, eyeRelief: 0.24, sensMultiplier: 0.7, scopeMode: "3d_optic", glint: "none", adsDelta: 10, recoilCut: 0.97, mode: "none", retKind: "holo" },
+  eagle: { name: "EAGLE 2.5x", zoomLabel: "2.5x", fov: 34, overlay: "none", lens: 0, hideGun: false, zoomFactor: 2.5, eyeRelief: 0.2, sensMultiplier: 0.45, scopeMode: "3d_optic", glint: "none", adsDelta: 25, recoilCut: 0.9, mode: "none", retKind: "chevron" },
+  vkl: { name: "VKL 4.0x", zoomLabel: "4.0x", fov: 21, overlay: "scope", lens: 80, hideGun: true, zoomFactor: 4.2, eyeRelief: 0.17, sensMultiplier: 0.25, scopeMode: "2d_overlay", glint: "small", adsDelta: 40, recoilCut: 0.85, mode: "none", retKind: "tpost" },
+  canted: { name: "CANTED HYBRID 1x/4x", zoomLabel: "1x/4x", fov: 21, fovAlt: 55, overlay: "dot", lens: 0, hideGun: false, zoomFactor: 4.2, eyeRelief: 0.17, eyeAlt: 0.24, sensMultiplier: 0.25, sensAlt: 0.8, scopeMode: "3d_optic", glint: "none", adsDelta: 65, recoilCut: 0.88, mode: "canted", retKind: "mil" },
+  flip: { name: "FLIP HYBRID 1.5x/4.5x", zoomLabel: "1.5x/4.5x", fov: 48, fovAlt: 20, overlay: "holo", lens: 0, hideGun: false, zoomFactor: 1.55, eyeRelief: 0.24, eyeAlt: 0.19, sensMultiplier: 0.7, sensAlt: 0.24, scopeMode: "3d_optic", glint: "none", adsDelta: 60, recoilCut: 0.9, mode: "flip", retKind: "holo" },
+  htherm: { name: "HOLO-THERM 1.5x", zoomLabel: "1.5x", fov: 48, overlay: "holo", lens: 0, hideGun: false, zoomFactor: 1.55, eyeRelief: 0.24, sensMultiplier: 0.7, scopeMode: "3d_optic", glint: "none", adsDelta: 60, recoilCut: 0.95, mode: "thermal", retKind: "holo" },
+  atherm: { name: "APEX THERMAL 6.0x", zoomLabel: "6.0x", fov: 16, overlay: "scope", lens: 72, hideGun: true, zoomFactor: 6, eyeRelief: 0.16, sensMultiplier: 0.18, scopeMode: "2d_overlay", glint: "small", adsDelta: 70, recoilCut: 0.85, mode: "thermal", retKind: "mil" },
+  avar: { name: "APEX VARIABLE 6x/11x", zoomLabel: "6x/11x", fov: 17, fovAlt: 9.5, overlay: "scope", lens: 74, lensAlt: 68, hideGun: true, zoomFactor: 6, eyeRelief: 0.16, eyeAlt: 0.15, sensMultiplier: 0.18, sensAlt: 0.1, scopeMode: "2d_overlay", glint: "large", adsDelta: 95, recoilCut: 0.8, mode: "varzoom", retKind: "mil" },
+  ballistic: { name: "BALLISTIC SMART 8x/12x", zoomLabel: "8x", fov: 14, overlay: "scope", lens: 70, hideGun: true, zoomFactor: 8, eyeRelief: 0.15, sensMultiplier: 0.13, scopeMode: "2d_overlay", glint: "large", adsDelta: 105, recoilCut: 0.8, mode: "ballistic", retKind: "mil" },
 };
 
-export const OPTIC_ORDER: OpticId[] = ["iron", "reddot", "holo", "2x", "3x", "4x", "8x"];
+export const OPTIC_ORDER: OpticId[] = ["iron", "micro", "tube", "holo", "eagle", "vkl", "canted", "flip", "htherm", "atherm", "avar", "ballistic"];
 
 /** factory optic for each weapon (loadouts can override per slot) */
 export const WEAPON_OPTICS: Record<WeaponId, OpticId> = {
-  rifle: "reddot",
-  smg: "reddot",
+  rifle: "micro",
+  smg: "micro",
   shotgun: "iron",
-  sniper: "8x",
+  sniper: "avar",
   ak762: "iron",
-  st77: "2x",
-  mcx13: "reddot",
-  vx45: "reddot",
+  st77: "eagle",
+  mcx13: "tube",
+  vx45: "micro",
   pp41: "iron",
-  mp46: "reddot",
-  mk14: "3x",
-  hdr50: "8x",
+  mp46: "micro",
+  mk14: "vkl",
+  hdr50: "ballistic",
   m870: "iron",
-  pk249: "2x",
+  pk249: "eagle",
   p9x: "iron",
 };
 

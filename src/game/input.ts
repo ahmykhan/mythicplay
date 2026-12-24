@@ -1,7 +1,7 @@
 export type Action =
   | "reload" | "jump" | "crouch" | "prone" | "heal" | "lethal" | "tactical" | "use" | "plate" | "melee" | "inventory" | "ping"
   | "slot1" | "slot2" | "slot3" | "slot4" | "next" | "prev" | "pause" | "map" | "inspect" | "stim" | "uav" | "voiceChannel" | "streak"
-  | "seat1" | "seat2" | "seat3" | "seat4" | "trophy" | "vehicle" | "buy" | "buy7" | "buy8" | "buy9" | "mute" | "field" | "perf";
+  | "seat1" | "seat2" | "seat3" | "seat4" | "trophy" | "vehicle" | "buy" | "buy7" | "buy8" | "buy9" | "mute" | "field" | "perf" | "opticToggle";
 
 const KEY_ACTIONS: Record<string, Action> = {
   KeyR: "reload",
@@ -37,6 +37,7 @@ const KEY_ACTIONS: Record<string, Action> = {
   Escape: "pause",
   KeyM: "map",
   KeyI: "inspect",
+  KeyT: "opticToggle", // hybrid flip / cant roll / thermal / variable zoom / range zero (while ADS)
 };
 
 const HELD_KEYS = new Set([
@@ -256,7 +257,7 @@ export class Input {
     this.lookSource = "mouse";
     if (e.button === 0) this.mouseFire = true;
     if (e.button === 2) this.mouseAim = true;
-    if (e.button === 1) this.queue.add("ping"); // middle mouse = ping
+    if (e.button === 1) this.queue.add("opticToggle"); // middle mouse: optic mode while ADS, else ping (local decides)
     if (e.button === 3 || e.button === 4) this.queue.add("melee"); // side mouse buttons = melee
   };
 

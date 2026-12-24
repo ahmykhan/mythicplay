@@ -88,6 +88,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
   const gasHazeRef = useCallback((el: HTMLCanvasElement | null) => { game.overlay.gasHaze = el; }, [game]);
   const vehRef = useCallback((el: HTMLCanvasElement | null) => { game.overlay.veh = el; }, [game]);
   const perfRef = useCallback((el: HTMLDivElement | null) => { game.overlay.perf = el; }, [game]);
+  const thermalRef = useCallback((el: HTMLCanvasElement | null) => { game.overlay.thermal = el; }, [game]);
 
   const buyState = (id: BuyItemId): string | null => {
     if (hud.cash < BUY_PRICES[id]) return "INSUFFICIENT CASH";
@@ -238,45 +239,141 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
         />
       )}
 
-      {hud.scopeK > 0.02 && (
+      <canvas ref={thermalRef} className="absolute inset-0 h-full w-full" />
+
+      {/* HOLO-THERM screen tint (3D optic mode): thermal wash over the centre pane */}
+      {hud.thermalOn && hud.optic === "htherm" && (
         <div
-          className="scope absolute inset-0"
+          className="pointer-events-none absolute left-1/2 top-1/2 h-[42vmin] w-[52vmin] -translate-x-1/2 -translate-y-1/2 rounded-[8%]"
           style={{
-            opacity: hud.scopeK,
-            background: `radial-gradient(circle at 50% 50%, transparent 0, transparent ${OPTICS[hud.optic].lens / 2 - 0.5}vmin, rgba(0, 0, 0, 0.97) ${OPTICS[hud.optic].lens / 2 + 1}vmin, #000 ${OPTICS[hud.optic].lens / 2 + 3.5}vmin)`,
+            background:
+              hud.thermalPal === 1
+                ? "radial-gradient(ellipse at center, rgba(255,255,255,0.20) 0%, rgba(210,220,240,0.10) 60%, rgba(30,34,52,0.30) 100%)"
+                : "radial-gradient(ellipse at center, rgba(255,120,30,0.30) 0%, rgba(140,50,12,0.20) 55%, rgba(32,18,74,0.42) 100%)",
           }}
-        >
-          <div
-            className="scope-lens absolute left-1/2 top-1/2"
-            style={{
-              width: `${OPTICS[hud.optic].lens}vmin`,
-              height: `${OPTICS[hud.optic].lens}vmin`,
-              transform: `translate(calc(-50% + ${hud.scopeSwayX.toFixed(1)}px), calc(-50% + ${hud.scopeSwayY.toFixed(1)}px))`,
-            }}
-          />
-          <svg
-            className="absolute left-1/2 top-1/2"
-            style={{ transform: `translate(calc(-50% + ${hud.scopeSwayX.toFixed(1)}px), calc(-50% + ${hud.scopeSwayY.toFixed(1)}px))` }}
-            width={`${OPTICS[hud.optic].lens}vmin`}
-            height={`${OPTICS[hud.optic].lens}vmin`}
-            viewBox="0 0 100 100"
-          >
-            <g stroke="rgba(0,0,0,0.85)" strokeWidth="0.3">
-              <line x1="0" y1="50" x2="42" y2="50" />
-              <line x1="58" y1="50" x2="100" y2="50" />
-              <line x1="50" y1="0" x2="50" y2="42" />
-              <line x1="50" y1="58" x2="50" y2="100" />
-            </g>
-            <g fill="rgba(0,0,0,0.85)">
-              {[35, 40, 60, 65].map((x) => (
-                <circle key={`h${x}`} cx={x} cy="50" r="0.55" />
-              ))}
-              {[35, 40, 60, 65].map((y) => (
-                <circle key={`v${y}`} cx="50" cy={y} r="0.55" />
-              ))}
-              <circle cx="50" cy="50" r="0.8" fill="#e8402f" />
-            </g>
-          </svg>
+        />
+      )}
+
+      {hud.scopeK > 0.02 &&
+        (() => {
+          const def = OPTICS[hud.optic];
+          const lens = hud.opticAlt && def.lensAlt ? def.lensAlt : def.lens;
+          const style = hud.settings.reticleStyle;
+          const sway = `translate(calc(-50% + ${hud.scopeSwayX.toFixed(1)}px), calc(-50% + ${hud.scopeSwayY.toFixed(1)}px))`;
+          const isThermalScope = hud.thermalOn && def.mode === "thermal";
+          return (
+            <div
+              className="scope absolute inset-0"
+              style={{
+                opacity: hud.scopeK,
+                background: `radial-gradient(circle at 50% 50%, transparent 0, transparent ${lens / 2 - 0.5}vmin, rgba(0, 0, 0, 0.97) ${lens / 2 + 1}vmin, #000 ${lens / 2 + 3.5}vmin)`,
+              }}
+            >
+              <div
+                className="scope-lens absolute left-1/2 top-1/2 overflow-hidden rounded-full"
+                style={{
+                  width: `${lens}vmin`,
+                  height: `${lens}vmin`,
+                  transform: sway,
+                  boxShadow: `inset ${hud.scopeShadowX.toFixed(1)}px ${hud.scopeShadowY.toFixed(1)}px 34px rgba(0,0,0,0.55), inset 0 0 46px rgba(0,0,0,0.35)`,
+                }}
+              >
+                {isThermalScope && (
+                  <div
+                    className="absolute inset-0 rounded-full"
+                    style={{
+                      background:
+                        hud.thermalPal === 1
+                          ? "radial-gradient(circle, rgba(255,255,255,0.20) 0%, rgba(205,215,235,0.10) 60%, rgba(28,32,50,0.32) 100%)"
+                          : "radial-gradient(circle, rgba(255,122,32,0.30) 0%, rgba(150,55,12,0.18) 55%, rgba(30,16,72,0.44) 100%)",
+                    }}
+                  />
+                )}
+              </div>
+              <svg className="absolute left-1/2 top-1/2" style={{ transform: sway }} width={`${lens}vmin`} height={`${lens}vmin`} viewBox="0 0 100 100">
+                {style === 3 ? (
+                  <g>
+                    <circle cx="50" cy="50" r="1.1" fill="#4da3ff" />
+                    <circle cx="50" cy="50" r="2.4" fill="none" stroke="rgba(77,163,255,0.5)" strokeWidth="0.25" />
+                  </g>
+                ) : def.retKind === "tpost" && style === 0 ? (
+                  <g>
+                    <g stroke="rgba(0,0,0,0.9)" strokeWidth="2.4">
+                      <line x1="2" y1="50" x2="40" y2="50" />
+                      <line x1="60" y1="50" x2="98" y2="50" />
+                      <line x1="50" y1="2" x2="50" y2="38" />
+                    </g>
+                    <g stroke="#e8402f" strokeWidth="0.5">
+                      <line x1="50" y1="58" x2="50" y2="92" />
+                      <line x1="44" y1="50" x2="56" y2="50" />
+                    </g>
+                    <g fill="#e8402f">
+                      {[66, 76, 86].map((y) => (
+                        <circle key={y} cx="50" cy={y} r="0.8" />
+                      ))}
+                      <circle cx="50" cy="50" r="1" />
+                    </g>
+                  </g>
+                ) : (
+                  <g>
+                    <g stroke="rgba(0,0,0,0.85)" strokeWidth={style === 1 ? 0.18 : 0.3}>
+                      <line x1="0" y1="50" x2="42" y2="50" />
+                      <line x1="58" y1="50" x2="100" y2="50" />
+                      <line x1="50" y1="0" x2="50" y2="42" />
+                      <line x1="50" y1="58" x2="50" y2="100" />
+                    </g>
+                    {style === 2 ? (
+                      <path d="M38 30 L50 43 L62 30" fill="none" stroke="#e8402f" strokeWidth="1.4" />
+                    ) : (
+                      <g fill="rgba(0,0,0,0.85)">
+                        {[35, 40, 60, 65].map((x) => (
+                          <circle key={`h${x}`} cx={x} cy="50" r="0.55" />
+                        ))}
+                        {[35, 40, 60, 65].map((y) => (
+                          <circle key={`v${y}`} cx="50" cy={y} r="0.55" />
+                        ))}
+                      </g>
+                    )}
+                    <circle cx="50" cy="50" r="0.8" fill="#e8402f" />
+                  </g>
+                )}
+                {/* BALLISTIC SMART: red drop-compensation dot on the vertical wire */}
+                {hud.optic === "ballistic" && hud.rangeLock > 0 && (
+                  <circle cx="50" cy={50 + hud.dropK * 46} r="1.15" fill="#ff2d1e" stroke="rgba(255,255,255,0.75)" strokeWidth="0.3" />
+                )}
+              </svg>
+              {/* BALLISTIC SMART: live rangefinder readout */}
+              {hud.optic === "ballistic" && (
+                <div className="absolute left-[63%] top-[31%] font-mono text-[13px] leading-tight text-amber-300" style={{ textShadow: "0 0 6px rgba(0,0,0,0.9)" }}>
+                  <div className="text-[11px] tracking-widest text-amber-200/70">{hud.rangeLock > 0 ? "ZERO" : "RANGE"}</div>
+                  <div>{hud.rangeLock > 0 ? `${Math.round(hud.rangeLock)} m` : hud.rangeDist > 0 ? `${Math.round(hud.rangeDist)} m` : "— m"}</div>
+                  {hud.rangeLock <= 0 && <div className="text-[10px] text-amber-200/60">[T] LOCK</div>}
+                </div>
+              )}
+              {hud.opticAlt && def.mode !== "thermal" && (
+                <div className="absolute bottom-[16%] left-1/2 -translate-x-1/2 font-cond text-[11px] font-semibold tracking-[0.3em] text-white/50">
+                  {def.mode === "varzoom" ? "11.0x" : def.mode === "flip" ? "MAGNIFIED 4.5x" : def.mode === "canted" ? "CANTED 1x" : ""}
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
+      {/* breath-hold steady-aim hint for >=6x glass */}
+      {hud.scoped && OPTICS[hud.optic].zoomFactor >= 6 && (
+        <div className="absolute bottom-[9%] left-1/2 w-44 -translate-x-1/2 text-center">
+          {hud.breathState === 1 ? (
+            <>
+              <div className="mb-1 font-cond text-[11px] font-semibold tracking-[0.25em] text-cyan-200/90">HOLDING BREATH</div>
+              <div className="h-1 overflow-hidden rounded bg-white/15">
+                <div className="h-full bg-cyan-300/80" style={{ width: `${Math.min(100, (hud.breathLeft / 4.5) * 100).toFixed(1)}%` }} />
+              </div>
+            </>
+          ) : hud.breathState === 2 ? (
+            <div className="font-cond text-[11px] font-semibold tracking-[0.25em] text-amber-200/80">EXHALING…</div>
+          ) : (
+            <div className="font-cond text-[11px] font-semibold tracking-[0.25em] text-white/45">[SHIFT] HOLD BREATH</div>
+          )}
         </div>
       )}
 
@@ -295,7 +392,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
       </div>
 
       {/* 2x: clean look-through the hollow 3D tube — only a whisper of edge vignette */}
-      {onFoot && hud.aiming && !hud.scoped && hud.downed < 0 && hud.optic === "2x" && (
+      {onFoot && hud.aiming && !hud.scoped && hud.downed < 0 && hud.optic === "eagle" && (
         <div
           className="pointer-events-none absolute inset-0"
           style={{

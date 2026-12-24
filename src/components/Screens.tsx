@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { rankOf, type Profile } from "../game/accounts";
 import { GUN_SKINS, OUTFITS, isGunSkinOwned, isOutfitOwned, unlockLabel } from "../game/cosmetics";
 import { friendTag, roomInviteLink } from "../game/friends";
-import { damageAt, effectiveDef, getLevel, opticLegal, WEAPONS, WEAPON_ORDER, type WeaponDef, type WeaponId } from "../game/config";
+import { damageAt, effectiveDef, getLevel, OPTICS, OPTIC_ORDER, opticLegal, WEAPONS, WEAPON_ORDER, type WeaponDef, type WeaponId } from "../game/config";
 import { META_PRESETS, PERK_SLOT1, PERK_SLOT2, PERK_SLOT3, applyCustomSlot, applyPreset, saveCustomSlot, syncLoadout, type WeaponAttachments } from "../game/loadout";
 import { FIELD_INFO, FIELD_KINDS } from "../game/fieldUpgrades";
 import type { Game } from "../game/engine";
@@ -172,6 +172,9 @@ const KEYBOARD_CATS: [string, [string, string][]][] = [
       ["V / side mouse", "Melee — gun-butt combo / blade slash"],
       ["1 · 2 / Wheel", "Switch weapon"],
       ["5", "Killstreak — or cycle optic if none equipped"],
+      ["T / Middle mouse (ADS)", "Optic mode — cant roll · flip magnifier · thermal · 6x/11x · range zero"],
+      ["Shift (while scoped 6x+)", "Hold breath — steady aim up to 4.5s"],
+      ["B (while Ballistic scoped)", "Lock rangefinder zero — red drop dot compensates"],
       ["I", "Inspect weapon"],
     ],
   ],
@@ -734,12 +737,21 @@ function ProfilePanel({ game, profile }: { game: Game; profile: Profile }) {
 
 /* -------------------------------------------------------- gunsmith lite */
 
-const OPTIC_UI: { id: WeaponAttachments["optic"]; label: string; desc: string }[] = [
-  { id: "iron", label: "IRON", desc: "1.2x · fast raise" },
-  { id: "reflex", label: "REFLEX", desc: "1x red dot" },
-  { id: "optic2x", label: "OPTIC 2X", desc: "2x chevron" },
-  { id: "scope4x", label: "SCOPE 4X", desc: "4x precision" },
-  { id: "sniper8x", label: "SNIPER 8X", desc: "8x mil-dot" },
+const OPTIC_UI: { id: WeaponAttachments["optic"]; label: string; desc: string }[] = OPTIC_ORDER.map((id) => {
+  const o = OPTICS[id];
+  const ads = o.adsDelta === 0 ? "base ADS" : o.adsDelta < 0 ? `${o.adsDelta}ms ADS` : `+${o.adsDelta}ms ADS`;
+  return { id, label: o.name, desc: `${o.zoomLabel} · ${ads} · GLINT ${o.glint.toUpperCase()}` };
+});
+const RETICLE_UI: { style: number; label: string }[] = [
+  { style: 0, label: "CLASSIC DOT" },
+  { style: 1, label: "PRECISION CROSS" },
+  { style: 2, label: "TACTICAL CHEVRON" },
+  { style: 3, label: "BLUE DOT" },
+];
+const DOT_COLOR_UI: { id: "red" | "cyan" | "green"; label: string }[] = [
+  { id: "red", label: "RED" },
+  { id: "cyan", label: "CYAN" },
+  { id: "green", label: "GREEN" },
 ];
 const MUZZLE_UI: { id: WeaponAttachments["muzzle"]; label: string }[] = [
   { id: "standard", label: "STANDARD" },
@@ -830,6 +842,14 @@ function LoadoutPanel({ game, hud }: { game: Game; hud: HudState }) {
             {OPTIC_UI.filter((o) => opticLegal(WEAPONS[wid], o.id)).map((o) =>
               btn(att.optic === o.id, o.label, o.desc, () => setAttachment(wid, { optic: o.id })),
             )}
+          </div>
+          <div className="mb-0.5 mt-2 font-cond text-[11px] font-semibold tracking-widest text-white/50">RETICLE STYLE</div>
+          <div className="flex flex-wrap gap-1">
+            {RETICLE_UI.map((r) => btn(hud.settings.reticleStyle === r.style, r.label, undefined, () => game.updateSettings({ reticleStyle: r.style })))}
+          </div>
+          <div className="mb-0.5 mt-2 font-cond text-[11px] font-semibold tracking-widest text-white/50">DOT COLOR (MICRO REFLEX)</div>
+          <div className="flex flex-wrap gap-1">
+            {DOT_COLOR_UI.map((c) => btn(hud.settings.dotColor === c.id, c.label, undefined, () => game.updateSettings({ dotColor: c.id })))}
           </div>
         </div>
         <div>

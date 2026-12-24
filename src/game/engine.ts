@@ -9,7 +9,7 @@ import { Effects } from "./effects";
 import { flightYaw, jumpWindow, makeFlight, planeAt } from "./flight";
 import { InfilDirector } from "./infil";
 import { friendKey, friendTag, PresenceService, roomInviteLink, type FriendEntry } from "./friends";
-import { drawCompass, drawGasHaze, drawGasMask, drawMinimap, drawVehicleHud, type MapData } from "./hudDraw";
+import { drawCompass, drawGasHaze, drawGasMask, drawMinimap, drawThermal, drawVehicleHud, type MapData, type ThermalTarget } from "./hudDraw";
 import { Input, type Action } from "./input";
 import { applyCustomSlot, loadLoadout, saveLoadout, type Loadout } from "./loadout";
 import { LocalPlayer, type LocalFrame } from "./local";
@@ -54,6 +54,7 @@ export interface Overlay {
   gasHaze: HTMLCanvasElement | null;
   veh: HTMLCanvasElement | null;
   perf: HTMLDivElement | null;
+  thermal: HTMLCanvasElement | null;
 }
 
 interface Snap {
@@ -113,7 +114,7 @@ function roomCodeFromUrl() {
 export class Game {
   readonly store: Store<HudState>;
   readonly input = new Input();
-  readonly overlay: Overlay = { compass: null, minimap: null, bigmap: null, crosshair: null, damage: null, tags: null, dmgnums: null, pings: null, gasmask: null, gasHaze: null, veh: null, perf: null };
+  readonly overlay: Overlay = { compass: null, minimap: null, bigmap: null, crosshair: null, damage: null, tags: null, dmgnums: null, pings: null, gasmask: null, gasHaze: null, veh: null, perf: null, thermal: null };
   readonly accounts = new Accounts();
 
   private readonly audio = new AudioEngine();
@@ -129,6 +130,7 @@ export class Game {
   private readonly vehicles: Vehicle[];
   private readonly trainRig: TrainRig;
   private readonly trainFrameTmp: RailFrame = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 };
+  private tmpV: THREE.Vector3 | null = null;
   private readonly trainBuyPt = { x: 0, y: 0, z: 0 };
   private readonly scratchV = new THREE.Vector3();
   private readonly hero = new Soldier("player", "rifle");
@@ -260,7 +262,7 @@ export class Game {
   constructor(container: HTMLElement) {
     this.container = container;
     const touch = window.matchMedia?.("(pointer: coarse)").matches ?? false;
-    const settings = loadSettings({ sensitivity: 1, sound: true, autoFire: false, sprintLock: true, autoTac: true, openMic: false, voiceChannel: "all", graphicsQuality: defaultGraphicsQuality(), perfHud: false, brMode: "solos", resurgence: false, variant: "br", sixthSense: true, visual: "gritty", volMaster: 1, volSfx: 1, volVeh: 1, audioPreset: "boost_high", muted: false, quickDrop: false });
+    const settings = loadSettings({ sensitivity: 1, sound: true, autoFire: false, sprintLock: true, autoTac: true, openMic: false, voiceChannel: "all", graphicsQuality: defaultGraphicsQuality(), perfHud: false, brMode: "solos", resurgence: false, variant: "br", sixthSense: true, visual: "gritty", volMaster: 1, volSfx: 1, volVeh: 1, audioPreset: "boost_high", muted: false, quickDrop: false, reticleStyle: 0, dotColor: "red" });
     const profile = this.accounts.restore();
     this.store = createStore<HudState>({
       phase: profile ? "menu" : "auth", touch, settings, profile, persistent: this.accounts.persistent,
@@ -268,7 +270,7 @@ export class Game {
       voiceOn: false, voiceError: null, voiceChannel: "all", voiceTalking: false, voicePeers: [],
       friends: [], friendsBusy: false, friendInvite: null, joinCode: roomCodeFromUrl(),
       mode: "campaign", level: 1, themeName: "", score: 0, kills: 0, alive: 0, teamsAlive: 0, health: 100, armor: 0, armorAbs: 0, plateFlash: 0, uavActive: false, stimActive: false, stims: 0, uavCharges: 0, cash: 0, gasMask: 0, hasSelfRevive: false, counterActive: false, strikeHeld: 0, streak: null, binocState: "none", banner: null, radarJammed: false, droneActive: false, loadoutPicker: false, nearLoadoutCrate: false, strikeCd: 0, binoc: false, binocDist: 0, contractKind: "", contractT: 0, contractBars: 0, contractProg: -1, buyNear: -1, advancedUav: false, uavStack: 0, trophies: 1, perk1: "", perk2: "", perk3: "", fieldKind: "silent", fieldFrac: 1, silentT: 0, scannerBat: 1, nearCrate: false, scannerUp: false, buyOpen: false, buyStation: "", duos: false, redeployReady: false, respawnIn: -1, stamina: 1, armorBreakAt: 0, inGas: false, helmet: false,
-      medkits: 0, frags: 0, smokes: 0, molotovs: 0, flashes: 0, knives: 0, knifeInv: 0, flash: 0, infilStage: 0, inPlane: 0, fallSpeed: 0, airDive: 0, lethal: "frag", tactical: "smoke", weapon: "rifle", arsenal: [], reload: -1, heal: -1, scoped: false, optic: "reddot", scopeK: 0, scopeSwayX: 0, scopeSwayY: 0, aimK: 0,
+      medkits: 0, frags: 0, smokes: 0, molotovs: 0, flashes: 0, knives: 0, knifeInv: 0, flash: 0, infilStage: 0, inPlane: 0, fallSpeed: 0, airDive: 0, lethal: "frag", tactical: "smoke", weapon: "rifle", arsenal: [], reload: -1, heal: -1, scoped: false, optic: "micro", scopeK: 0, scopeSwayX: 0, scopeSwayY: 0, scopeShadowX: 0, scopeShadowY: 0, opticAlt: false, thermalOn: false, thermalPal: 0, breathState: 0, breathLeft: 0, rangeDist: -1, rangeLock: -1, dropK: 0, aimK: 0,
       aiming: false, stance: 0, lean: 0, air: GROUND, altitude: 0, canJump: false, chuteReady: false, vehicle: null, vehiclePrompt: null, speed: 0,
       sliding: false, sprintLock: false, buyPrompt: false,
       doorPrompt: null, cratePrompt: null, trainPrompt: null, zipPrompt: null, groundWep: null, loadout: this.loadout, stateName: "idle",
@@ -2616,6 +2618,8 @@ export class Game {
       blocked: s.menuOpen || s.buyOpen || s.phase !== "playing",
       autoFire: s.settings.autoFire && s.touch,
       sensitivity: s.settings.sensitivity,
+      reticleStyle: s.settings.reticleStyle ?? 0,
+      dotColor: s.settings.dotColor ?? "red",
       infilCam: this.infil.stage1 ? this.infil.pose : null,
     };
   }
@@ -3110,6 +3114,7 @@ export class Game {
       }
     }
     this.drawTags(mates);
+    this.drawThermalOverlay();
     this.drawDmgNums();
     this.drawPing();
     if (o.gasHaze) drawGasHaze(o.gasHaze, this.gasK, this.mt);
@@ -3169,6 +3174,44 @@ export class Game {
       el.style.transform = `translate(${((v.x + 1) / 2) * w}px, ${((1 - v.y) / 2) * h}px) translate(-50%,-100%)`;
       el.style.opacity = String(clamp(1.2 - (this.mt - n.t), 0, 1));
     }
+  }
+
+  /** Thermal-optic heat silhouettes (enemies, hot vehicles, burning wrecks) —
+   *  drawn through smoke; PHANTOM signatures render dim cool grey. */
+  private drawThermalOverlay() {
+    const canvas = this.overlay.thermal;
+    const local = this.local;
+    if (!canvas || !local) return;
+    if (!local.thermalActive) {
+      const g = canvas.getContext("2d");
+      if (g && canvas.width > 0) { g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, canvas.width, canvas.height); }
+      return;
+    }
+    const w = this.container.clientWidth;
+    const h = this.container.clientHeight;
+    const me = local.me;
+    const targets: ThermalTarget[] = [];
+    const v = this.tmpV ?? (this.tmpV = new THREE.Vector3());
+    const push = (x: number, y: number, z: number, s: number, kind: ThermalTarget["kind"], dim: boolean, hot: number) => {
+      const dist = Math.hypot(x - this.camera.position.x, y - this.camera.position.y, z - this.camera.position.z);
+      if (dist > 320 || dist < 1.5) return;
+      v.set(x, y, z).project(this.camera);
+      if (v.z >= 1 || v.x < -1.15 || v.x > 1.15 || v.y < -1.15 || v.y > 1.15) return;
+      targets.push({ x: ((v.x + 1) / 2) * w, y: ((1 - v.y) / 2) * h, s: (s * h) / (2 * dist * Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2)), kind, dim, hot });
+    };
+    for (const a of this.actors) {
+      if (!a.alive || a.id === me.id || a.team === me.team || a.air === PLANE) continue;
+      const dim = a.perk3 === "phantom";
+      push(a.pos.x, a.pos.y + (a.stance === 2 ? 0.55 : 1.05), a.pos.z, a.stance === 2 ? 1.1 : 1.8, "person", dim, dim ? 0.25 : 1);
+    }
+    for (const veh of this.vehicles) {
+      if (veh.exploded) continue;
+      const burning = veh.disabled && !veh.exploded;
+      const hot = burning ? 1 : veh.speed > 0.5 || veh.seats.some((s) => s >= 0) ? 0.7 : 0.4;
+      push(veh.pos.x, veh.pos.y + 0.9, veh.pos.z, 1.9, "vehicle", false, hot);
+      if (burning) push(veh.pos.x, veh.pos.y + 1.4, veh.pos.z, 1.5, "fire", false, 1);
+    }
+    drawThermal(canvas, targets, local.thermalPal, this.mt);
   }
 
   /** Name tags for team-mates only. */
@@ -3470,6 +3513,16 @@ export class Game {
       scopeK: local.scopeK,
       scopeSwayX: local.scopeSwayX,
       scopeSwayY: local.scopeSwayY,
+      scopeShadowX: local.scopeShadowX,
+      scopeShadowY: local.scopeShadowY,
+      opticAlt: local.opticAltActive,
+      thermalOn: local.thermalActive,
+      thermalPal: local.thermalPal,
+      breathState: local.breathState,
+      breathLeft: local.breathLeft,
+      rangeDist: local.rangeDist,
+      rangeLock: local.rangeLock,
+      dropK: local.dropK,
       aimK: local.aimT,
       stance: me.stance,
       lean: me.lean,

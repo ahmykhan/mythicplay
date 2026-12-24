@@ -75,7 +75,7 @@ export const PERK_SLOT3: { id: Perk3; name: string; desc: string }[] = [
 /** Default attachments for a weapon: factory optic, plain muzzle/mag. */
 export function defaultAttachments(id: WeaponId): WeaponAttachments {
   return {
-    optic: OPTIC_ATTACHMENT[WEAPON_OPTICS[id]] ?? "reflex",
+    optic: OPTIC_ATTACHMENT[WEAPON_OPTICS[id]] ?? "micro",
     muzzle: "standard",
     mag: "standard",
   };
@@ -141,8 +141,8 @@ export const META_PRESETS: MetaPreset[] = [
     primary: "rifle",
     secondary: "mp46",
     attachments: {
-      rifle: { optic: "optic2x", muzzle: "compensator", mag: "extended_mag" },
-      mp46: { optic: "reflex", muzzle: "suppressor", mag: "fast_hands" },
+      rifle: { optic: "eagle", muzzle: "compensator", mag: "extended_mag" },
+      mp46: { optic: "micro", muzzle: "suppressor", mag: "fast_hands" },
     },
   },
   {
@@ -152,8 +152,8 @@ export const META_PRESETS: MetaPreset[] = [
     primary: "vx45",
     secondary: "st77",
     attachments: {
-      vx45: { optic: "reflex", muzzle: "compensator", mag: "extended_mag" },
-      st77: { optic: "optic2x", muzzle: "suppressor", mag: "extended_mag" },
+      vx45: { optic: "micro", muzzle: "compensator", mag: "extended_mag" },
+      st77: { optic: "eagle", muzzle: "suppressor", mag: "extended_mag" },
     },
   },
   {
@@ -163,8 +163,8 @@ export const META_PRESETS: MetaPreset[] = [
     primary: "sniper",
     secondary: "mcx13",
     attachments: {
-      sniper: { optic: "sniper8x", muzzle: "suppressor", mag: "fast_hands" },
-      mcx13: { optic: "reflex", muzzle: "compensator", mag: "extended_mag" },
+      sniper: { optic: "avar", muzzle: "suppressor", mag: "fast_hands" },
+      mcx13: { optic: "micro", muzzle: "compensator", mag: "extended_mag" },
     },
   },
   {
@@ -174,7 +174,7 @@ export const META_PRESETS: MetaPreset[] = [
     primary: "ak762",
     secondary: "m870",
     attachments: {
-      ak762: { optic: "optic2x", muzzle: "compensator", mag: "extended_mag" },
+      ak762: { optic: "eagle", muzzle: "compensator", mag: "extended_mag" },
       m870: { optic: "iron", muzzle: "compensator", mag: "fast_hands" },
     },
   },
@@ -185,8 +185,8 @@ export const META_PRESETS: MetaPreset[] = [
     primary: "pk249",
     secondary: "pp41",
     attachments: {
-      pk249: { optic: "optic2x", muzzle: "suppressor", mag: "extended_mag" },
-      pp41: { optic: "reflex", muzzle: "compensator", mag: "fast_hands" },
+      pk249: { optic: "eagle", muzzle: "suppressor", mag: "extended_mag" },
+      pp41: { optic: "micro", muzzle: "compensator", mag: "fast_hands" },
     },
   },
 ];
@@ -238,7 +238,7 @@ export function applyCustomSlot(l: Loadout, saved: SavedLoadout): Loadout {
 
 /* -------------------------------------------------------------- validation */
 
-const OPTIC_SLOTS: OpticSlot[] = ["iron", "reflex", "optic2x", "scope4x", "sniper8x"];
+const OPTIC_SLOTS: OpticSlot[] = ["iron", "micro", "eagle", "vkl", "avar"];
 const MUZZLES: MuzzleSlot[] = ["standard", "suppressor", "compensator"];
 const MAGS: MagSlot[] = ["standard", "extended_mag", "fast_hands"];
 
