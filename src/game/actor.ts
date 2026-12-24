@@ -319,6 +319,7 @@ export class Actor {
       this.downed ? Math.round(clamp(this.bleed / Math.max(1, this.bleedMax), 0, 1) * 100) : 0,
       this.downed ? Math.round(clamp(this.reviveProg, 0, 1) * 100) / 100 : 0,
       this.zipActive ? 1 : 0, this.zipId, r(this.zipT), this.zipDir,
+      this.poseSlide ? 1 : 0, this.posePlating ? 1 : 0, this.poseTac ? 1 : 0, r(this.plateProg),
     ];
   }
 
@@ -345,6 +346,10 @@ export class Actor {
     this.zipId = d[33] ?? -1;
     this.zipT = d[34] ?? 0;
     this.zipDir = d[35] ?? 0;
+    this.poseSlide = d[36] === 1;
+    this.posePlating = d[37] === 1;
+    this.poseTac = d[38] === 1;
+    this.plateProg = d[39] ?? this.plateProg;
     this.reload = d[13];
     this.veh = d[14];
     this.seat = d[23] ?? -1;

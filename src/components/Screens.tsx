@@ -137,6 +137,21 @@ function SettingsPanel({ game, hud }: { game: Game; hud: HudState }) {
       </div>
       <Toggle label="Performance HUD (F3)" value={s.perfHud} on="ON" off="OFF" onChange={(v) => game.updateSettings({ perfHud: v })} />
       <Toggle label="BR format (local)" value={s.brMode === "duos"} on="DUOS" off="SOLOS" onChange={(v) => game.updateSettings({ brMode: v ? "duos" : "solos" })} />
+      <div className="grid grid-cols-[1fr_auto] items-center gap-3 py-1">
+        <span className="text-sm text-white/80">Bot difficulty</span>
+        <span className="flex gap-1">
+          {(["casual", "tactical", "veteran"] as const).map((d) => (
+            <button
+              key={d}
+              type="button"
+              onClick={() => game.updateSettings({ botDifficulty: d })}
+              className={cn("rounded-sm border px-2 py-1 text-xs font-bold", s.botDifficulty === d ? "border-pubg bg-pubg text-neutral-900" : "border-white/25 bg-black/45 text-white/75")}
+            >
+              {d.toUpperCase()}
+            </button>
+          ))}
+        </span>
+      </div>
       <Toggle label="Resurgence (12s early redeploy)" value={s.resurgence} on="ON" off="OFF" onChange={(v) => game.updateSettings({ resurgence: v })} />
       <Toggle label="Sixth Sense Alerts" value={s.sixthSense} on="ON" off="OFF" onChange={(v) => game.updateSettings({ sixthSense: v })} />
       <Toggle label="Visual preset" value={s.visual !== "bright"} on="TACTICAL GRITTY" off="CLASSIC BRIGHT" onChange={(v) => game.updateSettings({ visual: v ? "gritty" : "bright" })} />
@@ -1323,9 +1338,11 @@ export function LobbyScreen({ game, hud }: { game: Game; hud: HudState }) {
           </div>
           <div className="flex items-center gap-1.5">
             <span className="w-12 text-xs font-bold text-white/60">BOT AI</span>
-            <span className="flex-1 rounded-sm border border-[#ff7a5c]/60 bg-[#ff7a5c]/15 py-1 text-center text-sm font-bold tracking-widest text-[#ff9a7a]">
-              HARD
-            </span>
+            {(["casual", "tactical", "veteran"] as const).map((d) => (
+              <button key={d} type="button" onClick={() => game.updateSettings({ botDifficulty: d })} className={chip(hud.settings.botDifficulty === d)}>
+                {d.toUpperCase()}
+              </button>
+            ))}
           </div>
           <LobbyFriends game={game} hud={hud} />
           <div className="flex gap-2">
