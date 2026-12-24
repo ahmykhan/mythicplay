@@ -4518,6 +4518,16 @@ export class LocalPlayer {
     return this.cantOn || this.flipOn || this.varHi || this.thermalMode > 0;
   }
 
+  /** 0..1 ADS blend (engine marker/tag hygiene while aiming) */
+  get adsK(): number {
+    return this.aimT;
+  }
+
+  /** HOLO-THERM 3D screen mesh (engine FLIR pass binds its texture while active) */
+  get thermalScreenMesh(): THREE.Mesh | null {
+    return this.opticScreen;
+  }
+
   /** thermal heat-vision rendering right now (ADS through a live thermal optic) */
   get thermalActive(): boolean {
     return this.thermalMode > 0 && this.aimT > 0.5 && this.me.alive && !this.me.downed;
@@ -4603,9 +4613,6 @@ export class LocalPlayer {
       case "thermal": {
         const maxMode = this.opticId === "atherm" ? 2 : 1; // atherm cycles off -> orange -> white
         this.thermalMode = this.thermalMode >= maxMode ? 0 : this.thermalMode + 1;
-        if (this.opticScreen) {
-          (this.opticScreen.material as THREE.MeshBasicMaterial).color.setHex(this.thermalMode === 2 ? 0xf5f5f5 : this.thermalMode === 1 ? 0xff7b26 : 0x24333d);
-        }
         audio.opticToggle();
         break;
       }
@@ -4633,7 +4640,7 @@ export class LocalPlayer {
 
   /** throttled centre-line rangefinder raycast (ballistic optic only) */
   private updateRangefinder(dt: number) {
-    const active = this.optic.mode === "ballistic" && this.aimT > 0.5 && this.me.alive && !this.me.downed;
+    const active = (this.optic.mode === "ballistic" || this.optic.mode === "thermal") && this.aimT > 0.5 && this.me.alive && !this.me.downed;
     if (!active) {
       this.rangeLive = -1;
       return;
@@ -4644,9 +4651,38 @@ export class LocalPlayer {
     this.aimRay(this.rangeStart, this.rangeDir);
     const hit = this.d.world.raycastHit(this.rangeStart, this.rangeDir, 450, 0, true);
     let d = hit ? hit.t : Infinity;
+    // terrain heightfield march (raycastHit only tests colliders, so open
+    // hillsides/tree lines previously reported no range at all)
+    const o = this.rangeStart, dir = this.rangeDir;
+    let prevT = 0;
+    for (let t = 2; t <= 450; t += 2) {
+      const x = o.x + dir.x * t, y = o.y + dir.y * t, z = o.z + dir.z * t;
+      if (y <= this.d.world.getHeight(x, z)) {
+        let lo = prevT, hi = t;
+        for (let i = 0; i < 7; i++) {
+          const mid = (lo + hi) / 2;
+          if (o.y + dir.y * mid <= this.d.world.getHeight(o.x + dir.x * mid, o.z + dir.z * mid)) hi = mid;
+          else lo = mid;
+        }
+        if (hi < d) d = hi;
+        break;
+      }
+      prevT = t;
+    }
     for (const e of this.enemies()) {
       const h = e.intersect(this.rangeStart, this.rangeDir, d, 0.08);
       if (h) d = h.t;
+    }
+    for (const v of this.d.vehicles) {
+      // ray-sphere against the vehicle hull (centre ~0.9 m up, r covers body)
+      const cx = v.pos.x - o.x, cy = v.pos.y + 0.9 - o.y, cz = v.pos.z - o.z;
+      const tca = cx * dir.x + cy * dir.y + cz * dir.z;
+      if (tca <= 0 || tca >= d) continue;
+      const d2 = cx * cx + cy * cy + cz * cz - tca * tca;
+      const r = 2.3;
+      if (d2 > r * r) continue;
+      const tHit = tca - Math.sqrt(r * r - d2);
+      if (tHit > 0) d = tHit;
     }
     this.rangeLive = Number.isFinite(d) ? d : -1;
     if (this.rangeLocked > 0 && this.rangeLive > 0 && Math.abs(this.rangeLocked - this.rangeLive) > 60) this.rangeLocked = -1; // re-aimed far away: drop the stale zero

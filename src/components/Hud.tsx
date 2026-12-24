@@ -252,18 +252,6 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
 
       <canvas ref={thermalRef} className="absolute inset-0 h-full w-full" />
 
-      {/* HOLO-THERM screen tint (3D optic mode): thermal wash over the centre pane */}
-      {hud.thermalOn && hud.optic === "htherm" && (
-        <div
-          className="pointer-events-none absolute left-1/2 top-1/2 h-[42vmin] w-[52vmin] -translate-x-1/2 -translate-y-1/2 rounded-[8%]"
-          style={{
-            background:
-              hud.thermalPal === 1
-                ? "radial-gradient(ellipse at center, rgba(255,255,255,0.20) 0%, rgba(210,220,240,0.10) 60%, rgba(30,34,52,0.30) 100%)"
-                : "radial-gradient(ellipse at center, rgba(255,120,30,0.30) 0%, rgba(140,50,12,0.20) 55%, rgba(32,18,74,0.42) 100%)",
-          }}
-        />
-      )}
 
       {hud.scopeK > 0.02 &&
         (() => {
@@ -292,15 +280,21 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
                 }}
               >
                 {isThermalScope && (
-                  <div
-                    className="absolute inset-0 rounded-full"
-                    style={{
-                      background:
-                        hud.thermalPal === 1
-                          ? "radial-gradient(circle, rgba(255,255,255,0.20) 0%, rgba(205,215,235,0.10) 60%, rgba(28,32,50,0.32) 100%)"
-                          : "radial-gradient(circle, rgba(255,122,32,0.30) 0%, rgba(150,55,12,0.18) 55%, rgba(30,16,72,0.44) 100%)",
-                    }}
-                  />
+                  <>
+                    {/* FLIR sensor scanlines over the real depth-tested pass */}
+                    <div
+                      className="absolute inset-0 rounded-full"
+                      style={{
+                        backgroundImage: "repeating-linear-gradient(0deg, rgba(0,0,0,0.14) 0 1px, transparent 1px 3px)",
+                        opacity: 0.55,
+                      }}
+                    />
+                    <div className="absolute bottom-[6%] left-[8%] font-mono text-[10px] leading-tight text-emerald-100/85" style={{ textShadow: "0 0 5px rgba(0,0,0,0.95)" }}>
+                      <div>FLIR 6.0X · {hud.thermalPal === 1 ? "W-HOT" : "IRON"}</div>
+                      <div>{hud.rangeDist > 0 ? `${Math.round(hud.rangeDist)}m` : "---m"}</div>
+                      <div className="opacity-70">[SHIFT] STEADY · [T] POLARITY</div>
+                    </div>
+                  </>
                 )}
               </div>
               <svg className="absolute left-1/2 top-1/2" style={{ transform: sway }} width={`${lens}vh`} height={`${lens}vh`} viewBox="0 0 100 100">
@@ -352,6 +346,14 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
                   </g>
                 ) : (
                   <g>
+                    {isThermalScope && (
+                      <g stroke="rgba(222,255,238,0.8)" strokeWidth={style === 1 ? 0.55 : 0.75}>
+                        <line x1="0" y1="50" x2="42" y2="50" />
+                        <line x1="58" y1="50" x2="100" y2="50" />
+                        <line x1="50" y1="0" x2="50" y2="42" />
+                        <line x1="50" y1="58" x2="50" y2="100" />
+                      </g>
+                    )}
                     <g stroke="rgba(0,0,0,0.85)" strokeWidth={style === 1 ? 0.18 : 0.3}>
                       <line x1="0" y1="50" x2="42" y2="50" />
                       <line x1="58" y1="50" x2="100" y2="50" />
