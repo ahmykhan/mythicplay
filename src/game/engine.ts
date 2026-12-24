@@ -279,6 +279,8 @@ export class Game {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.scene.background = new THREE.Color(0xa7a093);
+    this.renderer.setClearColor(0xa7a093);
     this.renderer.domElement.className = "block h-full w-full touch-none outline-none";
     container.appendChild(this.renderer.domElement);
 
@@ -735,6 +737,10 @@ export class Game {
   }
 
   private applyTheme(cfg: LevelConfig) {
+    // clear color tracks fog: anything clipped at camera.far blends into haze
+    if (this.scene.background instanceof THREE.Color) this.scene.background.setHex(cfg.theme.fog);
+    else this.scene.background = new THREE.Color(cfg.theme.fog);
+    this.renderer.setClearColor(cfg.theme.fog);
     this.world.setTheme(cfg.theme);
     this.themeExposure = cfg.theme.exposure;
     this.applyVisualGrade();

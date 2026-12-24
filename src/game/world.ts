@@ -7214,6 +7214,9 @@ export class World {
     const skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
+      // bulletproof dome: depth test off + drawn first + radius inside every
+      // camera.far (380 Sector / 440 Krasnov) so it can never clip into a void
+      depthTest: false,
       fog: false,
       uniforms: this.skyUniforms,
       vertexShader: /* glsl */ `
@@ -7238,9 +7241,11 @@ export class World {
           #include <colorspace_fragment>
         }`,
     });
-    this.sky = new THREE.Mesh(new THREE.SphereGeometry(460, 24, 12), skyMat);
+    // radius must stay strictly below camera.far on BOTH maps (380 is the
+    // binding constraint); the dome recenters on the camera every update()
+    this.sky = new THREE.Mesh(new THREE.SphereGeometry(300, 24, 12), skyMat);
     this.sky.userData.noBatch = true;
-    this.sky.renderOrder = -10;
+    this.sky.renderOrder = -1000;
     this.sky.frustumCulled = false;
     this.group.add(this.sky);
 
