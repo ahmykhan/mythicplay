@@ -167,11 +167,30 @@ export class InstancedPropRegistry {
     this.types.set(name, { geometry, material, matrices: [], colors: [], mesh: null });
   }
 
-  addInstancedProp(type: string, matrix: THREE.Matrix4, color?: THREE.Color): void {
+  /** Returns the new instance index (for later per-instance edits, e.g. hiding a blown barrel). */
+  addInstancedProp(type: string, matrix: THREE.Matrix4, color?: THREE.Color): number {
     const t = this.types.get(type);
     if (!t) throw new Error(`InstancedPropRegistry: unregistered prop type "${type}"`);
     t.matrices.push(matrix.clone());
     if (color) t.colors.push(color.clone());
+    return t.matrices.length - 1;
+  }
+
+  /** Zero-scale one instance (exploded barrel, wreck husk swap): it vanishes from the draw. */
+  zeroInstance(type: string, idx: number): void {
+    const t = this.types.get(type);
+    if (!t || idx < 0 || idx >= t.matrices.length) return;
+    const zero = new THREE.Matrix4().makeScale(0, 0, 0);
+    t.matrices[idx] = zero;
+    if (t.mesh) {
+      t.mesh.setMatrixAt(idx, zero);
+      t.mesh.instanceMatrix.needsUpdate = true;
+    }
+  }
+
+  /** The built mesh for a type (null before build() or when unused). */
+  meshOf(type: string): THREE.InstancedMesh | null {
+    return this.types.get(type)?.mesh ?? null;
   }
 
   hasType(type: string): boolean {

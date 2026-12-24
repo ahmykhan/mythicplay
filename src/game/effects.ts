@@ -423,6 +423,19 @@ export class Effects {
   }
 
   /** Ignite a molotov fire zone: pooled flame tongues, dark smoke wisps and a ground scorch (default 6.5s burn). */
+  /** Big fuel-barrel fireball: twin bursts + flash + smoke wall + lingering fire bed. */
+  fireball(pos: THREE.Vector3) {
+    this.burst(pos, 0xff7a2a, 30, 8.5, 0.22);
+    this.burst(pos, 0xffd23a, 16, 5, 0.15);
+    this.burst(pos, 0x8a4a26, 18, 6, 0.14);
+    this.muzzle(pos, 4.6, true);
+    for (let k = 0; k < 7; k++) {
+      const at = this.tmpV.set(pos.x + (Math.random() - 0.5) * 3, pos.y + Math.random() * 1.6, pos.z + (Math.random() - 0.5) * 3);
+      this.puff(at, 0x4a423c, 2.2, 1.6, 1.5, 0.75, 2.6);
+    }
+    this.startFire(pos, 5);
+  }
+
   startFire(pos: THREE.Vector3, dur = 6.5) {
     const scorch = this.scorches[this.nextScorch++ % this.scorches.length];
     scorch.mesh.position.set(pos.x, this.ground(pos.x, pos.z) + 0.04, pos.z);

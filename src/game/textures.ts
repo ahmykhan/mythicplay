@@ -653,6 +653,45 @@ export const glassTeethTexture = () =>
 /** Soft billowing-lobed puff used by the gas border billboards and ground mist. */
 const stencilCache = new Map<string, THREE.CanvasTexture>();
 
+const highwaySignCache = new Map<string, THREE.CanvasTexture>();
+
+/** Green highway direction board face (release-safe place names, no trademarks). */
+export function highwaySignTexture(text: string) {
+  let tex = highwaySignCache.get(text);
+  if (tex) return tex;
+  const canvas = document.createElement("canvas");
+  canvas.width = 512;
+  canvas.height = 144;
+  const g = canvas.getContext("2d")!;
+  g.fillStyle = "#16603a";
+  g.fillRect(0, 0, 512, 144);
+  g.strokeStyle = "rgba(240,244,240,0.92)";
+  g.lineWidth = 7;
+  g.strokeRect(9, 9, 494, 126);
+  g.font = "900 52px Arial, sans-serif";
+  g.textAlign = "center";
+  g.textBaseline = "middle";
+  g.fillStyle = "rgba(244,248,244,0.96)";
+  g.fillText(text, 256, 76, 470);
+  // road grime streaks + chipped paint speckle
+  for (let i = 0; i < 240; i++) {
+    g.fillStyle = `rgba(20,26,20,${0.05 + Math.random() * 0.16})`;
+    g.fillRect(Math.random() * 512, Math.random() * 144, 1 + Math.random() * 3, 1 + Math.random() * 9);
+  }
+  g.globalCompositeOperation = "destination-out";
+  for (let i = 0; i < 70; i++) {
+    g.fillStyle = `rgba(0,0,0,${0.2 + Math.random() * 0.5})`;
+    g.fillRect(Math.random() * 512, Math.random() * 144, 1 + Math.random() * 3, 1 + Math.random() * 2);
+  }
+  g.globalCompositeOperation = "source-over";
+  tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  highwaySignCache.set(text, tex);
+  return tex;
+}
+
+
 /** Weathered painted stencil (street number / shop sign) on a transparent plate. */
 export function stencilTexture(text: string, fg = "rgba(28,26,24,0.88)") {
   const key = `${text}|${fg}`;

@@ -1544,16 +1544,26 @@ export function buildRailWorld(world: World, path: RailPath): RailPath {
     world.railBeam(ax, floorY + 0.2, cz1 - 0.3, ax, clerBaseY - 0.2, (cz0 + cz1) / 2 + 3.4, 0.16, "steel", 0x51606a);
     world.railBeam(ax, clerBaseY - 0.2, (cz0 + cz1) / 2 - 3.4, ax, clerBaseY - 0.2, (cz0 + cz1) / 2 + 3.4, 0.16, "steel", 0x51606a);
   }
-  // eave maintenance walk (ladder landing) along the back wall
-  B("steel", SX, wallTop + 0.08, cz1 - 0.75, 36, 0.16, 1.1, 0x4c5357);
-  // exterior roof ladders (back wall)
-  world.ladders.push({ x: SX - 11, z: cz1 + 0.35, y0: padY, y1: wallTop + 0.15, nx: 0, nz: 1 });
-  world.ladders.push({ x: SX + 11, z: cz1 + 0.35, y0: padY, y1: wallTop + 0.15, nx: 0, nz: 1 });
+  // exterior eave ledge + walkable roof slopes: the back-wall ladders land on
+  // the ledge and connect straight onto the south slope (ramp colliders follow
+  // the visual strips up to the clerestory caps and ridge)
+  B("steel", SX, wallTop + 0.08, cz1 + 0.75, 36, 0.16, 1.3, 0x4c5357);
+  {
+    const midZ = (cz0 + cz1) / 2;
+    world.railRamp(SX - 18, SX + 18, midZ + 3.1, cz1 + 0.55, clerBaseY + 0.12, wallTop + 0.16, "z");
+    world.railRamp(SX - 18, SX + 18, cz0 - 0.55, midZ - 3.1, wallTop + 0.16, clerBaseY + 0.12, "z");
+    world.railRamp(SX - 18, SX + 18, midZ, midZ + 3.1, ridgeY + 0.3, clerTopY + 0.12, "z");
+    world.railRamp(SX - 18, SX + 18, midZ - 3.1, midZ, clerTopY + 0.12, ridgeY + 0.3, "z");
+    B("steel", SX, ridgeY + 0.3, midZ, 36, 0.16, 0.8, 0x4c5357);
+  }
+  // exterior roof ladders (back wall, clear of the eave overhang)
+  world.ladders.push({ x: SX - 11, z: cz1 + 0.95, y0: padY, y1: wallTop + 0.16, nx: 0, nz: 1 });
+  world.ladders.push({ x: SX + 11, z: cz1 + 0.95, y0: padY, y1: wallTop + 0.16, nx: 0, nz: 1 });
   const ladParts: ReturnType<typeof tbox>[] = [];
   for (const lx of [SX - 11, SX + 11]) {
-    ladParts.push(tbox(0.07, wallTop + 0.15 - padY, 0.07, lx - 0.25, (padY + wallTop + 0.15) / 2, cz1 + 0.42, 0, 0, 0x9aa0a6));
-    ladParts.push(tbox(0.07, wallTop + 0.15 - padY, 0.07, lx + 0.25, (padY + wallTop + 0.15) / 2, cz1 + 0.42, 0, 0, 0x9aa0a6));
-    for (let ry = padY + 0.4; ry < wallTop; ry += 0.42) ladParts.push(tbox(0.55, 0.05, 0.05, lx, ry, cz1 + 0.42, 0, 0, 0x9aa0a6));
+    ladParts.push(tbox(0.07, wallTop + 0.16 - padY, 0.07, lx - 0.25, (padY + wallTop + 0.16) / 2, cz1 + 1.02, 0, 0, 0x9aa0a6));
+    ladParts.push(tbox(0.07, wallTop + 0.16 - padY, 0.07, lx + 0.25, (padY + wallTop + 0.16) / 2, cz1 + 1.02, 0, 0, 0x9aa0a6));
+    for (let ry = padY + 0.4; ry < wallTop; ry += 0.42) ladParts.push(tbox(0.55, 0.05, 0.05, lx, ry, cz1 + 1.02, 0, 0, 0x9aa0a6));
   }
   world.group.add(new THREE.Mesh(merge(ladParts), trackMat));
   // station sign + hanging platform signs

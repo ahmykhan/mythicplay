@@ -1,25 +1,5 @@
 import * as THREE from "three";
 import { Actor, CHUTE, FALL, GROUND, PLANE, bodyHeight } from "./actor";
-import {
-  DUEL_COUNTDOWN, DUEL_FLAG_AT, DUEL_FLAG_RING, DUEL_RING_HOLD, DUEL_TIME_LIMIT, DUEL_WEAPONS,
-  arenaCenter, arenaGate, clampToArena,
-} from "./detentionArena";
-
-interface DuelState {
-  humanId: number;
-  botId: number;
-  idx: number;
-  startAt: number;
-  flagAt: number;
-  spawned: boolean;
-  ringTime: number;
-  hx: number;
-  hz: number;
-  gx: number;
-  gz: number;
-  cx: number;
-  cz: number;
-}
 import { Bot, BOT_HEALTH, skillFor, type BotContext } from "./bot";
 import {
   BLUEPRINTS, BUY_PRICES, BUY_STATIONS, MAX_ARMOR, PLATE_ARMOR, RESURGENCE_CRATE_BONUS, RESURGENCE_KILL_BONUS,
@@ -98,8 +78,6 @@ export class Match {
   private droneSeq = 0;
   /** inbound Tactical Loadout Drops (crate touchdown + crush) */
   private readonly loadoutDrops: { owner: number; x: number; y: number; z: number; at: number; landed: boolean }[] = [];
-  /** active Detention Arena duels, keyed by the human fighter's actor id */
-  private readonly duels = new Map<number, DuelState>();
   private trophySeq = 1;
   private readonly tmpV = new THREE.Vector3();
   private readonly tmpV2 = new THREE.Vector3();
@@ -302,7 +280,6 @@ export class Match {
 
   damage(target: Actor, amount: number, by: Actor | null, head: boolean, weapon: string, piercing = false) {
     if (this.over || !target.alive || target.air === PLANE || target.invulnerable) return;
-    if (this.inCountdown(target) || (by && this.inCountdown(by))) return; // gates still locked
     if (by && by !== target && by.team === target.team) return;
     if (head && target.helmet) amount *= 0.65;
     // FLAK VEST: blast and fire hurt 38% less through the weave
@@ -356,7 +333,7 @@ export class Match {
     // ~20% of bots knocked at close-mid range crawl for 5 s — finisher window
     const botDown =
       target.bot && by !== null && by !== target && by.pos.distanceTo(target.pos) < 25 && Math.random() < 0.35;
-    if ((hasReviver || botDown) && !target.downed && !this.inArena(target)) {
+    if ((hasReviver || botDown) && !target.downed) {
       target.downed = true;
       target.downedOnce = true;
       target.lifeState = "downed";
@@ -373,7 +350,6 @@ export class Match {
   }
 
   private kill(target: Actor, by: Actor | null, head: boolean, weapon: string) {
-    if (this.tryArenaGate(target, by)) return;
     target.alive = false;
     target.downed = false;
     target.lifeState = "eliminated";
@@ -486,6 +462,46 @@ export class Match {
         dx: (cxp - pos.x) * inv, dy: (cyp - pos.y) * inv, dz: (czp - pos.z) * inv,
         frac: res.frac, broke: res.broke, lock: false,
       });
+    }
+    // the blast cooks off nearby fuel barrels (host chain resolution)
+    for (let bi = 0; bi < world.explosiveBarrels.length; bi++) {
+      const bb = world.explosiveBarrels[bi];
+      if (bb.alive && Math.hypot(bb.x - pos.x, bb.z - pos.z) < 8) this.explodeBarrel(bi, owner);
+    }
+  }
+
+  /** Explosive fuel barrel cook-off: 110 splash (frag-style falloff + LoS), vehicle damage, chain reactions. */
+  explodeBarrel(i: number, owner: number) {
+    const b = this.d.world.explosiveBarrels[i];
+    if (!b || !b.alive) return;
+    b.alive = false;
+    this.d.world.hideBarrel(i);
+    const by = this.d.actors[owner] ?? null;
+    const pos = new THREE.Vector3(b.x, b.y, b.z);
+    this.d.emit({ k: "barrelBoom", i, x: b.x, y: b.y, z: b.z, by: owner });
+    const from = pos.clone().setY(pos.y + 0.4);
+    const chest = new THREE.Vector3();
+    for (const a of this.d.actors) {
+      if (!a.alive) continue;
+      const dist = a.point(2, chest).distanceTo(pos);
+      if (dist > 7) continue;
+      if (!this.d.world.lineOfSight(from, a.point(1, chest))) continue;
+      const dmg = 110 * clamp(1 - (dist - 1) / 6, 0, 1);
+      if (dmg > 0) this.damage(a, dmg, by, false, "Fuel Barrel");
+    }
+    for (let vi = 0; vi < this.d.vehicles.length; vi++) {
+      const v = this.d.vehicles[vi];
+      if (v.exploded) continue;
+      const dist = Math.hypot(v.pos.x - pos.x, v.pos.z - pos.z);
+      if (dist > 7.5) continue;
+      const dmg = 300 * clamp(1 - (dist - 1) / 6.5, 0, 1);
+      if (dmg > 0 && v.applyDamage(dmg)) this.explodeVehicle(vi, by);
+    }
+    // chain reactions to neighbouring barrels
+    for (let j = 0; j < this.d.world.explosiveBarrels.length; j++) {
+      if (j === i) continue;
+      const ob = this.d.world.explosiveBarrels[j];
+      if (ob.alive && Math.hypot(ob.x - pos.x, ob.z - pos.z) < 6.5) this.explodeBarrel(j, owner);
     }
   }
 
@@ -767,6 +783,8 @@ export class Match {
           this.d.emit({ k: "glassBreak", i: r.i, x: pane.x, y: pane.y, z: pane.z, stage: stage === "cracked" ? "cracked" : "broken", u: r.u, v: r.v, dir: r.dir });
         }
       }
+    } else if (r.k === "barrel") {
+      this.explodeBarrel(r.i, from);
     } else if (r.k === "buy") {
       this.buyItem(a, r.item, r.x, r.z, r.yaw);
     } else if (r.k === "trophy") {
@@ -986,198 +1004,6 @@ export class Match {
     }
     if (item === "mortar") a.streak = "mortar";
     if (item === "loadout") a.streak = "loadout";
-  }
-
-  /* ------------------------------------------------- 1v1 Detention Arena
-   * First full elimination (standard BR, before Circle 4, >=5 alive, once
-   * per fighter) diverts into a mirrored duel at the off-map arena instead
-   * of ending the match. The host owns the whole loop: reserve-bot rival,
-   * countdown pins, overtime flag ring, win/lose resolution.
-   */
-
-  private inArena(a: Actor): boolean {
-    for (const d of this.duels.values()) if (d.humanId === a.id || d.botId === a.id) return true;
-    return false;
-  }
-
-  private inCountdown(a: Actor): boolean {
-    for (const d of this.duels.values()) {
-      if ((d.humanId === a.id || d.botId === a.id) && this.time < d.startAt) return true;
-    }
-    return false;
-  }
-
-  private tryArenaGate(target: Actor, by: Actor | null): boolean {
-    void by;
-    // a duel bot dying = the human won the duel
-    for (const d of this.duels.values()) {
-      if (d.botId === target.id) {
-        this.winDuel(d);
-        return true;
-      }
-    }
-    // the human duelist dying = duel lost (normal kill flow continues)
-    for (const d of this.duels.values()) {
-      if (d.humanId === target.id) {
-        this.loseDuel(d);
-        return false;
-      }
-    }
-    if (target.bot || target.arenaUsed || this.d.setup.surge || this.d.setup.mode !== "campaign") return false;
-    if (this.d.zone.phaseIndex > RESURGENCE_LAST_PHASE) return false; // arena closed at Circle 4
-    if (this.aliveCount() < 5) return false;
-    return this.startDuel(target);
-  }
-
-  private startDuel(human: Actor): boolean {
-    const usedIdx = new Set([...this.duels.values()].map((d) => d.idx));
-    let idx = -1;
-    for (let i = 0; i < 3; i++) if (!usedIdx.has(i)) { idx = i; break; }
-    if (idx < 0) return false;
-    const bot = this.d.actors.find((a) => a.bot && a.arenaReserve && !a.alive && !this.inArena(a));
-    if (!bot) return false;
-    const weapon = DUEL_WEAPONS[Math.floor(Math.random() * DUEL_WEAPONS.length)];
-    const nade: "frag" | "flash" = Math.random() < 0.5 ? "frag" : "flash";
-    const ga = arenaGate(idx, "a");
-    const gb = arenaGate(idx, "b");
-    const c = arenaCenter(idx);
-    human.arenaUsed = true;
-    human.hp = 100;
-    human.armor = 0;
-    human.helmet = false;
-    human.downed = false;
-    human.lifeState = "alive";
-    human.veh = -1;
-    human.seat = -1;
-    human.speed = 0;
-    human.weapon = weapon;
-    human.air = GROUND;
-    human.pos.set(ga.x, 0, ga.z);
-    human.yaw = ga.yaw;
-    bot.alive = true;
-    bot.lifeState = "alive";
-    bot.hp = 100;
-    bot.armor = 0;
-    bot.helmet = false;
-    bot.downed = false;
-    bot.gasMask = 0;
-    bot.cash = 0;
-    bot.weapon = weapon;
-    bot.air = GROUND;
-    bot.pos.set(gb.x, 0, gb.z);
-    bot.yaw = gb.yaw;
-    bot.deadFor = 0;
-    const b = this.bots.get(bot.id);
-    if (b) {
-      b.target = human;
-      b.hear(human.pos, 1);
-    }
-    const startAt = this.time + DUEL_COUNTDOWN;
-    this.duels.set(human.id, {
-      humanId: human.id,
-      botId: bot.id,
-      idx,
-      startAt,
-      flagAt: startAt + DUEL_FLAG_AT,
-      spawned: false,
-      ringTime: 0,
-      hx: ga.x,
-      hz: ga.z,
-      gx: gb.x,
-      gz: gb.z,
-      cx: c.x,
-      cz: c.z,
-    });
-    this.d.emit({
-      k: "arenaStart", id: human.id, bot: bot.id, idx, weapon, nade,
-      x: ga.x, z: ga.z, yaw: ga.yaw, at: this.time,
-    });
-    return true;
-  }
-
-  private despawnDuelBot(bot: Actor) {
-    bot.alive = false;
-    bot.lifeState = "eliminated";
-    bot.air = PLANE;
-    bot.pos.set(2200, -100, 2200);
-    bot.speed = 0;
-    const b = this.bots.get(bot.id);
-    if (b) b.target = null;
-  }
-
-  private winDuel(d: DuelState) {
-    this.duels.delete(d.humanId);
-    const human = this.d.actors[d.humanId];
-    const bot = this.d.actors[d.botId];
-    if (bot) this.despawnDuelBot(bot);
-    if (!human) return;
-    human.hp = 100;
-    human.armor = Math.min(MAX_ARMOR, PLATE_ARMOR * 2);
-    human.cash += 1500;
-    human.downed = false;
-    human.lifeState = "alive";
-    const { world, zone } = this.d;
-    let spot = world.randomOpenPoint(zone.current.x, zone.current.z, 0, Math.max(4, zone.current.r * 0.6));
-    spot ??= new THREE.Vector3(zone.current.x, world.getHeight(zone.current.x, zone.current.z), zone.current.z);
-    human.pos.set(spot.x, Math.max(spot.y, world.getHeight(spot.x, spot.z)) + 112, spot.z);
-    human.air = FALL;
-    human.veh = -1;
-    this.d.emit({ k: "arenaEnd", id: human.id, bot: bot?.id ?? -1, win: true, x: human.pos.x, y: human.pos.y, z: human.pos.z });
-  }
-
-  private loseDuel(d: DuelState) {
-    this.duels.delete(d.humanId);
-    const bot = this.d.actors[d.botId];
-    if (bot) this.despawnDuelBot(bot);
-    this.d.emit({ k: "arenaEnd", id: d.humanId, bot: d.botId, win: false });
-  }
-
-  private duelTick(dt: number) {
-    if (this.duels.size === 0) return;
-    for (const d of [...this.duels.values()]) {
-      const human = this.d.actors[d.humanId];
-      const bot = this.d.actors[d.botId];
-      if (!human || !bot || !human.alive || !bot.alive) {
-        this.duels.delete(d.humanId);
-        continue;
-      }
-      if (this.time < d.startAt) {
-        // countdown: both fighters pinned to their gates
-        human.pos.set(d.hx, 0, d.hz);
-        bot.pos.set(d.gx, 0, d.gz);
-      }
-      clampToArena(human.pos, d.idx);
-      clampToArena(bot.pos, d.idx);
-      human.pos.y = 0;
-      bot.pos.y = 0;
-      const b = this.bots.get(bot.id);
-      if (b && this.time >= d.startAt && !b.target) b.target = human;
-      if (!d.spawned && this.time >= d.flagAt) {
-        d.spawned = true;
-        this.d.emit({ k: "arenaFlag", x: d.cx, z: d.cz });
-      }
-      if (d.spawned) {
-        const inRing = Math.hypot(human.pos.x - d.cx, human.pos.z - d.cz) < DUEL_FLAG_RING;
-        if (inRing) {
-          d.ringTime += dt;
-          if (d.ringTime >= DUEL_RING_HOLD) {
-            this.winDuel(d);
-            continue;
-          }
-        } else {
-          d.ringTime = Math.max(0, d.ringTime - dt * 0.5);
-        }
-      }
-      if (this.time >= d.startAt + DUEL_TIME_LIMIT) {
-        const inRing = Math.hypot(human.pos.x - d.cx, human.pos.z - d.cz) < DUEL_FLAG_RING;
-        if (inRing && d.spawned) {
-          this.winDuel(d);
-        } else {
-          this.loseDuel(d);
-          this.kill(human, bot, false, "Detention Arena");
-        }
-      }
-    }
   }
 
   /** Drop an eliminated fighter back in from the sky (Resurgence / Redeploy). */
@@ -1433,7 +1259,6 @@ export class Match {
   }
 
   private botShoot = (bot: Bot, target: Actor, hit: boolean, damage: number, head = false) => {
-    if (this.inCountdown(bot.actor)) return; // arena gates still locked
     const a = bot.actor;
     a.lastShot = this.time;
     const weapon = bot.actor.weapon;
@@ -1466,6 +1291,14 @@ export class Match {
       vehStop = vh.point;
       if (this.d.vehicles[vh.i].applyDamage(damage)) this.explodeVehicle(vh.i, a);
     }
+    // a fuel barrel in the beaten zone cooks off instead
+    let barrelStop: THREE.Vector3 | null = null;
+    const bh = this.d.world.raycastBarrel(m, bdir, range);
+    if (bh && bh.t < range - 0.3 && (!vehStop || bh.t < m.distanceTo(vehStop))) {
+      dmgMult = 0;
+      barrelStop = m.clone().addScaledVector(bdir, bh.t);
+      this.explodeBarrel(bh.i, a.id);
+    }
     // a shut door between the muzzle and the target eats the burst
     let doorStop: THREE.Vector3 | null = null;
     const dh = this.d.world.raycastDoor(m, bdir, range);
@@ -1482,6 +1315,10 @@ export class Match {
       const end = chest.clone();
       if (vehStop && i === 0) {
         ends.push([vehStop.x, vehStop.y, vehStop.z]);
+        continue;
+      }
+      if (barrelStop && i === 0) {
+        ends.push([barrelStop.x, barrelStop.y, barrelStop.z]);
         continue;
       }
       if (doorStop && i === 0) {
@@ -1886,7 +1723,6 @@ export class Match {
     this.updateVehicles(dt);
 
     this.updateRespawns(dt);
-    this.duelTick(dt);
     this.applyAirstrikes(mt);
     this.applyBotFallDamage();
     this.applyMortars(mt);
@@ -2007,14 +1843,14 @@ export class Match {
         } else a.revive = Math.max(0, a.revive - dt);
         continue;
       }
-      if (landing && (a.air === GROUND || a.air === CHUTE) && !zone.contains(a.pos.x, a.pos.z) && !this.inArena(a)) {
+      if (landing && (a.air === GROUND || a.air === CHUTE) && !zone.contains(a.pos.x, a.pos.z)) {
         if (a.gasMask > 0) a.gasMask = Math.max(0, a.gasMask - dt); // filter burns down instead of health
         else this.damage(a, cfg.zoneDps * ZONE_DPS_MULT[Math.min(4, Math.max(0, zone.phaseIndex))] * dt, null, false, "Blue Zone", true);
       }
       a.fieldCdT = Math.max(0, a.fieldCdT - dt);
       a.silentT = Math.max(0, a.silentT - dt);
       // HP regenerates after 5s out of combat (armor never does — plate up instead)
-      if (!this.inArena(a) && mt - a.lastHurt > 5 && a.hp < 100) a.hp = Math.min(100, a.hp + 12 * dt);
+      if (mt - a.lastHurt > 5 && a.hp < 100) a.hp = Math.min(100, a.hp + 12 * dt);
       if (a.bot) {
         // bots crack supply crates they walk up to; humans press F (openCrate req)
         if (a.air === GROUND && a.veh < 0) {

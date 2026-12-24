@@ -536,7 +536,7 @@ function buildKrasnovZiplines(world: World): ZipAnchor[] {
   // Mega Depot megastore roof (north wall), Garrison HQ roof, Promenade shop roof
   buildAscender(world, out, 370, 20.45, gh(370, 20.45), gh(366, 42) + 9.2, 0, -1);
   buildAscender(world, out, -359, -322.95, gh(-359, -322.95), gh(-359, -329) + 6.75, 0, 1);
-  buildAscender(world, out, 229, 334.95, gh(229, 334.95), gh(229, 340) + 10.4, 0, -1);
+  buildAscender(world, out, 229, 338.95, gh(229, 338.95), gh(229, 344) + 10.4, 0, -1);
 
   /* --- horizontal / sloped ziplines --- */
   buildZip(world, out, { x: -8, y: tower(-12, 7), z: 0 }, 3.0, { x: -8, y: gh(-8, 34), z: 34 }, 3.2); // Plaza T2 roof -> fountain square

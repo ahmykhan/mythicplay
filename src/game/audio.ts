@@ -77,7 +77,7 @@ const ALL_SLOTS = [
   "ramp_hydraulic", "jump_horn", "chute_open", "chute_cut", "land_heavy",
   "knife_throw", "knife_impact_flesh", "knife_impact_hard", "knife_pickup", "melee_swing", "melee_hit",
   "cash_pickup", "buy_confirm", "contract_accept", "contract_complete", "jet_flyby", "airstrike_brrrt",
-  "arena_buzzer", "arena_win", "redeploy_alert", "self_revive_loop", "alert_sense",
+  "redeploy_alert", "self_revive_loop", "alert_sense",
   "scanner_sweep", "scanner_ping", "silent_step_on", "pod_deploy", "pod_intercept", "crate_deploy",
   "tire_pop", "tire_flat_loop", "mortar_whistle", "mortar_impact", "loadout_flare", "loadout_land",
   "drone_hum_loop", "radio_squelch",
@@ -1221,20 +1221,6 @@ export class AudioEngine {
     }
   }
 
-  /** Detention gate buzzer klaxon (duel start). */
-  arenaBuzzer() {
-    if (!this.play("arena_buzzer", 1, 0, {})) {
-      this.burst({ dur: 0.5, gain: 0.35, freq: 620, type: "bandpass", q: 1.6 });
-    }
-  }
-
-  /** Duel victory percussion sting. */
-  arenaWin() {
-    if (!this.play("arena_win", 1, 0, {})) {
-      this.burst({ dur: 0.4, gain: 0.4, freq: 200, type: "lowpass" });
-    }
-  }
-
   /** Sixth Sense off-screen threat pulse (directional, deliberately quiet). */
   alertSense(pan = 0) {
     if (!this.play("alert_sense", 0.5, pan, {})) {
@@ -1284,7 +1270,7 @@ export class AudioEngine {
     }
   }
 
-  /** Urgent metallic chirp: arena closed / surge disabled. */
+  /** Urgent metallic chirp: surge disabled. */
   redeployAlert() {
     if (!this.play("redeploy_alert", 0.95, 0, {})) {
       this.burst({ dur: 0.3, gain: 0.3, freq: 1800, type: "bandpass", q: 3 });

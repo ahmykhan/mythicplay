@@ -32,9 +32,6 @@ import { Grenades, Knives } from "./props";
 import { DISABLED_FRAC, VEHICLE_SPOTS, spawnVehicle, type Vehicle } from "./vehicles";
 import { mapDef, isMapId, type MapId } from "./mapDef";
 import { Soldier } from "./soldier";
-import {
-  ARENA_BASE_X, ARENA_STRIDE, DUEL_COUNTDOWN, DetentionArena, arenaGate, clampToArena,
-} from "./detentionArena";
 import { createStore, type FeedEntry, type FriendStatus, type HudState, type Phase, type PopItem, type PopKind, type Results, type Settings, type Store, type Toast } from "./store";
 import type { ActorSeed, Ev, FriendPresenceState, LobbyPlayer, MatchMode, Nade, MatchSetup, NetMsg, Req, Snapshot, TacticalId } from "./types";
 import { damp, clamp, lerp, mulberry32, wrapAngle } from "./utils";
@@ -217,15 +214,7 @@ export class Game {
   private readonly scanRight = new THREE.Vector3();
   private themeExposure = 1.2;
   private lastCanvasFilter = "";
-  /** 1v1 Detention Arena cage instances (one per duel slot, built lazily) */
-  private readonly cagePool: DetentionArena[] = [];
-  /** which cage the LOCAL player is duelling in, if any */
-  private myDuel: { idx: number; botId: number; startAtWall: number; name: string } | null = null;
-  /** full-screen fade animation for arena transitions (0..1 via fadeK) */
-  private fadeAnim: { t: number; dur: number } | null = null;
   private fadeK = 0;
-  /** gate buzzer already sounded for the current duel */
-  private duelBuzzed = false;
   private surgeBannerDone = false;
   private outside = false;
   private readonly stepDist = new Map<number, number>();
@@ -278,7 +267,7 @@ export class Game {
       aiming: false, stance: 0, lean: 0, air: GROUND, altitude: 0, canJump: false, chuteReady: false, vehicle: null, vehiclePrompt: null, speed: 0,
       sliding: false, sprintLock: false, buyPrompt: false,
       doorPrompt: null, cratePrompt: null, trainPrompt: null, zipPrompt: null, groundWep: null, loadout: this.loadout, stateName: "idle",
-      plates: 0, plating: -1, downed: -1, bleedFrac: 0, lowHp: 0, chutePrompt: false, arenaText: "", fadeK: 0, selfRevive: -1, reviving: false, invOpen: false, team: [],
+      plates: 0, plating: -1, downed: -1, bleedFrac: 0, lowHp: 0, chutePrompt: false, fadeK: 0, selfRevive: -1, reviving: false, invOpen: false, team: [],
       zoneLabel: "", zoneWarn: false, outside: false, location: "", mapOpen: false, needsClick: false, dying: false, spectating: null,
       feed: [], toast: null, marker: null, sense: { left: 0, right: 0, bottom: 0 }, pop: [], results: null, menuOpen: false, sandboxGuns: this.sandboxGuns,
     });
@@ -788,12 +777,8 @@ export class Game {
     this.buyOpen = false;
     this.buyStationIdx = -1;
     this.respawnDeadline = -1;
-    this.myDuel = null;
-    this.duelBuzzed = false;
-    this.fadeAnim = null;
     this.fadeK = 0;
     this.surgeBannerDone = false;
-    for (const c of this.cagePool) c.reset();
     this.renderer.domElement.style.filter = "";
     this.lastCanvasFilter = "";
     this.senseLevel.left = this.senseLevel.right = this.senseLevel.bottom = 0;
@@ -873,23 +858,6 @@ export class Game {
       const id = players.length + roster.length;
       actors.push({ id, name: "Buddy", team: 0, kind: "grunt", bot: true, peer: -1 });
     }
-    // Hidden Detention Arena reserves (standard BR only): duel rivals are
-    // drafted from these so the island roster is never short a fighter.
-    if (mode === "campaign" && this.store.get().settings.variant !== "surge") {
-      const base = players.length + roster.length;
-      const reserveNames = ["Custodian", "Gatekeeper", "Warden"];
-      for (let i = 0; i < 3; i++) {
-        actors.push({
-          id: base + i,
-          name: reserveNames[i],
-          team: 1000 + base + i,
-          kind: "grunt",
-          bot: true,
-          peer: -1,
-          reserve: true,
-        });
-      }
-    }
     return {
       mapId, mode, level, seed, actors, path: makeFlight(rng, mDef.flight),
       resurgence: this.store.get().settings.resurgence ?? false,
@@ -960,16 +928,7 @@ export class Game {
     this.infil.reset(this.store.get().settings.quickDrop ?? false);
     this.actors = setup.actors.map((seed) => {
       const actor = new Actor(seed, seed.bot ? pickBotWeapon(seed.kind as EnemyKind) : "rifle");
-      if (seed.reserve) {
-        // Detention Arena reserve: hidden until a duel drafts it
-        actor.arenaReserve = true;
-        actor.alive = false;
-        actor.lifeState = "eliminated";
-        actor.air = PLANE;
-        actor.pos.set(2200, -100, 2200);
-      } else {
-        planeAt(setup.path, 0, actor.pos);
-      }
+      planeAt(setup.path, 0, actor.pos);
       this.scene.add(actor.soldier.root, actor.chute, actor.trail);
       actor.soldier.root.visible = false;
       return actor;
@@ -1849,6 +1808,17 @@ export class Game {
         }
         break;
       }
+      case "barrelBoom": {
+        // host-confirmed fuel barrel cook-off (the shooter's client predicted it)
+        const wb = this.world.explosiveBarrels[e.i];
+        if (wb) wb.alive = false;
+        this.world.hideBarrel(e.i);
+        const bp = new THREE.Vector3(e.x, e.y, e.z);
+        this.effects.fireball(bp);
+        const bd = bp.distanceTo(this.camera.position);
+        this.audio.boom(clamp(1 - bd / 130, 0.08, 1), this.panTo(e.x, e.z));
+        break;
+      }
       case "glassBreak": {
         // shooter's client already staged + sounded it locally; others apply here
         const pane = this.world.glass[e.i];
@@ -2096,52 +2066,6 @@ export class Game {
           this.hudTimer = 0;
         }
         break;
-      case "arenaStart": {
-        const cage = this.cagePool[e.idx] ??= new DetentionArena(this.scene, e.idx);
-        cage.reset();
-        cage.setFlagVisible(false);
-        if (me && e.id === me.id) {
-          const rival = this.actors[e.bot];
-          this.myDuel = { idx: e.idx, botId: e.bot, startAtWall: this.mt + DUEL_COUNTDOWN, name: rival?.name ?? "RIVAL" };
-          this.fadeAnim = { t: 0, dur: 0.75 };
-          this.duelBuzzed = false;
-          this.local?.teleportReset(e.x, 0, e.z, e.yaw);
-          this.local?.setDuelLoadout(e.weapon, e.nade);
-          this.announce(
-            "CAPTURED — WIN 1v1 TO REDEPLOY",
-            `${WEAPONS[e.weapon].name} duel vs ${rival?.name ?? "RIVAL"} · ${e.nade === "frag" ? "FRAG" : "FLASHBANG"} · no plates`,
-            "warn",
-          );
-          this.hudTimer = 0;
-        }
-        break;
-      }
-      case "arenaFlag": {
-        const idx = clamp(Math.round((e.x - ARENA_BASE_X) / ARENA_STRIDE), 0, 2);
-        const cage = this.cagePool[idx] ??= new DetentionArena(this.scene, idx);
-        cage.setFlagVisible(true);
-        if (this.myDuel?.idx === idx) {
-          this.announce("OVERTIME — TAKE THE FLAG", "Stand in the ring 3s, or drop your rival", "warn");
-          this.hudTimer = 0;
-        }
-        break;
-      }
-      case "arenaEnd": {
-        const cageIdx = this.myDuel?.idx ?? 0;
-        this.cagePool[cageIdx]?.reset();
-        if (me && e.id === me.id) {
-          this.myDuel = null;
-          if (e.win) {
-            this.fadeAnim = { t: 0, dur: 0.9 };
-            this.local?.teleportReset(e.x ?? me.pos.x, e.y ?? 112, e.z ?? me.pos.z);
-            if (!this.match) me.cash += 1500; // host already paid the actor directly
-            this.audio.arenaWin();
-            this.announce("VICTORY — REDEPLOYING", "+$1,500 · 2 plates", "good");
-          }
-          this.hudTimer = 0;
-        }
-        break;
-      }
       case "contractPaid":
         if (me && e.id === me.id) {
           const txt = this.local!.contractPaid(e.amt, e.plates);
@@ -2468,14 +2392,10 @@ export class Game {
         this.resultsIn = -1;
         this.announce("ELIMINATED", `Spectating ${mate.name}`, "warn");
       } else {
-        // a duel rival is despawned the moment you lose — spectating it
-        // would orbit an empty cage, so fall back to your own corpse
-        if (this.local) this.local.spectateId = killer && !killer.arenaReserve ? killer.id : -1;
+        if (this.local) this.local.spectateId = killer ? killer.id : -1;
         this.resultsIn = willRespawn ? -1 : 2.6;
-        const arenaClosed =
-          !this.setup?.surge && this.store.get().settings.variant !== "surge" && this.zone.phaseIndex > 2;
         this.announce(
-          arenaClosed ? "DETENTION ARENA CLOSED" : "ELIMINATED",
+          "ELIMINATED",
           surge
             ? "SURGE REDEPLOY — back in 8s"
             : willRespawn
@@ -2860,8 +2780,6 @@ export class Game {
       }
       if (burns.length === 0) this.audio.thermiteBed("th0", 0);
     }
-    // Detention Arena upkeep: cage anim, gate timing, countdown pin, fade arc
-    for (const c of this.cagePool) c.update(dt, this.mt);
     // canvas grade: downed desaturation wins over the visual preset
     const flt = local?.me.downed
       ? "saturate(0.32) contrast(1.08)"
@@ -2874,32 +2792,6 @@ export class Game {
     }
     this.senseScan(dt);
     if (local && local.me.air !== PLANE) this.audio.warAmbience(dt);
-    if (this.myDuel && local) {
-      const started = this.mt >= this.myDuel.startAtWall;
-      if (started && !this.duelBuzzed) {
-        this.duelBuzzed = true;
-        this.audio.arenaBuzzer();
-      }
-      this.cagePool[this.myDuel.idx]?.setGatesOpen(started);
-      if (!started) {
-        const g = arenaGate(this.myDuel.idx, "a");
-        local.pinPosition(g.x, 0, g.z, g.yaw);
-      } else {
-        clampToArena(local.me.pos, this.myDuel.idx);
-        local.me.pos.y = 0;
-      }
-    }
-    if (this.fadeAnim) {
-      const fa = this.fadeAnim;
-      fa.t += dt;
-      const t = fa.t / fa.dur;
-      this.fadeK = t < 0.3 ? t / 0.3 : t < 0.65 ? 1 : Math.max(0, 1 - (t - 0.65) / 0.35);
-      if (t >= 1) {
-        this.fadeAnim = null;
-        this.fadeK = 0;
-      }
-      this.hudTimer = 0;
-    }
     // SURGE REDEPLOY switches off for the last stand (Circle 4)
     if (this.setup?.surge && !this.surgeBannerDone && this.zone.phaseIndex >= 3) {
       this.surgeBannerDone = true;
@@ -3719,15 +3611,6 @@ export class Game {
       plating: local.plateProgress,
       downed: me.downed ? Math.ceil(me.bleed) : -1,
       bleedFrac: me.downed ? clamp(me.bleed / (me.hasSelfRevive ? 18 : 45), 0, 1) : 0,
-      arenaText: !this.myDuel
-        ? ""
-        : this.mt < this.myDuel.startAtWall - 2.05
-          ? `${Math.ceil(this.myDuel.startAtWall - this.mt)}…`
-          : this.mt < this.myDuel.startAtWall
-            ? "1…"
-            : this.mt < this.myDuel.startAtWall + 0.9
-              ? "FIGHT!"
-              : "",
       fadeK: this.fadeK,
       sense: { left: this.senseLevel.left, right: this.senseLevel.right, bottom: this.senseLevel.bottom },
       selfRevive: local.selfReviveProgress,

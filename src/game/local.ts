@@ -1159,33 +1159,12 @@ export class LocalPlayer {
     this.d.audio.heal();
   }
 
-  /** Detention Arena: swap to the mirrored duel loadout (host picks the weapon). */
-  setDuelLoadout(weapon: WeaponId, nade: "frag" | "flash") {
-    const me = this.me;
-    this.binoc = false;
-    this.binocState = "none";
-    this.loadoutRaised = false;
-    this.streak = null;
-    this.strikeHeld = 0;
-    this.d.pickups?.clearDesignators();
-    this.slots[0] = weapon;
-    me.weapon = weapon;
-    this.mag[weapon] = this.effDef(weapon).mag;
-    this.reserve[weapon] = this.effDef(weapon).maxReserve;
-    this.plates = 0;
-    this.medkits = 0;
-    this.lethalCount = nade === "frag" ? 1 : 0;
-    this.tacticalCount = nade === "flash" ? 1 : 0;
-    this.knives = 0;
-    this.applyViewWeapon(weapon);
-  }
-
   /** Micro camera punch: brief shake impulse (armor break / door bash / blast). */
   punch(k: number) {
     this.shake = Math.max(this.shake, k);
   }
 
-  /** Hard teleport (arena gates / sky redeploy): position + velocity reset. */
+  /** Hard teleport (sky redeploy): position + velocity reset. */
   teleportReset(x: number, y: number, z: number, yaw?: number) {
     this.me.pos.set(x, y, z);
     if (yaw !== undefined) this.yaw = yaw;
@@ -1196,15 +1175,6 @@ export class LocalPlayer {
     this.grounded = false;
     this.lungeT = 0;
     this.binoc = false;
-  }
-
-  /** Hold a duelist at their gate during the arena countdown (yaw reset, pitch kept). */
-  pinPosition(x: number, y: number, z: number, yaw: number) {
-    this.me.pos.set(x, y, z);
-    this.yaw = yaw;
-    this.velX = 0;
-    this.velZ = 0;
-    this.vy = 0;
   }
 
   /** SURGE REDEPLOY relaunch kit: starter SMG topped up + 2 plates. */
@@ -4078,6 +4048,19 @@ export class LocalPlayer {
           vehDmg.set(vh.i, { dmg: (prevV?.dmg ?? 0) + damageAt(def, vdist) * def.vehicleDmgMult * mult * glassMult, point: vh.point });
           effects.burst(vh.point, 0xffc46b, 5, 2.8, 0.05);
           effects.puff(vh.point, 0x8a8f94, 0.3, 0.5, 0.8, 0.5, 1.6);
+          break;
+        }
+        // explosive fuel barrels: the round cooks it off (host confirms)
+        const bh = world.raycastBarrel(origin, dir, best);
+        if (bh && bh.t < best) {
+          end.copy(origin).addScaledVector(dir, bh.t);
+          if (world.explodeBarrelLocal(bh.i)) {
+            const bp = start.clone().addScaledVector(dir, origin.distanceTo(start) + bh.t);
+            effects.fireball(bp);
+            const bd = bp.distanceTo(camera.position);
+            audio.boom(clamp(1 - bd / 130, 0.1, 1), -Math.sin(wrapAngle(Math.atan2(bp.x - me.pos.x, bp.z - me.pos.z) - this.yaw)) * 0.8);
+            this.d.req({ k: "barrel", i: bh.i });
+          }
           break;
         }
         // shut doors eat bullets (host owns door HP; resolve + predict locally)

@@ -1,6 +1,12 @@
 import * as THREE from "three";
 import type { Theme } from "./config";
-import { box, merge, paint } from "./models";
+import {
+  box, merge, paint,
+  wreckSedanGeo, wreckTruckGeo, wreckVanGeo, forkliftGeo, dumpsterGeo, palletGeo, spoolGeo,
+  transformerGeo, streetlightGeo, powerPoleGeo, trafficLightGeo, hydrantGeo, coneGeo, barrelGeo,
+  hvacGeo, ductGeo, waterTankGeo, dishGeo, sandbagGeo, jerseyGeo, boomGateGeo, drainpipeGeo,
+  birchGeo, bushGeo, rockGeo, tuftGeo,
+} from "./models";
 import * as Tex from "./textures";
 import { buildZiplines, type BalloonState, type ZipAnchor } from "./ziplines";
 import { buildRailWorld, railMapPoints, raycastTrainCars, RailPath, STATION_POS, type TrainSim } from "./train";
@@ -371,6 +377,13 @@ export class World {
   readonly chunkCuller = new ChunkCuller();
   /** repeated-prop instancing (containers, guardrail posts, lane dashes) */
   readonly propRegistry = new InstancedPropRegistry();
+  /** Explosive red fuel barrels (world-space centres; index = networked barrel id). */
+  readonly explosiveBarrels: { x: number; y: number; z: number; alive: boolean; type: string; idx: number }[] = [];
+  /** Per-type instanced dressing counts (perf audit / F3 reporting). */
+  readonly dressingCounts: Record<string, number> = {};
+  private dust: THREE.Points | null = null;
+  private dustOff: Float32Array | null = null;
+  private kvStencilN = 0;
   /** working elevators (Krasnov tall buildings; empty on Sector 04) */
   readonly elevators: Elevator[] = [];
   /** meshes toggled by the aviation-beacon blink in update() */
@@ -520,6 +533,7 @@ export class World {
     this.buildBackdrop();
     this.buildLights();
     this.buildSmoke();
+    this.buildDust();
     this.finalizeColliders();
     this.mapCanvas = this.buildMap();
     scene.add(this.group);
@@ -730,7 +744,6 @@ export class World {
 
   /** Exact height of the rendered terrain mesh at (x, z). */
   getHeight(x: number, z: number) {
-    if (x > 2000 && z > 2000) return 0; // Detention Arena site: flat concrete plateau
     const gx = clamp((x + HALF) / CELL, 0, N - 0.001);
     const gz = clamp((z + HALF) / CELL, 0, N - 0.001);
     const i = gx | 0;
@@ -2064,6 +2077,12 @@ export class World {
         this.block("concrete", cx + uc - span / 6 + 0.5, yB + 0.45, cz + sign * (D / 2 - T - 0.45) * -1 * -1, 1.9, 0.9, 0.7, 0xb9b4a8, false);
         this.block("wood", cx + uc + 0.6, yB + 0.4, cz - sign * (D / 2 - T - 1.6), 1.7, 0.8, 1.1, 0xa87f52, false);
       }
+      {
+        const prevTier = this.curTier;
+        this.curTier = "interiorDetailChunk";
+        for (const uc of unitC) this.furnishApartUnit(cx, cz, uc, s3, yB, sign, T, D);
+        this.curTier = prevTier;
+      }
       if (i === 0) for (const uc of unitC) this.dropLoot(cx + uc, yB, cz + sign * 2.6);
       else if (i % 2 === 0) for (const uc of unitC) this.dropLoot(cx + uc, yB, cz - sign * 2.8);
       if (i === 0) {
@@ -2116,6 +2135,12 @@ export class World {
     this.block("concrete", cx - W * 0.2, roofY + 0.35, cz + D * 0.25, 1.8, 0.7, 1.5, 0x9a958a);
     this.ladder(cx + W / 2, cz, this.getHeight(cx + W / 2 + 0.4, cz) - 0.1, roofY, 1, 0); // before roofProps
     this.roofProps(cx, cz, roofY, W, D, tint, [
+      { x0: cx + hole.x0, x1: cx + hole.x1, z0: cz + hole.z0, z1: cz + hole.z1 },
+      { x0: cx + W * 0.22 - 1.2, x1: cx + W * 0.22 + 1.2, z0: cz - D * 0.2 - 0.9, z1: cz - D * 0.2 + 0.9 },
+      { x0: cx - W * 0.2 - 0.9, x1: cx - W * 0.2 + 0.9, z0: cz + D * 0.25 - 0.75, z1: cz + D * 0.25 + 0.75 },
+      { x0: cx + W * 0.1 - 0.8, x1: cx + W * 0.1 + 0.8, z0: cz - 0.8, z1: cz + 0.8 },
+    ]);
+    this.dressRoof(cx, cz, roofY, W, D, (((cx * 1000) | 0) * 31 + ((cz * 1000) | 0)) >>> 0, [
       { x0: cx + hole.x0, x1: cx + hole.x1, z0: cz + hole.z0, z1: cz + hole.z1 },
       { x0: cx + W * 0.22 - 1.2, x1: cx + W * 0.22 + 1.2, z0: cz - D * 0.2 - 0.9, z1: cz - D * 0.2 + 0.9 },
       { x0: cx - W * 0.2 - 0.9, x1: cx - W * 0.2 + 0.9, z0: cz + D * 0.25 - 0.75, z1: cz + D * 0.25 + 0.75 },
@@ -2273,6 +2298,11 @@ export class World {
     }
     this.ladder(cx + w / 2, cz + d / 4, this.getHeight(cx + w / 2 + 0.4, cz + d / 4) - 0.1, roofY, 1, 0); // before roofProps
     this.roofProps(cx, cz, roofY, w + 0.4, d + 0.4, tint, [
+      { x0: cx + w * 0.3 - 0.7, x1: cx + w * 0.3 + 0.7, z0: cz - d * 0.28 - 0.7, z1: cz - d * 0.28 + 0.7 },
+      { x0: cx + w * 0.3 - 2.3, x1: cx + w * 0.3 - 1.5, z0: cz - d * 0.28 - 1.0, z1: cz - d * 0.28 + 0.1 },
+      { x0: cx + w * 0.3 + 1.4, x1: cx + w * 0.3 + 2.2, z0: cz - d * 0.28 + 0.3, z1: cz - d * 0.28 + 1.0 },
+    ]);
+    this.dressRoof(cx, cz, roofY, w + 0.4, d + 0.4, (((cx * 1000) | 0) * 31 + ((cz * 1000) | 0)) >>> 0, [
       { x0: cx + w * 0.3 - 0.7, x1: cx + w * 0.3 + 0.7, z0: cz - d * 0.28 - 0.7, z1: cz - d * 0.28 + 0.7 },
       { x0: cx + w * 0.3 - 2.3, x1: cx + w * 0.3 - 1.5, z0: cz - d * 0.28 - 1.0, z1: cz - d * 0.28 + 0.1 },
       { x0: cx + w * 0.3 + 1.4, x1: cx + w * 0.3 + 2.2, z0: cz - d * 0.28 + 0.3, z1: cz - d * 0.28 + 1.0 },
@@ -3115,6 +3145,7 @@ export class World {
     // NOTE: detailed POI architecture lands in the POI-builder pass; this pass
     // seeds cover/loot at the new 600m layout so the island is playable at scale.
     const poi = (name: string) => this.pois.find((p) => p.name === name)!;
+    this.registerDressingTypes();
 
     const ridge = poi("OVERLOOK RIDGE");
     this.buildRidge(ridge);
@@ -3163,6 +3194,10 @@ export class World {
     this.buildChainlinkPerimeter();
     this.buildBusStops();
     this.buildCheckpoints();
+    // shared environmental dressing (instanced street furniture + nature)
+    this.dressStreets();
+    this.dressNature();
+    this.propRegistry.build(this.group);
   }
 
   /**
@@ -3720,18 +3755,38 @@ export class World {
       }
     }
     const topY = fy0 + floors * fh;
+    // grime banding along the foundation + corner drainpipes
+    this.block("concrete", cx, base + 0.3, cz, w + 0.64, 0.6, d + 0.64, 0x6e6759, false);
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+      this.dressInst("drainpipe", cx + sx * (w / 2 + 0.24), fy0, cz + sz * (d / 2 + 0.24), sx > 0 ? 0 : Math.PI, 1, topY - fy0, 1);
+    }
+    // doorway dressing: metal awning, security floodlight, tactical stencil plate
+    {
+      const [dx0, dz0, ox, oz] = doorSide === "S" ? [cx, cz + d / 2, 0, 1] : doorSide === "N" ? [cx, cz - d / 2, 0, -1] : doorSide === "E" ? [cx + w / 2, cz, 1, 0] : [cx - w / 2, cz, -1, 0];
+      const alongX = oz !== 0;
+      this.block("metal", dx0 + ox * 0.85, fy0 + 2.74, dz0 + oz * 0.85, alongX ? 3.4 : 1.7, 0.09, alongX ? 1.7 : 3.4, 0x70787e, false);
+      this.block("steel", dx0 + (alongX ? -1.55 : ox * 1.55), fy0 + 1.35, dz0 + (alongX ? oz * 1.55 : -1.55), 0.11, 2.7, 0.11, 0x59616a, false);
+      this.block("steel", dx0 + (alongX ? 1.55 : ox * 1.55), fy0 + 1.35, dz0 + (alongX ? oz * 1.55 : 1.55), 0.11, 2.7, 0.11, 0x59616a, false);
+      this.block("metal", dx0 + ox * 0.28, fy0 + 2.6, dz0 + oz * 0.28, alongX ? 0.8 : 0.16, 0.18, alongX ? 0.16 : 0.8, 0x2e3236, false);
+      this.block("metal", dx0 + ox * 0.42, fy0 + 2.48, dz0 + oz * 0.42, alongX ? 0.62 : 0.1, 0.1, alongX ? 0.1 : 0.62, 0xd8d3b8, false);
+      const plate = new THREE.Mesh(
+        new THREE.PlaneGeometry(1.3, 0.65),
+        new THREE.MeshLambertMaterial({ map: Tex.stencilTexture(["01", "02", "A4", "H-3", "B-12", "07", "C-2", "19"][this.kvStencilN++ % 8]), transparent: true, alphaTest: 0.08 }),
+      );
+      plate.position.set(dx0 + (alongX ? 2.1 : ox * 0.2), fy0 + 1.55, dz0 + (alongX ? oz * 0.2 : 2.1));
+      plate.rotation.y = doorSide === "S" ? 0 : doorSide === "N" ? Math.PI : doorSide === "E" ? Math.PI / 2 : -Math.PI / 2;
+      this.group.add(plate);
+    }
     this.slab(cx, cz, topY, w + 0.5, d + 0.5, "roof", opts.roof ?? 0x6e6a62);
     this.parapet(cx, cz, topY, w + 0.5, d + 0.5, 0.55, mat, color);
     this.block("metal", cx + w / 4, topY + 0.5, cz - d / 4, 1.6, 1.0, 1.6, 0x5a6068);
+    this.dressRoof(cx, cz, topY, w + 0.5, d + 0.5, (((cx * 1000) | 0) * 31 + ((cz * 1000) | 0)) >>> 0, [
+      { x0: cx + w / 4 - 1.1, x1: cx + w / 4 + 1.1, z0: cz - d / 4 - 1.1, z1: cz - d / 4 + 1.1 },
+    ]);
     if (opts.interior) {
       const prevTier = this.curTier;
       this.curTier = "interiorDetailChunk";
-      const rng = mulberry32((((cx * 1000) | 0) ^ ((cz * 7919) | 0) ^ 0x51ab) >>> 0);
-      for (let i = 0; i < 5; i++) {
-        const ix = cx + (rng() - 0.5) * (w - 4);
-        const iz = cz + (rng() - 0.5) * (d - 4);
-        this.block("wood", ix, fy0 + 0.5, iz, 1.1, 1.0, 1.1, 0x6e5136);
-      }
+      this.furnishOffice(cx, cz, w, d, fy0, doorSide);
       this.curTier = prevTier;
       this.dropLoot(cx, fy0, cz);
     }
@@ -4304,6 +4359,12 @@ export class World {
           this.block("metal", cx + bx + 0.85, yB + 0.85, cz + sgn * 4.9, 0.7, 1.7, 0.5, 0x5a646c, false);
         }
       }
+      {
+        const prevTier = this.curTier;
+        this.curTier = "interiorDetailChunk";
+        this.furnishBarracksExtras(cx, cz, yB);
+        this.curTier = prevTier;
+      }
       if (i === 0) this.dropLoot(cx + 6, yB, cz);
     }
     // upper floor slab with stairwell hole (west end), stair flight + rails
@@ -4312,6 +4373,7 @@ export class World {
     this.railing(cx - 13, cz + 0.8, f1, "x", 6, "steel", 0x8a9298, 1.0);
     this.slab(cx, cz, topY, 32.4, 11.4, "roof", 0x6e6a62);
     this.parapet(cx, cz, topY, 32.4, 11.4, 0.9, "concrete", 0x9a958a);
+    this.dressRoof(cx, cz, topY, 32.4, 11.4, 31337);
     this.ladder(cx + 16, cz, f0 - 0.2, topY, 1, 0);
     this.kvSupply(cx - 6, cz + 6.4);
     this.kvSupply(cx + 8, cz - 2, f1);
@@ -4364,27 +4426,30 @@ export class World {
     // HQ block centre
     this.kvBuilding(p.x + 1, p.z + 1, 18, 11, 2, "concrete", 0xb0aa9c, "S", { interior: true });
     this.kvSupply(p.x + 8, p.z + 8.2);
-    // motor-pool garage (west strip, bays open east to the yard)
+    // motor-pool garage (center strip, bays open south to the yard)
     this.kvBuildingCount++;
     {
-      const gx = p.x - 34, gz = p.z;
-      const gy = this.kvPad(gx, gz, 13, 30);
+      const gx = p.x - 26, gz = p.z;
+      const gy = this.kvPad(gx, gz, 31, 14);
       const f0 = gy + 0.22;
       const bayOps = [this.kvBay(-9, f0, 3.4, 3.8), this.kvBay(0, f0, 3.4, 3.8), this.kvBay(9, f0, 3.4, 3.8)];
-      this.outerWalls(gx, gz, f0, f0 + 4.6, 13, 30, 0.35, "metal", 0x8a9298, {
-        E: bayOps,
-        W: [...this.kvWinRow(f0, -10, 10, 5, 2.4)],
-        S: [doorOp(0, f0), this.kvWin(-3.5, f0, 2.2), this.kvWin(3.5, f0, 2.2)],
-        N: [winOp(-6, f0), winOp(6, f0)],
+      this.outerWalls(gx, gz, f0, f0 + 4.6, 30, 13, 0.35, "metal", 0x8a9298, {
+        N: bayOps,
+        S: [...this.kvWinRow(f0, -10, 10, 5, 2.4)],
+        E: [doorOp(-2.8, f0, true), winOp(2.8, f0)],
+        W: [winOp(-3.5, f0), winOp(3.5, f0)],
       });
-      this.slab(gx, gz, f0 + 4.6, 13.4, 30.4, "roof", 0x6e6a62);
-      this.parapet(gx, gz, f0 + 4.6, 13.4, 30.4, 0.8, "concrete", 0x9a958a);
-      this.ladder(gx, gz - 15, f0 - 0.2, f0 + 4.6, 0, -1);
-      this.crateStack(gx - 3, gz - 10);
-      this.crateStack(gx - 3, gz + 11);
-      this.block("metal", gx + 2, f0 + 0.6, gz, 5, 1.2, 1.6, 0x3f4a54, false);
-      this.kvSupply(gx + 8.4, gz + 5);
-      this.kvSupply(gx - 4, gz + 8, f0);
+      this.slab(gx, gz, f0 + 4.6, 30.6, 13.6, "roof", 0x6e6a62);
+      this.parapet(gx, gz, f0 + 4.6, 30.6, 13.6, 0.8, "concrete", 0x9a958a);
+      for (const dx of [-9, 0, 9]) {
+        this.block("steel", gx + dx, f0 + 4.0, gz + 6.1, 3.6, 0.7, 0.16, 0x707b84, false);
+      }
+      this.ladder(gx + 15, gz + 4, f0 - 0.2, f0 + 4.6, 1, 0);
+      this.crateStack(gx - 10, gz - 2);
+      this.crateStack(gx + 9, gz - 3);
+      this.block("metal", gx + 2, f0 + 0.6, gz - 2, 5, 1.2, 1.6, 0x3f4a54, false);
+      this.kvSupply(gx + 6, gz + 8.2);
+      this.kvSupply(gx - 6, gz + 2, f0);
     }
     // radar dome (NE corner): equipment drum + annex entry + hemispherical radome
     this.kvBuildingCount++;
@@ -4505,11 +4570,12 @@ export class World {
       bod.translate(sx, gy + 5, szz);
       this.add("metal", paint(bod, 0x9aa4ac));
       this.colliders.push({ t: "cyl", x: sx, z: szz, r: 3.3, minY: gy - 0.3, maxY: gy + 10 });
-      const cap = new THREE.ConeGeometry(3.5, 2.0, 14);
-      cap.translate(sx, gy + 11, szz);
+      this.block("metal", sx, gy + 10.02, szz, 6.6, 0.3, 6.6, 0x8a9298);
+      const cap = new THREE.ConeGeometry(1.7, 1.3, 14);
+      cap.translate(sx, gy + 10.85, szz);
       this.add("roof", paint(cap, 0x6e6a62));
-      this.colliders.push({ t: "cyl", x: sx, z: szz, r: 2.2, minY: gy + 10, maxY: gy + 12 });
-      this.ladder(sx + 3.2, szz, gy - 0.1, gy + 10, 1, 0);
+      this.colliders.push({ t: "cyl", x: sx, z: szz, r: 1.5, minY: gy + 10.1, maxY: gy + 11.5 });
+      this.ladder(sx + 3.2, szz, gy - 0.1, gy + 10.17, 1, 0);
       this.block("metal", sx + 3.4, gy + 1.4, szz, 0.5, 2.8, 1.4, 0x4a5058, false);
     }
     this.kvSupply(p.x - 31, p.z + 6);
@@ -4773,6 +4839,7 @@ export class World {
       this.block("metal", mx - pw / 2 - 0.15, topY + 0.18, mz, 0.3, 0.36, pd, 0x707b84, false);
       this.block("metal", mx + pw / 2 + 0.15, topY + 0.18, mz, 0.3, 0.36, pd, 0x707b84, false);
     }
+    this.dressRoof(cx, cz, topY, 65.8, 42.8, 777001, skyHoles.map((h) => ({ x0: cx + h.x0, x1: cx + h.x1, z0: cz + h.z0, z1: cz + h.z1 })));
     // six steel pallet-racking rows (posts collide; shelves/cargo visual)
     const rng = mulberry32(4242);
     const cargoCols = [0x9a6a44, 0x707880, 0x5a7a4a, 0xb08a3e, 0x8a5a48, 0x46606a];
@@ -4789,6 +4856,12 @@ export class World {
           this.block("wood", cx + bx + (rng() - 0.5), f0 + sy + 0.55, cz + rz + (rng() - 0.5) * 0.4, 1.7, 1.0, 1.0, cargoCols[Math.floor(rng() * cargoCols.length)], false);
         }
       }
+    }
+    {
+      const prevTier = this.curTier;
+      this.curTier = "interiorDetailChunk";
+      this.furnishWarehouse(cx, cz, f0);
+      this.curTier = prevTier;
     }
     // mezzanine office (west end) overlooking the floor + stair
     this.slab(cx - 25.5, cz, f1, 13, 40, "concrete", 0x8f8a7e, [{ x0: 3.5, x1: 6.5, z0: -13, z1: -11 }]);
@@ -4851,6 +4924,12 @@ export class World {
     this.railing(cx + 9.6, cz - 3.4, f1, "z", 6.4, "steel", 0x8a9298, 1.0);
     this.railing(cx, cz + 4.5, f1, "x", 19, "steel", 0x8a9298, 1.0);
     this.railing(cx, cz - 4.5, f1, "x", 19, "steel", 0x8a9298, 1.0);
+    {
+      const prevTier = this.curTier;
+      this.curTier = "interiorDetailChunk";
+      this.furnishStudio(cx, cz, 26, f0, f1);
+      this.curTier = prevTier;
+    }
     // news set: arc desk, backdrop panel, camera tripods
     this.kvBox("wood", cx - 2.5, f0 + 0.55, cz + 2.2, 5.4, 1.1, 1.1, 0x6e5136, 0.35, false);
     this.kvBox("wood", cx + 1.8, f0 + 0.55, cz + 2.9, 5.4, 1.1, 1.1, 0x6e5136, -0.35, false);
@@ -5333,6 +5412,13 @@ export class World {
     this.block("wood", cx - 1.5, f0 + 0.55, cz - 2.5, 4.2, 1.1, 0.9, 0x6e5136, false);
     this.block("metal", cx + 3, f0 + 0.85, cz + 2.5, 1.8, 1.7, 2.6, 0x707b84, false);
     this.crateStack(cx + 2.5, cz + 1.2);
+    {
+      const prevTier = this.curTier;
+      this.curTier = "interiorDetailChunk";
+      this.furnishShop(cx, cz, f0);
+      this.curTier = prevTier;
+    }
+    this.dressRoof(cx, cz, topY, 10.4, 9.4, (((cx * 1000) | 0) * 31 + ((cz * 1000) | 0)) >>> 0);
     this.ladder(cx + 5, cz - 3, f0 - 0.2, topY, 1, 0);
     this.dropLoot(cx, f0, cz + 1);
   }
@@ -5346,9 +5432,10 @@ export class World {
     this.slab(p.x, trackZ + 5.4, gyT + 0.35, 96, 3.4, "concrete", 0x8f8a7e);
     this.block("concrete", p.x, gyT + 0.36, trackZ - 6.9, 96, 0.1, 0.5, 0xe8e4da, false);
     this.block("concrete", p.x, gyT + 0.36, trackZ + 6.9, 96, 0.1, 0.5, 0xe8e4da, false);
+    this.slab(p.x + 4, trackZ + 12, gyT + 0.18, 52, 10, "concrete", 0xa8a294);
     // vaulted concourse south of the track
     this.kvBuildingCount++;
-    const cx = p.x + 4, cz = p.z + 20;
+    const cx = p.x + 4, cz = p.z + 25;
     const f0 = gyT + 0.35;
     const f1 = f0 + 5;
     {
@@ -5359,15 +5446,22 @@ export class World {
       const S2 = this.kvWinRow(f1, -18, 18, 6, 3.0);
       const N2 = this.kvWinRow(f1, -18, 18, 6, 3.0);
       this.outerWalls(cx, cz, f1, f1 + 3.2, 46, 12, 0.35, "plaster", 0xbfb7a4, { S: S2, N: N2, E: [this.kvWin(0, f1, 3.0)], W: [this.kvWin(0, f1, 3.0)] });
-      this.block("concrete", cx, f1 + 3.2 + 0.2, cz - 4, 46.6, 0.4, 3.4, 0x8f8b82);
-      this.block("concrete", cx, f1 + 3.2 + 0.85, cz, 46.6, 0.4, 3.2, 0x847e72);
-      this.block("concrete", cx, f1 + 3.2 + 1.5, cz + 4, 46.6, 0.4, 3.4, 0x8f8b82);
-      this.block("roof", cx, f1 + 3.2 + 2.15, cz, 46.6, 0.4, 3.4, 0x6e6a62);
+      this.block("concrete", cx, f1 + 3.2 + 0.2, cz - 4.6, 46.6, 0.4, 3.2, 0x8f8b82);
+      this.block("concrete", cx, f1 + 3.2 + 0.2, cz + 4.6, 46.6, 0.4, 3.2, 0x8f8b82);
+      this.block("concrete", cx, f1 + 3.2 + 1.0, cz - 2.2, 46.6, 0.4, 2.4, 0x847e72);
+      this.block("concrete", cx, f1 + 3.2 + 1.0, cz + 2.2, 46.6, 0.4, 2.4, 0x847e72);
+      this.block("roof", cx, f1 + 3.2 + 1.8, cz, 46.6, 0.4, 2.8, 0x6e6a62);
       // glass gable screens
       this.addGlass(cx - 23, f1 + 3.2, cz, 8, 4.4, "z");
       this.addGlass(cx + 23, f1 + 3.2, cz, 8, 4.4, "z");
     }
     // ticket hall interior: counters + glass screens, benches, kiosk
+    {
+      const prevTier = this.curTier;
+      this.curTier = "interiorDetailChunk";
+      this.furnishStation(cx, cz, f0);
+      this.curTier = prevTier;
+    }
     for (let i = -2; i <= 2; i++) {
       this.block("wood", cx + i * 6.5, f0 + 0.6, cz - 3, 4.6, 1.2, 1.1, 0x6e5136, false);
       this.addGlass(cx + i * 6.5, f0 + 1.9, cz - 3.6, 4.4, 1.5, "x", 0.12);
@@ -5376,7 +5470,7 @@ export class World {
       this.block("wood", cx - 15 + i * 6, f0 + 0.45, cz + 4.5, 3.4, 0.9, 0.8, 0x8a6f4d, false);
     }
     this.block("metal", cx, f0 + 1.1, cz + 1, 3, 2.2, 1.4, 0x3f4a54, false);
-    this.ladder(cx + 23, cz + 6, f0 - 0.2, f1 + 3.2, 1, 0);
+    this.ladder(cx + 23, cz + 4.6, f0 - 0.2, f1 + 3.6, 1, 0);
     this.kvSupply(cx - 20, cz + 6.4);
     this.kvSupply(cx + 18, cz - 6.4, f0);
     this.dropLoot(cx - 6, f0, cz + 2);
@@ -5443,18 +5537,18 @@ export class World {
     const signCols = [0xb04a38, 0x3f6d8e, 0x5a7a4a, 0xb08a3e, 0x707880];
     const shopFloors = [3, 2, 3, 2, 3];
     for (let i = 0; i < 5; i++) {
-      this.kvShop(p.x - 24 + i * 11.5, p.z + 40, shopFloors[i], signCols[i]);
+      this.kvShop(p.x - 24 + i * 11.5, p.z + 44, shopFloors[i], signCols[i]);
     }
-    this.slab(p.x, p.z + 33, gyT + 0.12, 96, 6, "concrete", 0xa8a294);
+    this.slab(p.x, p.z + 36.5, gyT + 0.12, 96, 8, "concrete", 0xa8a294);
     for (let i = 0; i < 6; i++) {
       const lx = p.x - 30 + i * 12;
-      this.block("metal", lx, gyT + 2.2, p.z + 33, 0.16, 4.2, 0.16, 0x4a5058, false);
-      this.block("steel", lx, gyT + 4.4, p.z + 33, 0.5, 0.2, 0.5, 0xd8d3c3, false);
-      this.kvBox("rock", lx + 5, gyT + 0.5, p.z + 34.5, 2.6, 0.9, 1.0, 0x3f5a34, 0);
+      this.block("metal", lx, gyT + 2.2, p.z + 36.5, 0.16, 4.2, 0.16, 0x4a5058, false);
+      this.block("steel", lx, gyT + 4.4, p.z + 36.5, 0.5, 0.2, 0.5, 0xd8d3c3, false);
+      this.kvBox("rock", lx + 5, gyT + 0.5, p.z + 38.5, 2.6, 0.9, 1.0, 0x3f5a34, 0);
     }
-    this.kvSupply(p.x - 13, p.z + 34.4);
-    this.kvSupply(p.x + 9, p.z + 34.4);
-    this.kvSupply(p.x + 31, p.z + 34.4);
+    this.kvSupply(p.x - 13, p.z + 38.4);
+    this.kvSupply(p.x + 9, p.z + 38.4);
+    this.kvSupply(p.x + 31, p.z + 38.4);
   }
 
   /* ------------------------------------------------------------ CARGO PORT -- */
@@ -5487,7 +5581,7 @@ export class World {
     }
     // ladder up the east leg to a beam walkway plank
     this.ladder(cx + 3.4, cz, base - 0.1, topY + 1.3, 1, 0);
-    this.block("steel", cx, topY + 1.45, cz + 4, 1.1, 0.14, 26, 0x707b84, false);
+    this.block("steel", cx, topY + 1.45, cz + 4, 1.7, 0.14, 26, 0x707b84, false);
     const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.3, 8, 6), new THREE.MeshBasicMaterial({ color: 0xff2a1e }));
     beacon.position.set(cx, topY + 3.9, cz - 9);
     this.group.add(beacon);
@@ -5620,11 +5714,918 @@ export class World {
   }
 
 
+
+  /* ------------------------------------------- environmental dressing pass
+   * "Every Little Detail": instanced street furniture, POI yard clutter,
+   * rooftop kits, facade trim, lived-in interiors and nature scatter.
+   * Repeated props ride the InstancedPropRegistry (one draw call per type);
+   * interior furniture merges into the 110 m interiorDetailChunk tier;
+   * solid props register matching spatial colliders. Shared by both maps.
+   */
+
+  /** Register every dressing prop type once (both maps share the assets). */
+  private registerDressingTypes() {
+    if (this.propRegistry.hasType("wreckSedan")) return;
+    const vc = () => new THREE.MeshLambertMaterial({ vertexColors: true });
+    const reg = (name: string, geo: THREE.BufferGeometry, mat?: THREE.Material) =>
+      this.propRegistry.registerType(name, geo, mat ?? vc());
+    reg("wreckSedan", wreckSedanGeo());
+    reg("wreckTruck", wreckTruckGeo());
+    reg("wreckVan", wreckVanGeo());
+    reg("forklift", forkliftGeo());
+    reg("dumpster", dumpsterGeo());
+    reg("pallet", palletGeo());
+    reg("spool", spoolGeo());
+    reg("transformer", transformerGeo());
+    reg("streetlight", streetlightGeo());
+    reg("powerPole", powerPoleGeo());
+    reg("trafficLight", trafficLightGeo());
+    reg("hydrant", hydrantGeo());
+    reg("cone", coneGeo());
+    reg("hvac", hvacGeo());
+    reg("duct", ductGeo());
+    reg("waterTank", waterTankGeo());
+    reg("dish", dishGeo());
+    reg("sandbag", sandbagGeo());
+    reg("jersey", jerseyGeo());
+    reg("boomGate", boomGateGeo());
+    reg("drainpipe", drainpipeGeo());
+    reg("birch", birchGeo());
+    reg("bush", bushGeo());
+    reg("rock", rockGeo());
+    reg("tuft", tuftGeo(), new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }));
+    reg("barrelRed", barrelGeo(), new THREE.MeshLambertMaterial({ color: 0xffffff }));
+    reg("barrelBlue", barrelGeo(), new THREE.MeshLambertMaterial({ color: 0xffffff }));
+    reg("barrelRust", barrelGeo(), new THREE.MeshLambertMaterial({ color: 0xffffff }));
+  }
+
+  /** Place one instanced dressing prop; returns its instance index. */
+  private dressInst(
+    type: string, x: number, y: number, z: number, yaw = 0,
+    sx = 1, sy = 1, sz = 1, color?: number, tiltZ = 0,
+  ): number {
+    const m4 = new THREE.Matrix4();
+    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, yaw, tiltZ, "YZX"));
+    m4.compose(new THREE.Vector3(x, y, z), q, new THREE.Vector3(sx, sy, sz));
+    return this.propRegistry.addInstancedProp(type, m4, color !== undefined ? new THREE.Color(color) : undefined);
+  }
+
+  /** Rotated-AABB solid collider for an instanced prop (mirrors kvBox extents). */
+  private dressCollider(x: number, z: number, y0: number, y1: number, w: number, d: number, yaw = 0) {
+    const c = Math.abs(Math.cos(yaw)), sn = Math.abs(Math.sin(yaw));
+    const hw = (w * c + d * sn) / 2, hd = (w * sn + d * c) / 2;
+    this.colliders.push({ t: "box", minX: x - hw, maxX: x + hw, minY: y0, maxY: y1, minZ: z - hd, maxZ: z + hd });
+  }
+
+  /** Train-station grounds: train.ts places crates/cars there after structures, so dressing keeps clear. */
+  private dressExcluded(x: number, z: number): boolean {
+    if (this.mapId === "krasnov_valley") return x > 200 && x < 262 && z > 282 && z < 330;
+    return x > -92 && x < -12 && z > -78 && z < -22;
+  }
+
+  /** True when a loot crate spot sits within r (crates have no collider to stumbled-check). */
+  private nearCrate(x: number, z: number, r: number): boolean {
+    for (const c of this.lootCrates) {
+      const dx = c.x - x, dz = c.z - z;
+      if (dx * dx + dz * dz < r * r) return true;
+    }
+    return false;
+  }
+
+  private nearLadder(x: number, z: number, r: number): boolean {
+    for (const l of this.ladders) {
+      const dx = l.x - x, dz = l.z - z;
+      if (dx * dx + dz * dz < r * r) return true;
+    }
+    return false;
+  }
+
+  /** Terrain height lifted onto bridge decks (Krasnov only; Sector 04 decks handled by terrain). */
+  private dressGroundY(x: number, z: number): number {
+    const gy = this.getHeight(x, z);
+    return this.mapId === "krasnov_valley" ? this.kvDeckLift(x, z, gy) : gy;
+  }
+
+  /** Place one oil drum; RED barrels join the explosive registry (110 splash, host-resolved). */
+  private placeBarrel(x: number, z: number, kind: "red" | "blue" | "rust", yaw = 0, yOverride?: number): boolean {
+    const gy = yOverride ?? this.dressGroundY(x, z);
+    const type = kind === "red" ? "barrelRed" : kind === "blue" ? "barrelBlue" : "barrelRust";
+    const color = kind === "red" ? 0xb03324 : kind === "blue" ? 0x2c4a6b : 0x8a5a34;
+    const idx = this.dressInst(type, x, gy, z, yaw, 1, 1, 1, color);
+    this.colliders.push({ t: "cyl", x, z, r: 0.34, minY: gy, maxY: gy + 0.92 });
+    if (kind === "red") this.explosiveBarrels.push({ x, y: gy + 0.5, z, alive: true, type, idx });
+    return true;
+  }
+
+  /** Hide an exploded barrel instance (zero-scale; called on every peer). */
+  hideBarrel(i: number) {
+    const b = this.explosiveBarrels[i];
+    if (b) this.propRegistry.zeroInstance(b.type, b.idx);
+  }
+
+  /** Local detonation mark (shooter's client prediction; host/event confirm via hideBarrel). */
+  explodeBarrelLocal(i: number): boolean {
+    const b = this.explosiveBarrels[i];
+    if (!b || !b.alive) return false;
+    b.alive = false;
+    this.hideBarrel(i);
+    return true;
+  }
+
+  /** Segment-vs-barrel sphere test (r = 0.55 m at barrel centre height). */
+  raycastBarrel(origin: THREE.Vector3, dir: THREE.Vector3, maxDist: number): { i: number; t: number } | null {
+    let best: { i: number; t: number } | null = null;
+    const R = 0.55;
+    for (let i = 0; i < this.explosiveBarrels.length; i++) {
+      const b = this.explosiveBarrels[i];
+      if (!b.alive) continue;
+      const ox = origin.x - b.x, oy = origin.y - b.y, oz = origin.z - b.z;
+      const tca = -(ox * dir.x + oy * dir.y + oz * dir.z);
+      if (tca < 0.05 || tca > maxDist || (best && tca - 0.55 >= best.t)) continue;
+      const d2 = ox * ox + oy * oy + oz * oz - tca * tca;
+      if (d2 > R * R) continue;
+      const t = tca - Math.sqrt(Math.max(0, R * R - d2));
+      if (t > 0.05 && t <= maxDist && (!best || t < best.t)) best = { i, t };
+    }
+    return best;
+  }
+
+  /** Yaw that aims a prop's local +X along (dx,dz). */
+  private yawForX(dx: number, dz: number): number {
+    return Math.atan2(-dz, dx);
+  }
+
+  /**
+   * Street-level dressing along every road segment (both maps): gooseneck
+   * streetlights, utility poles with sagging span cables, guardrail rails,
+   * burned-out wrecks as lane cover, plus per-POI yard clutter (dumpsters,
+   * pallets, spools, transformers, oil drums, hydrants, jersey barriers,
+   * cones) ring-scattered into verified-free ground. Krasnov adds bus
+   * shelters with breakable glass, traffic signals, highway direction
+   * boards, checkpoint boom gates and extra chain-link perimeters.
+   */
+  private dressStreets() {
+    const rng = mulberry32(9027);
+    const cableGeos: THREE.BufferGeometry[] = [];
+    for (const [ax, az, bx, bz] of ROADS) {
+      const segLen = Math.hypot(bx - ax, bz - az);
+      if (segLen < 30) continue;
+      const dx = (bx - ax) / segLen, dz = (bz - az) / segLen, px = -dz, pz = dx;
+      const yawRoad = Math.atan2(dx, dz);
+      // gooseneck streetlights, alternating sides
+      let side = 1;
+      for (let s = 16; s < segLen - 10; s += 47) {
+        side = -side;
+        const x = ax + dx * s + px * 6.9 * side, z = az + dz * s + pz * 6.9 * side;
+        const gy = this.dressGroundY(x, z);
+        if (gy < WATER_Y + 0.4 || roadDistance(x, z) < 5.4 || !this.railClear(x, z, 3.5) || this.isBlocked(x, z, 0.7) || this.nearCrate(x, z, 1.8) || this.dressExcluded(x, z)) continue;
+        this.dressInst("streetlight", x, gy, z, this.yawForX(-px * side, -pz * side));
+        this.colliders.push({ t: "cyl", x, z, r: 0.16, minY: gy, maxY: gy + 7 });
+      }
+      // utility poles (far side) chained by sagging cable spans
+      const poleTops: (THREE.Vector3 | null)[] = [];
+      const poleYaw = this.yawForX(px, pz);
+      const armDir = { x: Math.cos(poleYaw), z: -Math.sin(poleYaw) };
+      for (let s = 20; s < segLen - 12; s += 59) {
+        const x = ax + dx * s - px * 8.6, z = az + dz * s - pz * 8.6;
+        const gy = this.dressGroundY(x, z);
+        if (gy < WATER_Y + 0.4 || roadDistance(x, z) < 6.2 || !this.railClear(x, z, 4) || this.isBlocked(x, z, 0.8) || this.nearCrate(x, z, 1.8) || this.dressExcluded(x, z)) {
+          poleTops.push(null);
+          continue;
+        }
+        this.dressInst("powerPole", x, gy, z, poleYaw);
+        this.colliders.push({ t: "cyl", x, z, r: 0.2, minY: gy, maxY: gy + 9.4 });
+        poleTops.push(new THREE.Vector3(x, gy, z));
+      }
+      for (let i = 0; i + 1 < poleTops.length; i++) {
+        const a = poleTops[i], b = poleTops[i + 1];
+        if (!a || !b || a.distanceTo(b) > 140) continue;
+        for (const off of [-1.2, -0.4, 0.4, 1.2]) {
+          const pa = a.clone().add(new THREE.Vector3(armDir.x * off, 8.98, armDir.z * off));
+          const pb = b.clone().add(new THREE.Vector3(armDir.x * off, 8.98, armDir.z * off));
+          const mid = pa.clone().add(pb).multiplyScalar(0.5);
+          mid.y -= 1.5;
+          const curve = new THREE.QuadraticBezierCurve3(pa, mid, pb);
+          cableGeos.push(paint(new THREE.TubeGeometry(curve, 6, 0.035, 5), 0x1e2018));
+        }
+      }
+      // guardrail rails in 18 m chunks with junction gaps (posts on Sector 04)
+      for (let s = 9; s < segLen - 6; s += 18) {
+        for (const sgn of [-1, 1]) {
+          const x = ax + dx * (s + 9) + px * 6.05 * sgn, z = az + dz * (s + 9) + pz * 6.05 * sgn;
+          if (roadDistance(x, z) < 10) continue;
+          const gyT = this.dressGroundY(x, z);
+          if (gyT < WATER_Y + 0.35) continue;
+          if (this.mapId === "krasnov_valley" && Math.abs(gyT - this.getHeight(x, z)) > 0.6) continue; // bridge decks have rails
+          this.kvBox("steel", x, gyT + 0.62, z, 0.07, 0.28, 17, 0x8a9298, yawRoad, false);
+          if (this.mapId !== "krasnov_valley") {
+            for (const ps of [s, s + 18]) {
+              const pxx = ax + dx * ps + px * 6.05 * sgn, pzz = az + dz * ps + pz * 6.05 * sgn;
+              this.dressInst("guardPost", pxx, this.dressGroundY(pxx, pzz), pzz);
+            }
+          }
+        }
+      }
+      // burned-out wrecks angled on the shoulder as tactical cover
+      let nextWreck = 90 + rng() * 120;
+      for (let s = 12; s < segLen - 14; s += 10) {
+        if (s < nextWreck) continue;
+        nextWreck = s + 190 + rng() * 190;
+        const sgn = rng() < 0.5 ? -1 : 1;
+        const x = ax + dx * s + px * 4.4 * sgn, z = az + dz * s + pz * 4.4 * sgn;
+        const gy = this.dressGroundY(x, z);
+        if (gy < WATER_Y + 0.35 || !this.railClear(x, z, 5) || roadDistance(x, z) < 3 || this.isBlocked(x, z, 2.4) || this.nearCrate(x, z, 3.4) || this.dressExcluded(x, z)) continue;
+        const roll = rng();
+        const type = roll < 0.45 ? "wreckSedan" : roll < 0.72 ? "wreckTruck" : "wreckVan";
+        const dims = type === "wreckTruck" ? { w: 2.5, d: 8.0, h: 3.1, off: 0.4 } : type === "wreckVan" ? { w: 2.0, d: 4.7, h: 2.0, off: 0.1 } : { w: 1.9, d: 4.5, h: 1.5, off: 0 };
+        const yaw = yawRoad + (0.3 + rng() * 0.35) * (rng() < 0.5 ? -1 : 1) + (rng() < 0.28 ? Math.PI : 0);
+        const burnt = rng() < 0.3;
+        const tint = burnt ? 0x6a625a : [0xffffff, 0xc9b8a6, 0x9a8d84, 0xb0a49a, 0x8f8578][Math.floor(rng() * 5)];
+        this.dressInst(type, x, gy, z, yaw, 1, 1, 1, tint);
+        this.dressCollider(x + Math.sin(yaw) * dims.off, z + Math.cos(yaw) * dims.off, gy, gy + dims.h, dims.w, dims.d, yaw);
+        // cone spill behind the wreck
+        const bx2 = x - Math.sin(yaw) * 4, bz2 = z - Math.cos(yaw) * 4;
+        for (let ci = 0; ci < 3; ci++) {
+          this.dressInst("cone", bx2 + (rng() - 0.5) * 2.4, this.dressGroundY(bx2, bz2), bz2 + (rng() - 0.5) * 2.4, rng() * TAU);
+        }
+      }
+    }
+    if (cableGeos.length) {
+      const mesh = new THREE.Mesh(merge(cableGeos), new THREE.MeshLambertMaterial({ vertexColors: true }));
+      mesh.castShadow = false;
+      this.group.add(mesh);
+    }
+
+    /* POI yard clutter: ring-placed into verified-free ground */
+    for (const poi of this.pois) {
+      const prng = mulberry32((((poi.x * 1000) | 0) * 31 + ((poi.z * 1000) | 0) * 7919) >>> 0);
+      const yardOk = (x: number, z: number, r: number) => {
+        if (this.getHeight(x, z) < WATER_Y + 0.25) return false;
+        if (roadDistance(x, z) < 3.4 || !this.railClear(x, z, 4) || this.isBlocked(x, z, r)) return false;
+        if (this.nearLadder(x, z, 3.2)) return false;
+        if (this.nearCrate(x, z, 2.6)) return false;
+        if (this.dressExcluded(x, z)) return false;
+        if (this.mapId === "krasnov_valley" && x > -416 && x < -364 && z > -222 && z < 134) return false; // airfield runway strip
+        return true;
+      };
+      const ringPt = (rMin: number, rMax: number): [number, number] => {
+        const a = prng() * TAU, rr = lerp(rMin, rMax, prng());
+        return [poi.x + Math.cos(a) * rr, poi.z + Math.sin(a) * rr];
+      };
+      // dumpsters
+      for (let i = 0; i < 3; i++) {
+        for (let t = 0; t < 8; t++) {
+          const [x, z] = ringPt(poi.r * 0.35, poi.r * 0.8);
+          if (!yardOk(x, z, 1.4)) continue;
+          const gy = this.getHeight(x, z), yaw = prng() * Math.PI;
+          this.dressInst("dumpster", x, gy, z, yaw);
+          this.dressCollider(x, z, gy, gy + 1.45, 2.2, 1.25, yaw);
+          break;
+        }
+      }
+      // pallet stacks
+      for (let i = 0; i < 3; i++) {
+        for (let t = 0; t < 8; t++) {
+          const [x, z] = ringPt(poi.r * 0.3, poi.r * 0.75);
+          if (!yardOk(x, z, 1.0)) continue;
+          const gy = this.getHeight(x, z), yaw = prng() * Math.PI, n = 1 + Math.floor(prng() * 4);
+          for (let lvl = 0; lvl < n; lvl++) this.dressInst("pallet", x, gy + lvl * 0.15, z, yaw);
+          if (n >= 3) this.dressCollider(x, z, gy, gy + n * 0.15, 1.25, 1.05, yaw);
+          break;
+        }
+      }
+      // cable spool + transformer
+      for (const [type, chance, cw, cd, ch] of [
+        ["spool", 0.5, 1.7, 1.7, 1.6],
+        ["transformer", 0.65, 1.8, 1.3, 1.8],
+      ] as const) {
+        if (prng() > chance) continue;
+        for (let t = 0; t < 8; t++) {
+          const [x, z] = ringPt(poi.r * 0.35, poi.r * 0.8);
+          if (!yardOk(x, z, 1.2)) continue;
+          const gy = this.getHeight(x, z), yaw = prng() * Math.PI;
+          this.dressInst(type, x, gy, z, yaw);
+          this.dressCollider(x, z, gy, gy + ch, cw, cd, yaw);
+          break;
+        }
+      }
+      // oil-drum clusters (at least one explosive red per cluster)
+      for (let c = 0; c < 2; c++) {
+        for (let t = 0; t < 10; t++) {
+          const [cx0, cz0] = ringPt(poi.r * 0.3, poi.r * 0.8);
+          if (!yardOk(cx0, cz0, 1.6)) continue;
+          const n = 3 + Math.floor(prng() * 3);
+          for (let bi = 0; bi < n; bi++) {
+            const x = cx0 + (bi % 3 - 1) * 0.78 + (prng() - 0.5) * 0.2;
+            const z = cz0 + (Math.floor(bi / 3) - 0.5) * 0.78 + (prng() - 0.5) * 0.2;
+            if (!yardOk(x, z, 0.6)) continue;
+            const kind = bi === 0 ? "red" : prng() < 0.35 ? "red" : prng() < 0.55 ? "blue" : "rust";
+            this.placeBarrel(x, z, kind as "red" | "blue" | "rust", prng() * TAU);
+          }
+          break;
+        }
+      }
+      // fire hydrant + jersey pair + cone line
+      for (let t = 0; t < 8; t++) {
+        const [x, z] = ringPt(poi.r * 0.55, poi.r * 0.85);
+        if (!yardOk(x, z, 0.6)) continue;
+        const gy = this.getHeight(x, z);
+        this.dressInst("hydrant", x, gy, z, prng() * TAU);
+        this.colliders.push({ t: "cyl", x, z, r: 0.26, minY: gy, maxY: gy + 0.75 });
+        break;
+      }
+      for (let t = 0; t < 8; t++) {
+        const [x, z] = ringPt(poi.r * 0.5, poi.r * 0.8);
+        if (!yardOk(x, z, 1.8)) continue;
+        const gy = this.getHeight(x, z), a = prng() * TAU;
+        const jx = Math.cos(a), jz = Math.sin(a);
+        for (const sgn of [-1, 1]) {
+          const bx3 = x + jx * 1.5 * sgn, bz3 = z + jz * 1.5 * sgn;
+          const yaw = Math.atan2(jx, jz);
+          this.dressInst("jersey", bx3, this.getHeight(bx3, bz3), bz3, yaw);
+          this.dressCollider(bx3, bz3, gy, gy + 1.0, 2.65, 0.6, yaw);
+        }
+        break;
+      }
+      for (let t = 0; t < 6; t++) {
+        const [x, z] = ringPt(poi.r * 0.4, poi.r * 0.8);
+        if (!yardOk(x, z, 0.8)) continue;
+        const a = prng() * TAU;
+        for (let ci = 0; ci < 4; ci++) {
+          const cx4 = x + Math.cos(a) * ci * 1.6, cz4 = z + Math.sin(a) * ci * 1.6;
+          this.dressInst("cone", cx4, this.dressGroundY(cx4, cz4), cz4, prng() * TAU);
+        }
+        break;
+      }
+      // parked wreck in the yard (extra cover off the road line)
+      if (prng() < 0.75) {
+        for (let t = 0; t < 8; t++) {
+          const [x, z] = ringPt(poi.r * 0.45, poi.r * 0.85);
+          if (!yardOk(x, z, 2.6)) continue;
+          const gy = this.getHeight(x, z), yaw = prng() * TAU;
+          const type = prng() < 0.6 ? "wreckSedan" : "wreckVan";
+          this.dressInst(type, x, gy, z, yaw, 1, 1, 1, prng() < 0.3 ? 0x6a625a : 0xffffff);
+          this.dressCollider(x, z, gy, gy + 1.8, 2.0, 4.6, yaw);
+          break;
+        }
+      }
+    }
+
+    if (this.mapId !== "krasnov_valley") {
+      // Sector 04 light pass: signals + boom at the hub, signs on the ring
+      this.dressInst("trafficLight", 6, this.getHeight(6, 14), 14, 2.6);
+      this.colliders.push({ t: "cyl", x: 6, z: 14, r: 0.15, minY: 0, maxY: 5 });
+      this.dressInst("boomGate", 9, this.getHeight(9, 222), 222, this.yawForX(1, 0.2), 1, 1, 1, undefined, -1.05);
+      this.dressCollider(9, 222, this.getHeight(9, 222), this.getHeight(9, 222) + 1.1, 0.6, 0.6);
+      this.dressSign(-38, 58, 0.7, "CROSSROADS ->");
+      this.dressSign(148, -44, -2.2, "DOWNTOWN <-");
+      this.dressSign(-162, 128, 1.9, "OLD FARM ->");
+      this.snapshotDressingCounts();
+      return;
+    }
+
+    /* Krasnov hand-placed infrastructure */
+    const busStops: [number, number, "x" | "z", number][] = [
+      [-26, 47, "x", 1], [362, 52, "x", -1], [208, 286, "x", 1], [266, 452, "z", 1], [-352, -313, "x", -1],
+    ];
+    for (const [x, z, along, bs] of busStops) if (!this.isBlocked(x, z, 2)) this.dressBusStop(x, z, along, bs);
+    // traffic signals searched onto free roadside ground just outside each POI pad
+    for (const poi of this.pois) {
+      const srng = mulberry32((((poi.x * 1000) | 0) * 131 + ((poi.z * 1000) | 0) * 17) >>> 0);
+      const baseA = srng() * TAU;
+      let placedSig = false;
+      for (let t = 0; t < 24 && !placedSig; t++) {
+        const a = baseA + (t * TAU) / 24;
+        for (const rr of [poi.r + 5, poi.r + 13, poi.r - 5]) {
+          const x = poi.x + Math.cos(a) * rr, z = poi.z + Math.sin(a) * rr;
+          const rd = roadDistance(x, z);
+          if (rd < 6 || rd > 18) continue;
+          if (this.isBlocked(x, z, 0.5) || this.nearCrate(x, z, 1.8) || this.dressExcluded(x, z)) continue;
+          const gy = this.getHeight(x, z);
+          const yaw = Math.atan2(poi.x - x, poi.z - z) + Math.PI / 2;
+          this.dressInst("trafficLight", x, gy, z, yaw);
+          this.colliders.push({ t: "cyl", x, z, r: 0.15, minY: gy, maxY: gy + 5 });
+          placedSig = true;
+          break;
+        }
+      }
+    }
+    const signs: [number, number, number, string][] = [
+      [-326, -140, -2.6, "DOWNTOWN ->"], [-318, 150, 0.4, "AIRFIELD <-"], [398, 300, -1.8, "CARGO PORT ->"],
+      [330, 312, 2.9, "GRAND STATION"], [408, -60, 2.8, "MEGA DEPOT <-"], [238, -80, -0.4, "STADIUM ->"],
+      [-150, -392, 1.2, "HYDRO DAM ->"], [-306, -286, 2.2, "GARRISON BASE"],
+    ];
+    for (const [x, z, yaw, text] of signs) this.dressSign(x, z, yaw, text);
+    const booms: [number, number, number][] = [
+      [-348, -318, 0.8], [268, 446, 2.4], [-150, -412, 1.4], [-372, -44, -0.6],
+    ];
+    for (const [x, z, yaw] of booms) {
+      const gy = this.getHeight(x, z);
+      this.dressInst("boomGate", x, gy, z, yaw, 1, 1, 1, undefined, -1.05);
+      this.dressCollider(x, z, gy, gy + 1.1, 0.6, 0.6, yaw);
+    }
+    // extra shoot-through chain-link perimeters (bullet:false colliders)
+    this.kvChainFence(334, 327, 362, 327); // Mega Depot south approach, west of the gate gap
+    this.kvChainFence(372, 327, 402, 327);
+    this.chainlinkRun(352, 327, 372, 327, 2.4, true); // torn middle run
+    this.kvChainFence(262, 455, 330, 455); // Cargo Port east perimeter
+    this.kvChainFence(-324, -80, -324, -12); // Airfield apron west edge
+    this.kvChainFence(-324, 4, -324, 64);
+    this.snapshotDressingCounts();
+  }
+
+  /** Transit shelter: posts, roof, bench and a breakable glass back along `along` (backSign = back side). */
+  private dressBusStop(x: number, z: number, along: "x" | "z", backSign: number) {
+    const gy = this.dressGroundY(x, z);
+    const L = 3.8, W = 1.4;
+    const off = (a: number, b: number): [number, number] => (along === "x" ? [x + a, z + b] : [x + b, z + a]);
+    for (const la of [-L / 2 + 0.15, L / 2 - 0.15]) {
+      for (const bs of [-1, 1]) {
+        const [px2, pz2] = off(la, bs * (W / 2 - 0.08));
+        this.block("steel", px2, gy + 1.3, pz2, 0.12, 2.6, 0.12, 0x59616a);
+      }
+    }
+    const rc = off(0, 0);
+    if (along === "x") this.block("metal", rc[0], gy + 2.62, rc[1], L + 0.3, 0.1, W + 0.25, 0x707b84, false);
+    else this.block("metal", rc[0], gy + 2.62, rc[1], W + 0.25, 0.1, L + 0.3, 0x707b84, false);
+    const bc = off(0, backSign * (W / 2 - 0.28));
+    if (along === "x") this.block("wood", bc[0], gy + 0.58, bc[1], L - 0.7, 0.09, 0.42, 0x6e5136);
+    else this.block("wood", bc[0], gy + 0.58, bc[1], 0.42, 0.09, L - 0.7, 0x6e5136);
+    const gc = off(0, backSign * (W / 2 - 0.04));
+    this.addGlass(gc[0], gy + 1.45, gc[1], L - 0.5, 1.8, along, 0.14);
+    // route sign pole at the shelter end
+    const [sx2, sz2] = off(L / 2 + 0.7, 0);
+    this.block("steel", sx2, gy + 1.15, sz2, 0.09, 2.3, 0.09, 0x59616a);
+    this.block("metal", sx2, gy + 2.05, sz2, along === "x" ? 0.7 : 0.06, 0.5, along === "x" ? 0.06 : 0.7, 0xd8d3c3, false);
+  }
+
+  /** Green highway direction board on twin posts with a matching green back. */
+  private dressSign(x: number, z: number, yaw: number, text: string) {
+    const gy = this.dressGroundY(x, z);
+    const fx = Math.sin(yaw), fz = Math.cos(yaw);
+    const rx = Math.cos(yaw), rz = -Math.sin(yaw);
+    for (const sgn of [-1, 1]) {
+      const px2 = x + rx * 1.5 * sgn, pz2 = z + rz * 1.5 * sgn;
+      this.block("steel", px2, gy + 1.6, pz2, 0.12, 3.2, 0.12, 0x59616a);
+    }
+    const board = new THREE.Mesh(
+      new THREE.PlaneGeometry(3.7, 1.05),
+      new THREE.MeshLambertMaterial({ map: Tex.highwaySignTexture(text) }),
+    );
+    board.position.set(x, gy + 3.0, z);
+    board.rotation.y = yaw;
+    this.group.add(board);
+    const back = new THREE.Mesh(
+      new THREE.PlaneGeometry(3.7, 1.05),
+      new THREE.MeshLambertMaterial({ color: 0x16603a }),
+    );
+    back.position.set(x - fx * 0.05, gy + 3.0, z - fz * 0.05);
+    back.rotation.y = yaw + Math.PI;
+    this.group.add(back);
+    this.dressCollider(x, z, gy, gy + 1.4, 3.4, 0.4, yaw + Math.PI / 2);
+  }
+
+  /**
+   * Natural polish: riverbank rocks/bushes/tufts, quarry cliff boulders and
+   * meadow scatter (birch groves, scrub concealment, tall grass) — always
+   * clear of roads, the runway, rail and POI pads.
+   */
+  private dressNature() {
+    const rng = mulberry32(777);
+    const clear = (x: number, z: number, roadMin: number, blockR: number) => {
+      const gy = this.getHeight(x, z);
+      if (gy < WATER_Y + 0.35) return false;
+      if (roadDistance(x, z) < roadMin) return false;
+      if (!this.railClear(x, z, 5.5)) return false;
+      for (const poi of this.pois) if (Math.hypot(x - poi.x, z - poi.z) < poi.r + 4) return false;
+      if (this.mapId === "krasnov_valley") {
+        if (x > -418 && x < -362 && z > -224 && z < 136) return false; // runway shelf
+        const [rd] = riverInfo(x, z);
+        if (rd < 8.5) return false; // riverbanks handled explicitly below
+      }
+      if (Math.abs(this.getHeight(x + 2, z) - this.getHeight(x - 2, z)) > 2.6) return false;
+      if (Math.abs(this.getHeight(x, z + 2) - this.getHeight(x, z - 2)) > 2.6) return false;
+      return !this.isBlocked(x, z, blockR);
+    };
+    const placeRock = (x: number, z: number, s: number) => {
+      const gy = this.getHeight(x, z);
+      this.dressInst("rock", x, gy - s * 0.34, z, rng() * TAU, s, s * (0.8 + rng() * 0.4), s);
+      if (s > 1.25) this.colliders.push({ t: "cyl", x, z, r: s * 0.72, minY: gy - 0.4, maxY: gy + s * 0.62 });
+    };
+    const placeBush = (x: number, z: number) => {
+      const s = 0.8 + rng() * 0.9;
+      this.dressInst("bush", x, this.getHeight(x, z) - 0.08, z, rng() * TAU, s, s, s);
+    };
+    const placeTufts = (x: number, z: number, n: number) => {
+      for (let i = 0; i < n; i++) {
+        const tx = x + (rng() - 0.5) * 2.2, tz = z + (rng() - 0.5) * 2.2;
+        const gy = this.getHeight(tx, tz);
+        if (gy < WATER_Y + 0.3) continue;
+        const s = 0.7 + rng() * 0.8;
+        this.dressInst("tuft", tx, gy - 0.03, tz, rng() * TAU, s, s, s);
+      }
+    };
+
+    if (this.mapId === "krasnov_valley") {
+      // riverbanks: rocks, scrub and grass along the carved channel
+      for (let i = 0; i < RIVER_SAMPLES.length; i += 2) {
+        const s0 = RIVER_SAMPLES[i];
+        const s1 = RIVER_SAMPLES[Math.min(RIVER_SAMPLES.length - 1, i + 2)];
+        let tx = s1.x - s0.x, tz = s1.z - s0.z;
+        const tl = Math.hypot(tx, tz) || 1;
+        tx /= tl; tz /= tl;
+        for (const sgn of [-1, 1]) {
+          if (rng() < 0.3) continue;
+          const d = 9.5 + rng() * 7;
+          const x = s0.x - tz * d * sgn, z = s0.z + tx * d * sgn;
+          const gy = this.getHeight(x, z);
+          if (gy < WATER_Y + 1.0 || gy > 10 || roadDistance(x, z) < 4.5 || !this.railClear(x, z, 5) || this.isBlocked(x, z, 1.0)) continue;
+          const roll = rng();
+          if (roll < 0.45) placeRock(x, z, 0.5 + rng() * 1.4);
+          else if (roll < 0.78) placeBush(x, z);
+          else placeTufts(x, z, 3);
+        }
+      }
+      // quarry cliff boulders on the bench ring
+      for (let i = 0; i < 70; i++) {
+        const a = rng() * TAU, rr = 52 + rng() * 44;
+        const x = 350 + Math.cos(a) * rr, z = -360 + Math.sin(a) * rr;
+        if (roadDistance(x, z) < 5 || !this.railClear(x, z, 6) || this.isBlocked(x, z, 1.4)) continue;
+        placeRock(x, z, 1 + rng() * 2.3);
+      }
+    }
+
+    // meadow scatter (both maps; Krasnov counts scaled up)
+    const scale = this.mapId === "krasnov_valley" ? 1 : 0.35;
+    const targets: [string, number][] = [
+      ["birch", Math.round(150 * scale)],
+      ["bush", Math.round(550 * scale)],
+      ["tuft", Math.round(1300 * scale)],
+      ["rock", Math.round(120 * scale)],
+    ];
+    for (const [kind, target] of targets) {
+      let placed = 0;
+      for (let t = 0; t < target * 30 && placed < target; t++) {
+        const x = (rng() * 2 - 1) * PLAY_RADIUS, z = (rng() * 2 - 1) * PLAY_RADIUS;
+        if (Math.hypot(x, z) > PLAY_RADIUS - 4) continue;
+        if (kind === "birch" && fbm(x * 0.035 + 7, z * 0.035 + 3, 2) < 0.5 && rng() > 0.12) continue; // grove clumps
+        if (!clear(x, z, kind === "tuft" ? 3.4 : 4.6, kind === "birch" ? 1.0 : 0.7)) continue;
+        if (kind === "birch") {
+          const gy = this.getHeight(x, z), s = 0.85 + rng() * 0.5;
+          this.dressInst("birch", x, gy - 0.1, z, rng() * TAU, s, s, s);
+          this.colliders.push({ t: "cyl", x, z, r: 0.3, minY: gy, maxY: gy + 3.4 });
+        } else if (kind === "bush") placeBush(x, z);
+        else if (kind === "rock") placeRock(x, z, 0.5 + rng() * 1.5);
+        else placeTufts(x, z, 1);
+        placed++;
+      }
+    }
+    this.snapshotDressingCounts();
+  }
+
+  /** Rooftop kit: HVAC units, exhaust ducts, water tank, dish, sandbag nest, hatch bulkhead. */
+  private dressRoof(cx: number, cz: number, topY: number, w: number, d: number, seed: number, avoid: { x0: number; x1: number; z0: number; z1: number }[] = []) {
+    const rng = mulberry32(seed);
+    const placed: [number, number][] = [];
+    // ladder top-out corridor (mirrors roofProps): inward -1.2..6.2 m, lateral < 2.6 m stays clear
+    const inLadderTop = (x: number, z: number) => {
+      for (const l of this.ladders) {
+        const dx = x - l.x, dz = z - l.z;
+        const inw = -(dx * l.nx + dz * l.nz);
+        const lat = Math.abs(dx * l.nz - dz * l.nx);
+        if (inw > -1.2 && inw < 6.2 && lat < 2.6) return true;
+      }
+      return false;
+    };
+    const corners: [number, number][] = [
+      [cx - w / 2 + 1.6, cz - d / 2 + 1.6], [cx + w / 2 - 1.6, cz - d / 2 + 1.6],
+      [cx - w / 2 + 1.6, cz + d / 2 - 1.6], [cx + w / 2 - 1.6, cz + d / 2 - 1.6],
+    ];
+    const spot = (margin: number): [number, number] | null => {
+      for (let t = 0; t < 12; t++) {
+        const x = cx + (rng() * 2 - 1) * (w / 2 - margin);
+        const z = cz + (rng() * 2 - 1) * (d / 2 - margin);
+        if (avoid.some((r) => x > r.x0 - 1 && x < r.x1 + 1 && z > r.z0 - 1 && z < r.z1 + 1)) continue;
+        if (inLadderTop(x, z)) continue; // keep every ladder top-out landing + escape clear
+        if (corners.some(([qx, qz]) => Math.hypot(qx - x, qz - z) < 3.4)) continue; // zipline anchor corners stay clear
+        if (this.nearCrate(x, z, 2.4)) continue;
+        if (placed.some(([px2, pz2]) => Math.hypot(px2 - x, pz2 - z) < 3.4)) continue;
+        placed.push([x, z]);
+        return [x, z];
+      }
+      return null;
+    };
+    const nHvac = 2 + Math.floor(rng() * 3);
+    for (let i = 0; i < nHvac; i++) {
+      const s = spot(2.4);
+      if (!s) break;
+      const yaw = (Math.floor(rng() * 4) * Math.PI) / 2 + (rng() - 0.5) * 0.2;
+      this.dressInst("hvac", s[0], topY, s[1], yaw);
+      this.dressCollider(s[0], s[1], topY, topY + 1.15, 2.3, 1.7, yaw);
+    }
+    for (let i = 0; i < 2; i++) {
+      const s = spot(1.6);
+      if (!s) break;
+      this.dressInst("duct", s[0], topY, s[1], rng() * TAU);
+      this.colliders.push({ t: "cyl", x: s[0], z: s[1], r: 0.42, minY: topY, maxY: topY + 1.7 });
+    }
+    if (rng() < 0.4) {
+      const s = spot(3.2);
+      if (s) {
+        this.dressInst("waterTank", s[0], topY, s[1], rng() * TAU);
+        this.colliders.push({ t: "cyl", x: s[0], z: s[1], r: 1.5, minY: topY, maxY: topY + 2.6 });
+      }
+    }
+    if (rng() < 0.5) {
+      const s = spot(1.8);
+      if (s) this.dressInst("dish", s[0], topY, s[1], rng() * TAU);
+    }
+    if (rng() < 0.45) {
+      // sandbag firing nest against a parapet edge
+      const edge = Math.floor(rng() * 4);
+      const along = (rng() * 2 - 1) * (w / 2 - 3);
+      const bx5 = edge === 0 ? cx + along : edge === 1 ? cx + along : edge === 2 ? cx - w / 2 + 1.3 : cx + w / 2 - 1.3;
+      const bz5 = edge === 0 ? cz - d / 2 + 1.3 : edge === 1 ? cz + d / 2 - 1.3 : cz + along * (d / w);
+      const yaw = edge < 2 ? 0 : Math.PI / 2;
+      const nearCorner = Math.abs(bx5 - cx) > w / 2 - 4.5 && Math.abs(bz5 - cz) > d / 2 - 4.5;
+      if (!nearCorner && !inLadderTop(bx5, bz5) && !this.nearCrate(bx5, bz5, 2.6) && !avoid.some((r) => bx5 > r.x0 - 1 && bx5 < r.x1 + 1 && bz5 > r.z0 - 1 && bz5 < r.z1 + 1)) {
+        this.dressInst("sandbag", bx5, topY, bz5, yaw);
+        this.dressCollider(bx5, bz5, topY, topY + 1.05, 3.2, 0.95, yaw);
+      }
+    }
+    const hs = spot(2.2);
+    if (hs) {
+      this.block("concrete", hs[0], topY + 0.55, hs[1], 2.1, 1.1, 2.0, 0x8a8478);
+      this.block("metal", hs[0], topY + 1.16, hs[1], 2.3, 0.12, 2.2, 0x596066, false);
+    }
+  }
+
+  /** Snapshot per-type instance counts for audits/perf reporting. */
+  private snapshotDressingCounts() {
+    const types = [
+      "wreckSedan", "wreckTruck", "wreckVan", "forklift", "dumpster", "pallet", "spool", "transformer",
+      "streetlight", "powerPole", "trafficLight", "hydrant", "cone", "hvac", "duct", "waterTank", "dish",
+      "sandbag", "jersey", "boomGate", "drainpipe", "birch", "bush", "rock", "tuft",
+      "barrelRed", "barrelBlue", "barrelRust", "container", "guardPost", "dash",
+    ];
+    for (const t of types) this.dressingCounts[t] = this.propRegistry.instanceCount(t);
+    this.dressingCounts["barrelRedExplosive"] = this.explosiveBarrels.length;
+  }
+
+  /* ------------------------------------------------------ interior dressing
+   * Role furniture placed on perimeter walls only (door lanes, corridors and
+   * stairwells stay clear). Callers switch curTier to interiorDetailChunk so
+   * everything merges into the 110 m cull tier on Krasnov.
+   */
+
+  /** Office floor: desk clusters with monitors/chairs, server racks with LED
+   *  strips, filing cabinets, whiteboard, reception counter offset from the door. */
+  private furnishOffice(cx: number, cz: number, w: number, d: number, y: number, doorSide: Side) {
+    const backSign = doorSide === "S" ? -1 : doorSide === "N" ? 1 : 0;
+    const backZ = cz + backSign * (d / 2 - 0.55);
+    const deskRow = (alongX: boolean, fixed: number, from: number, to: number) => {
+      for (let a = from; a <= to; a += 2.1) {
+        if (Math.abs(a) < 1.8) continue; // keep the centre aisle clear
+        const x = alongX ? cx + a : fixed, z = alongX ? fixed : cz + a;
+        const dirSign = alongX ? -Math.sign(fixed - cz) || 1 : -Math.sign(fixed - cx) || 1;
+        if (alongX) {
+          this.block("wood", x, y + 0.74, z, 1.8, 0.08, 0.85, 0x6e5136, false);
+          this.block("metal", x - 0.4, y + 1.0, z + dirSign * 0.18, 0.58, 0.42, 0.07, 0x14181d, false); // monitor
+          this.block("metal", x + 0.45, y + 0.82, z, 0.34, 0.06, 0.26, 0x8a8f94, false); // keyboard slab
+          this.block("metal", x - 0.3, y + 0.42, z - dirSign * 0.85, 0.52, 0.08, 0.5, 0x2e3236, false); // chair seat
+          this.block("metal", x - 0.3, y + 0.75, z - dirSign * 1.08, 0.52, 0.62, 0.07, 0x2e3236, false); // chair back
+          this.block("metal", x - 0.3, y + 0.2, z - dirSign * 0.85, 0.09, 0.4, 0.09, 0x3a3d40, false);
+        } else {
+          this.block("wood", x, y + 0.74, z, 0.85, 0.08, 1.8, 0x6e5136, false);
+          this.block("metal", x + dirSign * 0.18, y + 1.0, z - 0.4, 0.07, 0.42, 0.58, 0x14181d, false);
+          this.block("metal", x, y + 0.42, z - 0.3, 0.5, 0.08, 0.52, 0x2e3236, false);
+          this.block("metal", x + dirSign * 1.08, y + 0.75, z - 0.3, 0.07, 0.62, 0.52, 0x2e3236, false);
+          this.block("metal", x + dirSign * 0.85, y + 0.2, z - 0.3, 0.09, 0.4, 0.09, 0x3a3d40, false);
+        }
+      }
+    };
+    if (doorSide === "E" || doorSide === "W") {
+      const fixedX = doorSide === "E" ? cx - (w / 2 - 0.95) : cx + (w / 2 - 0.95);
+      deskRow(false, fixedX, -d / 2 + 3, d / 2 - 3);
+    } else {
+      deskRow(true, backZ, -w / 2 + 3, w / 2 - 3);
+    }
+    // server racks along the east wall with LED strips + blinkers
+    for (let i = 0; i < 4; i++) {
+      const rz = cz - d / 2 + 3.2 + i * 2.3;
+      this.block("metal", cx + w / 2 - 0.75, y + 1.05, rz, 0.85, 2.1, 1.5, 0x23272c, false);
+      for (const ly of [0.7, 1.15, 1.6]) {
+        this.block("metal", cx + w / 2 - 1.2, y + ly, rz - 0.3, 0.04, 0.05, 0.28, i % 2 ? 0xffb020 : 0x53e08a, false);
+      }
+      const led = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.5, 0.08),
+        new THREE.MeshBasicMaterial({ color: 0x53e08a, fog: false }),
+      );
+      led.position.set(cx + w / 2 - 1.21, y + 1.85, rz + 0.3);
+      led.rotation.y = -Math.PI / 2;
+      this.group.add(led);
+      this.blinkers.push(led);
+    }
+    // filing cabinets along the west wall
+    for (let i = 0; i < 3; i++) {
+      const fz = cz - d / 2 + 3 + i * 1.4;
+      this.block("metal", cx - w / 2 + 0.55, y + 0.72, fz, 0.55, 1.44, 1.05, 0x596066, false);
+      for (const hy of [0.45, 0.8, 1.15]) this.block("metal", cx - w / 2 + 0.85, y + hy, fz, 0.04, 0.05, 0.4, 0x2e3236, false);
+    }
+    // whiteboard on the back wall + reception counter offset from the door
+    if (doorSide !== "E" && doorSide !== "W") {
+      this.block("plaster", cx + w / 4, y + 1.75, cz + backSign * (d / 2 - 0.18), 2.6, 1.25, 0.05, 0xe4e8e4, false);
+      this.block("metal", cx - w / 4 - 1.9, y + 0.55, cz + backSign * (d / 2 - 0.75), 3.0, 1.1, 0.8, 0x3f4a54);
+    } else {
+      this.block("plaster", cx - (doorSide === "E" ? -1 : 1) * (w / 2 - 0.18), y + 1.75, cz, 0.05, 1.25, 2.6, 0xe4e8e4, false);
+    }
+  }
+
+  /** One apartment unit: bed + wardrobe on the back wall, bookshelf on the cross wall. */
+  private furnishApartUnit(cx: number, cz: number, uc: number, s3: number, yB: number, sign: number, T: number, D: number) {
+    const backZ = cz - sign * (D / 2 - T);
+    // bed (west end, headboard to the back wall)
+    const bedX = cx + uc - s3 / 2 + 1.2, bedZ = backZ + sign * 1.15;
+    this.block("wood", bedX, yB + 0.22, bedZ, 1.65, 0.3, 2.25, 0x6b4a2c, false);
+    this.block("plaster", bedX, yB + 0.42, bedZ, 1.5, 0.16, 2.1, 0xd8d2c2, false);
+    this.block("plaster", bedX, yB + 0.5, bedZ - sign * 0.45, 1.5, 0.1, 1.2, 0x74584a, false);
+    this.block("plaster", bedX, yB + 0.52, bedZ + sign * 0.82, 0.7, 0.14, 0.42, 0xe8e2d2, false);
+    this.block("wood", bedX, yB + 0.6, backZ + sign * 0.08, 1.65, 0.95, 0.14, 0x6b4a2c, false);
+    // wardrobe (east end of the back wall)
+    const wardX = cx + uc + s3 / 2 - 1.15;
+    this.block("wood", wardX, yB + 1.05, backZ + sign * 0.38, 1.9, 2.1, 0.62, 0x5d4630, false);
+    this.block("wood", wardX, yB + 1.05, backZ + sign * 0.72, 0.05, 1.7, 0.04, 0x2c2016, false);
+    // bookshelf on the unit's west cross wall with book rows
+    const shelfX = cx + uc - s3 / 2 + 0.32;
+    this.block("wood", shelfX, yB + 0.85, bedZ, 0.4, 1.7, 1.7, 0x6b4a2c, false);
+    const bookCols = [0x8a4a3a, 0x3f6d8e, 0x5a7a4a, 0xb08a3e, 0x707880];
+    for (let sh = 0; sh < 3; sh++) {
+      for (let bk = 0; bk < 5; bk++) {
+        this.block("wood", shelfX + 0.24, yB + 0.45 + sh * 0.45, bedZ - 0.6 + bk * 0.3, 0.06, 0.3, 0.2, bookCols[(sh * 5 + bk) % 5], false);
+      }
+    }
+  }
+
+  /** Barracks extras: weapon racks, ammo crates, footlockers at the bunk feet. */
+  private furnishBarracksExtras(cx: number, cz: number, yB: number) {
+    for (const rx of [-9, -3, 3, 9]) {
+      this.block("metal", cx + rx, yB + 1.35, cz - 5.32, 2.4, 1.5, 0.1, 0x3a4046, false);
+      for (const wx of [-0.7, 0, 0.7]) {
+        this.block("metal", cx + rx + wx, yB + 1.1, cz - 5.2, 0.09, 1.15, 0.09, 0x1e2124, false);
+        this.block("wood", cx + rx + wx, yB + 0.45, cz - 5.2, 0.07, 0.3, 0.07, 0x74461f, false);
+      }
+    }
+    for (let bx = -13.5; bx <= 13.5; bx += 2.7) {
+      for (const sgn of [-1, 1]) {
+        this.block("metal", cx + bx + 0.85, yB + 0.24, cz + sgn * 2.95, 0.85, 0.48, 0.45, 0x4a5560, false); // footlocker
+      }
+    }
+    // ammo crate stacks in the south-east corner
+    this.block("metal", cx + 14.2, yB + 0.35, cz + 4.3, 1.5, 0.7, 1.1, 0x55604a);
+    this.block("metal", cx + 14.1, yB + 1.0, cz + 4.35, 1.3, 0.6, 1.0, 0x4c5844, false);
+    this.block("wood", cx + 13.2, yB + 0.3, cz + 4.6, 1.1, 0.6, 0.9, 0x6e5136, false);
+  }
+
+  /** Warehouse floor craft: two forklifts (merged parts), checkout conveyor, cardboard stacks. */
+  private furnishWarehouse(cx: number, cz: number, f0: number) {
+    const forklift = (fx: number, fz: number, yaw: number) => {
+      const part = (w: number, h: number, d: number, px: number, pz: number, py: number, col: number, collide = false) =>
+        this.kvBox("metal", fx + px * Math.cos(yaw) + pz * Math.sin(yaw), f0 + py, fz - px * Math.sin(yaw) + pz * Math.cos(yaw), w, h, d, col, yaw, collide);
+      part(1.15, 0.75, 2.0, 0, -0.2, 0.62, 0xd8a41e, true);
+      part(1.05, 0.5, 0.7, 0, -1.35, 0.85, 0xd8a41e);
+      part(0.5, 0.18, 0.5, 0, -0.5, 1.05, 0x2c2c30);
+      part(1.1, 0.08, 1.6, 0, -0.35, 2.14, 0x3a3d40);
+      part(0.12, 2.5, 0.14, -0.45, 1.05, 1.25, 0x2c2f33);
+      part(0.12, 2.5, 0.14, 0.45, 1.05, 1.25, 0x2c2f33);
+      part(0.95, 0.5, 0.06, 0, 1.13, 0.55, 0x44484c);
+      part(0.14, 0.05, 1.1, -0.3, 1.7, 0.06, 0x565a5e);
+      part(0.14, 0.05, 1.1, 0.3, 1.7, 0.06, 0x565a5e);
+      part(0.24, 0.68, 0.68, -0.52, 0.75, 0.34, 0x1d1f22);
+      part(0.24, 0.68, 0.68, 0.52, 0.75, 0.34, 0x1d1f22);
+      part(0.2, 0.52, 0.52, -0.52, -1.15, 0.26, 0x1d1f22);
+      part(0.2, 0.52, 0.52, 0.52, -1.15, 0.26, 0x1d1f22);
+    };
+    forklift(cx - 16, cz + 13, 0.5);
+    forklift(cx + 19, cz - 13, -0.45);
+    // checkout conveyor lane by the south doors
+    this.block("metal", cx, f0 + 0.52, cz + 17.5, 9, 0.55, 1.15, 0x707b84);
+    this.block("metal", cx, f0 + 0.86, cz + 16.95, 9, 0.12, 0.08, 0x3a4046, false);
+    this.block("metal", cx, f0 + 0.86, cz + 18.05, 9, 0.12, 0.08, 0x3a4046, false);
+    this.block("wood", cx - 3, f0 + 0.95, cz + 17.5, 1.1, 0.35, 0.8, 0xb08a5e, false);
+    // cardboard box stacks at the rack-row ends
+    const cardCols = [0xb08a5e, 0x9a7a52, 0xa88a64];
+    for (const [sx2, sz2] of [[-24, -15], [24, 9], [-24, 15], [24, -15]] as const) {
+      let lvl = 0;
+      for (const [bw, bh, bo] of [[1.5, 0.65, 0], [1.3, 0.6, 0.3], [1.1, 0.55, -0.2]] as const) {
+        this.block("wood", cx + sx2 + bo, f0 + 0.33 + lvl * 0.62, cz + sz2, bw, bh, 1.15, cardCols[lvl % 3], lvl === 0);
+        lvl++;
+      }
+    }
+  }
+
+  /** Shop floor: shelving along both side walls with goods rows, counter stools. */
+  private furnishShop(cx: number, cz: number, f0: number) {
+    const goods = [0x8a4a3a, 0x3f6d8e, 0x5a7a4a, 0xb08a3e, 0xd8d3c3, 0x707880];
+    for (const sgn of [-1, 1]) {
+      this.block("wood", cx + sgn * 4.45, f0 + 0.95, cz, 0.55, 1.9, 3.6, 0x6e5136);
+      for (const sy of [0.55, 1.05, 1.55]) {
+        for (let gz = -1.4; gz <= 1.4; gz += 0.55) {
+          this.block("wood", cx + sgn * 4.12, f0 + sy, cz + gz, 0.1, 0.3, 0.34, goods[Math.abs(Math.round(gz * 7 + sy * 3)) % 6], false);
+        }
+      }
+    }
+    // stock boxes behind the counter zone + stools
+    this.block("wood", cx + 3.4, f0 + 0.4, cz - 3.4, 1.3, 0.8, 1.1, 0x8a6a44, false);
+    this.block("wood", cx + 3.3, f0 + 1.05, cz - 3.3, 1.1, 0.5, 0.9, 0x9a7a52, false);
+    for (const stx of [-2.6, -1.5, -0.4]) this.block("wood", cx + stx, f0 + 0.3, cz - 1.55, 0.42, 0.6, 0.42, 0x6e5136, false);
+  }
+
+  /** Broadcast suite: server racks with blinking LEDs (ground), gallery desks (upper). */
+  private furnishStudio(cx: number, cz: number, w: number, f0: number, f1: number) {
+    for (let i = 0; i < 5; i++) {
+      const rz = cz - 4.4 + i * 2.2;
+      this.block("metal", cx - w / 2 + 0.85, f0 + 1.05, rz, 0.8, 2.1, 1.5, 0x23272c, false);
+      for (const ly of [0.6, 1.05, 1.5]) {
+        this.block("metal", cx - w / 2 + 1.28, f0 + ly, rz - 0.3, 0.04, 0.05, 0.3, i % 2 ? 0xffb020 : 0x53e08a, false);
+      }
+      const led = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.55, 0.09),
+        new THREE.MeshBasicMaterial({ color: i % 2 ? 0xffb020 : 0x53e08a, fog: false }),
+      );
+      led.position.set(cx - w / 2 + 1.3, f0 + 1.85, rz + 0.35);
+      led.rotation.y = Math.PI / 2;
+      this.group.add(led);
+      this.blinkers.push(led);
+    }
+    // control-room desks on both f1 galleries (clear of the atrium rails)
+    for (const sgn of [-1, 1]) {
+      for (let di = 0; di < 3; di++) {
+        const dx = cx - 8 + di * 4.4;
+        this.block("wood", dx, f1 + 0.74, cz + sgn * 6.3, 2.2, 0.08, 0.85, 0x6e5136, false);
+        this.block("metal", dx - 0.4, f1 + 1.0, cz + sgn * 6.15, 0.58, 0.42, 0.07, 0x14181d, false);
+        this.block("metal", dx + 0.5, f1 + 1.0, cz + sgn * 6.15, 0.58, 0.42, 0.07, 0x14181d, false);
+      }
+    }
+    // whiteboard production notes on the east wall
+    this.block("plaster", cx + w / 2 - 0.2, f0 + 1.8, cz - 3.5, 0.05, 1.3, 2.8, 0xe4e8e4, false);
+  }
+
+  /** Station concourse extras: luggage stacks + timetable boards along the walls. */
+  private furnishStation(cx: number, cz: number, f0: number) {
+    const lugCols = [0x6e4a34, 0x4a5a6e, 0x7a3a34, 0x55604a];
+    for (const [lx, lz] of [[-15, 3], [-13.5, 3.4], [14, 3.2], [15.5, 2.8], [-15, -3.4], [15, -3.6]] as const) {
+      const hgt = 0.55 + ((Math.abs(lx) | 0) % 3) * 0.28;
+      this.block("wood", cx + lx, f0 + hgt / 2, cz + lz, 1.15, hgt, 0.75, lugCols[Math.abs((lx * 7) | 0) % 4], false);
+      this.block("metal", cx + lx, f0 + hgt + 0.05, cz + lz, 1.2, 0.08, 0.8, 0x3a4046, false);
+    }
+    this.block("plaster", cx - 12, f0 + 1.9, cz + 4.55, 3.4, 1.5, 0.06, 0xe4e8e4, false);
+    this.block("plaster", cx + 12, f0 + 1.9, cz + 4.55, 3.4, 1.5, 0.06, 0xe4e8e4, false);
+  }
+
+  /* ------------------------------------------------------------ ambient life */
+
+  /** High-altitude drifting dust motes in a camera-anchored volume (no per-frame allocation). */
+  private buildDust() {
+    const N_PTS = 900;
+    this.dustOff = new Float32Array(N_PTS * 3);
+    const rng = mulberry32(424243);
+    const pos = new Float32Array(N_PTS * 3);
+    for (let i = 0; i < N_PTS; i++) {
+      this.dustOff[i * 3] = (rng() * 2 - 1) * 85;
+      this.dustOff[i * 3 + 1] = rng() * 44;
+      this.dustOff[i * 3 + 2] = (rng() * 2 - 1) * 85;
+      pos[i * 3 + 1] = -50;
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+    this.dust = new THREE.Points(g, new THREE.PointsMaterial({
+      size: 0.17, map: Tex.softDotTexture(), transparent: true, opacity: 0.42,
+      depthWrite: false, color: 0xfff0c8, sizeAttenuation: true,
+    }));
+    this.dust.frustumCulled = false;
+    this.group.add(this.dust);
+  }
+
+  private updateDust(camera: THREE.Vector3) {
+    if (!this.dust || !this.dustOff) return;
+    const attr = this.dust.geometry.attributes.position as THREE.BufferAttribute;
+    const bx = Math.floor(camera.x / 40) * 40, bz = Math.floor(camera.z / 40) * 40;
+    const ay = Math.max(this.getHeight(bx, bz) + 2, camera.y - 16);
+    const t = this.time;
+    for (let i = 0; i < attr.count; i++) {
+      const ox = this.dustOff[i * 3], oy = this.dustOff[i * 3 + 1], oz = this.dustOff[i * 3 + 2];
+      const dx = (((ox + t * 1.4 + 85) % 170) + 170) % 170 - 85;
+      attr.setXYZ(i, bx + dx, ay + oy * 0.55 + Math.sin(t * 0.5 + i * 1.7) * 0.5, bz + oz);
+    }
+    attr.needsUpdate = true;
+  }
+
   /** Orchestrates the 12 Krasnov POI builders, then global infrastructure. */
   private buildKrasnovStructures() {
     this.propRegistry.registerType("container", new THREE.BoxGeometry(6.06, 2.59, 2.44), new THREE.MeshLambertMaterial({ color: 0xffffff }));
     this.propRegistry.registerType("guardPost", new THREE.BoxGeometry(0.18, 0.75, 0.18), new THREE.MeshLambertMaterial({ color: 0x848c92 }));
     this.propRegistry.registerType("dash", new THREE.BoxGeometry(0.34, 0.06, 2.6), new THREE.MeshLambertMaterial({ color: 0xdcd8cc }));
+    this.registerDressingTypes();
     const poi = (name: string) => this.pois.find((pp) => pp.name === name)!;
     this.kvDam(poi("HYDRO DAM"));
     this.kvGarrison(poi("GARRISON BASE"));
@@ -5645,6 +6646,8 @@ export class World {
     for (const b of this.def.pedBridges!) this.kvBridge(b, true);
     this.kvRibbons();
     this.kvScatter();
+    this.dressStreets();
+    this.dressNature();
     this.propRegistry.build(this.group);
     console.info(
       `[krasnov] POI buildings=${this.kvBuildingCount} supplyCrates=${this.supplyN} elevators=${this.elevators.length} colliders=${this.colliders.length}`,
@@ -5976,7 +6979,7 @@ export class World {
     const map = new THREE.CanvasTexture(c);
     const smokeSpots: [number, number][] =
       this.mapId === "krasnov_valley"
-        ? [[-250, -180], [300, -260], [180, 380], [-320, 260], [60, -300]]
+        ? [[-250, -180], [300, -260], [180, 380], [-320, 260], [60, -300], [338, -348], [-376, -24], [300, 440]]
         : [[-100, 190], [-215, 55], [190, 160], [60, -185], [-95, 95]];
     for (const [x, z] of smokeSpots) {
       const y = this.getHeight(x, z);
@@ -6056,6 +7059,7 @@ export class World {
       c.position.x += dt * 1.1;
       if (c.position.x > this.half + 20) c.position.x = -this.half - 20;
     }
+    this.updateDust(camera);
     for (const m of this.smoke) {
       const p = (m.p + this.time * 0.025) % 1;
       m.s.position.set(m.x + p * p * 26, m.y + p * 85, m.z + p * p * 9);

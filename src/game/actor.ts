@@ -149,8 +149,6 @@ export class Actor {
   droneCy = 0;
   droneCz = 0;
   droneAt = 0;
-  /** 1v1 Detention Arena second chance already spent */
-  arenaUsed = false;
   /** 3-slot perk ids ("" = none; host mirrors these into damage/loot logic) */
   perk1 = "";
   perk2 = "";
@@ -163,8 +161,6 @@ export class Actor {
   silentT = 0;
   /** Field Upgrade recharge seconds remaining (host-owned) */
   fieldCdT = 0;
-  /** hidden reserve bot held back for Detention Arena duels */
-  arenaReserve = false;
   /** Counter-UAV seconds remaining (mirror field — the owner decrements it) */
   counterT = 0;
   lastShot = -99;

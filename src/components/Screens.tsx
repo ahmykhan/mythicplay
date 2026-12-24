@@ -1137,7 +1137,7 @@ export function MainMenu({ game, hud }: { game: Game; hud: HudState }) {
           <p className="text-shadow text-center text-[11px] font-bold text-white/60">
             {hud.settings.variant === "surge"
               ? "Fast action — 8s redeploy drops until Circle 4"
-              : "First elimination fights a 1v1 Detention Arena to redeploy"}
+              : "Standard battle royale"}
           </p>
           <div className="flex gap-1.5">
             <button type="button" aria-label="Previous level" disabled={level <= 1} onClick={() => setLevel(level - 1)} className={arrow}>
