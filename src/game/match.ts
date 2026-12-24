@@ -20,7 +20,7 @@ interface DuelState {
   cx: number;
   cz: number;
 }
-import { Bot, BOT_HEALTH, type BotContext } from "./bot";
+import { Bot, BOT_HEALTH, skillFor, type BotContext } from "./bot";
 import {
   BLUEPRINTS, BUY_PRICES, BUY_STATIONS, MAX_ARMOR, PLATE_ARMOR, RESURGENCE_CRATE_BONUS, RESURGENCE_KILL_BONUS,
   RESURGENCE_LAST_PHASE, RESURGENCE_TIME, WEAPONS, WEAPON_ORDER, opticLegal,
@@ -125,6 +125,8 @@ export class Match {
   private readonly trainSquad = new Set<number>();
   private readonly squadDone = new Set<number>();
   private squadTimer = 0;
+  private pairTimer = 0;
+  private botNadeSeq = 0;
   /** previous per-car frames for the exact onboard-bot delta carry */
   private readonly ridePrev: RailFrame[] = Array.from({ length: 5 }, () => ({ x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }));
   private ridePrevInit = false;
@@ -182,7 +184,11 @@ export class Match {
       spot ??= world.randomOpenPoint(0, 0, 0, 120, rng) ?? new THREE.Vector3(rand(-30, 30), 0, rand(-30, 30));
       taken.push({ team: a.teamId, pos: spot });
       const jumpAt = clamp(alongFlight(setup.path, spot.x, spot.z) - 0.4 + rng() * 0.8, this.window[0] + rng(), this.window[1]);
-      this.bots.set(a.id, new Bot(a, cfg, spot, jumpAt));
+      const bot = new Bot(a, cfg, spot, jumpAt);
+      const diff = this.d.setup.botDifficulty ?? "tactical";
+      bot.skill = skillFor(diff, cfg);
+      if (diff === "casual") bot.plates = Math.min(bot.plates, 2);
+      this.bots.set(a.id, bot);
     }
   }
 
@@ -303,9 +309,17 @@ export class Match {
     if (target.perk1 === "flak" && (weapon === "Frag" || weapon === "Molotov" || weapon === "Munitions Crate")) amount *= 0.62;
     // armor absorbs damage first (in full); only the overflow reaches HP
     const armorBefore = target.armor;
+    const hpBefore = target.hp;
     const absorbed = piercing ? 0 : Math.min(target.armor, amount);
     target.armor -= absorbed;
     target.hp -= amount - absorbed;
+    // a cracked human (armor broke, or HP fell under half) invites finish pushes
+    if (by && by !== target && !target.bot && target.hp > 0 &&
+      ((armorBefore > 0 && target.armor <= 0 && absorbed > 0) || (hpBefore >= 50 && target.hp < 50))) {
+      for (const b of this.bots.values()) {
+        if (b.actor.pos.distanceToSquared(target.pos) < 32 * 32) b.onVictimCracked(target);
+      }
+    }
     if (!piercing && armorBefore > 0 && target.armor <= 0 && absorbed > 0) {
       this.d.emit({ k: "armorBreak", id: target.id, x: target.pos.x, z: target.pos.z, by: by ? by.id : -1 });
     }
@@ -581,7 +595,7 @@ export class Match {
       a.lastShot = this.time;
       this.d.emit({ k: "shot", id: from, w: r.w, m: r.m, ends: r.ends });
       const swid = WEAPON_ORDER[r.w];
-      const range = swid && WEAPONS[swid].category === "sniper" ? 90 : 75;
+      const range = a.suppressed ? 22 : swid && WEAPONS[swid].category === "sniper" ? 90 : 75;
       for (const b of this.bots.values()) if (b.actor.pos.distanceTo(a.pos) < range) b.hear(a.pos, 6);
     } else if (r.k === "nade") {
       this.d.emit({ k: "nade", id: from, gid: (r as { gid?: number }).gid ?? 0, kind: r.kind, p: r.p, v: r.v, fuse: r.fuse });
@@ -734,7 +748,7 @@ export class Match {
           const at = new THREE.Vector3(d.x, a.pos.y, d.z);
           if (a.silentT <= 0) {
             for (const b of this.bots.values()) {
-              if (b.actor.pos.distanceTo(at) < 22) b.hear(at, 3);
+              if (b.actor.pos.distanceTo(at) < 40) b.hear(at, 3);
             }
           }
         } else if (r.ajar) {
@@ -1346,7 +1360,79 @@ export class Match {
     return n < this.d.cfg.maxAttackers;
   };
 
-  private botShoot = (bot: Bot, target: Actor, hit: boolean, damage: number) => {
+  /** Bot utility throw: same host-relayed Ev path as a player's grenade. */
+  private botThrowNade = (bot: Bot, kind: Nade, p: [number, number, number], v: [number, number, number]) => {
+    if (!bot.actor.alive || bot.actor.downed) return;
+    const gid = bot.actor.id * 1000003 + (this.botNadeSeq++ % 99991);
+    this.d.emit({ k: "nade", id: bot.actor.id, gid, kind, p, v });
+  };
+
+  /** Sprint-bash: burst the nearest shut door at a point (breachers lead). */
+  private botBashDoor = (x: number, z: number): boolean => {
+    const i = this.d.world.nearDoor(x, z, 1.35);
+    if (i < 0) return false;
+    const d = this.d.world.doors[i];
+    if (!d || d.state !== "closed") return false;
+    if (!this.d.world.bashDoor(i, x, z)) return false;
+    this.d.emit({ k: "doorState", i, angle: d.open ? d.angle : 0, bashed: true });
+    this.tmpV.set(d.x, this.d.world.getHeight(d.x, d.z), d.z);
+    for (const b of this.bots.values()) if (b.actor.pos.distanceTo(this.tmpV) < 40) b.hear(this.tmpV, 3);
+    return true;
+  };
+
+  /** Veteran rooftop punishment: cluster mortar on the bot's staring target. */
+  private botCallStrike = (bot: Bot) => {
+    const a = bot.actor;
+    const t = bot.target;
+    if (!t || !t.alive || this.time < a.strikeReadyAt) return;
+    if (a.pos.distanceTo(t.pos) > 220) return;
+    a.strikeReadyAt = this.time + AIRSPACE_CD;
+    const at = this.time;
+    this.mortars.push({ owner: a.id, x: t.pos.x, y: t.pos.y, z: t.pos.z, at, next: 0, offsets: mortarImpactOffsets(at) });
+    this.d.emit({ k: "mortarStrike", id: a.id, x: t.pos.x, y: t.pos.y, z: t.pos.z, at });
+    this.d.emit({ k: "radioBanner", id: a.id, text: "MORTAR BARRAGE INBOUND — MOVE" });
+    for (const b of this.bots.values()) {
+      const ba = b.actor;
+      if (!ba.alive || ba.air !== GROUND || ba === a) continue;
+      const dx = ba.pos.x - t.pos.x, dz = ba.pos.z - t.pos.z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 > MORTAR_RADIUS * MORTAR_RADIUS * 1.7) continue;
+      const d = Math.sqrt(d2) || 1;
+      this.tmpV.set(ba.pos.x + (dx / d) * 22, ba.pos.y, ba.pos.z + (dz / d) * 22);
+      b.hear(this.tmpV, 1.5);
+    }
+  };
+
+  /** 2-bot coordination on a shared target: nearest suppresses the LKP corner,
+   *  the partner arcs ±55-90° around for the flank (skipped on casual). */
+  private assignPairs() {
+    for (const b of this.bots.values()) { b.pairRole = "none"; b.pairTarget = null; }
+    const groups = new Map<number, Bot[]>();
+    for (const b of this.bots.values()) {
+      const t = b.memoryTarget();
+      if (!t || !b.actor.alive || b.actor.downed) continue;
+      const arr = groups.get(t.id) ?? [];
+      arr.push(b);
+      groups.set(t.id, arr);
+    }
+    const diff = this.d.setup.botDifficulty ?? "tactical";
+    for (const [tid, arr] of groups) {
+      if (arr.length < 1) continue;
+      const t = this.d.actors[tid];
+      if (!t) continue;
+      arr.sort((p, q) => p.actor.pos.distanceToSquared(t.pos) - q.actor.pos.distanceToSquared(t.pos));
+      arr[0].pairRole = "suppress";
+      arr[0].pairTarget = t;
+      if (arr.length > 1 && diff !== "casual") {
+        const f = arr[1];
+        if (f.pairTarget !== t) f.flankSide = Math.random() < 0.5 ? -1 : 1;
+        f.pairRole = "flank";
+        f.pairTarget = t;
+      }
+    }
+  }
+
+  private botShoot = (bot: Bot, target: Actor, hit: boolean, damage: number, head = false) => {
     if (this.inCountdown(bot.actor)) return; // arena gates still locked
     const a = bot.actor;
     a.lastShot = this.time;
@@ -1419,7 +1505,7 @@ export class Match {
       if (b.actor === a) continue;
       if (b.actor.pos.distanceTo(a.pos) < 75 && Math.random() < 0.6) b.hear(a.pos, 6);
     }
-    if (hit) this.damage(target, damage * dmgMult, a, false, WEAPONS[weapon].name);
+    if (hit) this.damage(target, damage * dmgMult, a, head, WEAPONS[weapon].name);
   };
 
   /** Freight train: advance the consist, keep the flatbed legendary crate
@@ -1721,10 +1807,15 @@ export class Match {
     }
     const { world, zone, actors, cfg, pickups, emit } = this.d;
     const ctx: BotContext = {
-      time: mt, mt, world, actors, zone: zone.current, plane: planeAt(this.d.setup.path, mt, this.plane), planeYaw: flightYaw(this.d.setup.path),
+      time: mt, mt, world, actors, zone: zone.current, zoneNext: zone.next, frame: this.frameIdx,
+      plane: planeAt(this.d.setup.path, mt, this.plane), planeYaw: flightYaw(this.d.setup.path),
       canAttack: this.canAttack, shoot: this.botShoot, train: this.train,
+      throwNade: this.botThrowNade, bashDoor: this.botBashDoor, callStrike: this.botCallStrike,
+      plateSfx: (x, y, z) => this.d.emit({ k: "plateSfx", x, y, z }),
     };
     this.frameIdx++;
+    this.pairTimer -= dt;
+    if (this.pairTimer <= 0) { this.pairTimer = 0.5; if (!this.over) this.assignPairs(); }
     if (!this.over) this.trainBotSystems(dt, mt);
     for (const bot of this.bots.values()) if (!this.over) bot.update(dt, ctx);
     // moving-train hulls are solid for bots too (walls/ends/nose push-out;
@@ -1897,6 +1988,19 @@ export class Match {
             a.bleed = 0;
             a.bleedoutTimer = 0;
             a.revive = 0;
+            this.d.emit({ k: "revived", id: a.id });
+          }
+        } else if (a.bot && a.hasSelfRevive) {
+          // looted self-revive kit: channel it alone, mate or not
+          a.revive += dt;
+          if (a.revive >= 5.5) {
+            a.downed = false;
+            a.lifeState = "alive";
+            a.hp = 40;
+            a.bleed = 0;
+            a.bleedoutTimer = 0;
+            a.revive = 0;
+            a.hasSelfRevive = false;
             this.d.emit({ k: "revived", id: a.id });
           }
         } else a.revive = Math.max(0, a.revive - dt);
