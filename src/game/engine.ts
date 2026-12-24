@@ -11,6 +11,7 @@ import { flightYaw, jumpWindow, makeFlight, planeAt } from "./flight";
 import { InfilDirector } from "./infil";
 import { friendKey, friendTag, PresenceService, roomInviteLink, type FriendEntry } from "./friends";
 import { drawCompass, drawGasHaze, drawGasMask, drawMinimap, drawThermal, drawVehicleHud, type MapData, type ThermalTarget } from "./hudDraw";
+import { bindLabel } from "./keybinds";
 import { Input, type Action } from "./input";
 import { applyCustomSlot, loadLoadout, saveLoadout, type Loadout } from "./loadout";
 import { LocalPlayer, type LocalFrame } from "./local";
@@ -867,8 +868,9 @@ export class Game {
   }
 
   private buildSetup(mode: MatchMode, level: number, players: LobbyPlayer[], bots: number): MatchSetup {
-    // campaign always runs on Sector 04; online matches use the lobby pick
-    const mapId: MapId = mode === "campaign" ? "sector04" : isMapId(this.store.get().mapId) ? this.store.get().mapId : "sector04";
+    // solo BR runs on the main-menu map pick; online matches use the lobby pick
+    const pref = this.store.get().settings.mapId;
+    const mapId: MapId = mode === "campaign" ? (pref && isMapId(pref) ? pref : "sector04") : isMapId(this.store.get().mapId) ? this.store.get().mapId : "sector04";
     const mDef = mapDef(mapId);
     const seed = (Math.random() * 2 ** 31) | 0;
     const rng = mulberry32(seed);
@@ -1048,8 +1050,11 @@ export class Game {
       this.bayAttached = true;
     }
     this.infil.reset(this.store.get().settings.quickDrop ?? false);
+    // BR drop rules (online matches, non-sandbox): everyone lands with the
+    // starter pistol; loadouts are earned in-match. Campaign keeps its kit.
+    const brDrop = setup.mode !== "campaign" && !this.sandboxGuns;
     this.actors = setup.actors.map((seed) => {
-      const actor = new Actor(seed, seed.bot ? pickBotWeapon(seed.kind as EnemyKind) : "rifle");
+      const actor = new Actor(seed, brDrop ? "p9x" : seed.bot ? pickBotWeapon(seed.kind as EnemyKind) : "rifle");
       planeAt(setup.path, 0, actor.pos);
       this.scene.add(actor.soldier.root, actor.chute, actor.trail);
       actor.soldier.root.visible = false;
@@ -1082,6 +1087,7 @@ export class Game {
         return { outfit: worn.outfit, gunSkinId: worn.gunSkin.id };
       })(),
       this.sandboxGuns,
+      brDrop,
     );
 
     if (setup.mode === "campaign") me.hasSelfRevive = true; // local BR: everyone gets one kit
@@ -1193,6 +1199,12 @@ export class Game {
         onLeave: (id) => this.playerLeft(id),
       });
       this.myId = 0;
+      // seed the room with the main-menu map pick (+ its default bot floor)
+      const pref = this.store.get().settings.mapId;
+      if (pref && isMapId(pref)) {
+        const defBot = mapDef(pref).botDefault;
+        this.store.set({ mapId: pref, botCount: Math.max(this.store.get().botCount, defBot) });
+      }
       this.lobby = [{ id: 0, name: this.playerName(), pid: this.host.ownId, perks: [...this.loadout.perks], field: this.loadout.field }];
       this.startVoice(this.host.rawPeer);
       this.leaveScreen("lobby");
@@ -2265,7 +2277,7 @@ export class Game {
         break;
       }
       case "radioBanner": {
-        if (me && e.id === me.id) {
+        if (me && (e.id === me.id || e.id < 0)) { // id < 0: global event (free loadout drop)
           this.banner = { text: e.text, until: this.mt + 3.4 };
           this.audio.radioSquelch(0.85);
         }
@@ -3752,15 +3764,15 @@ export class Game {
         const buy = this.nearBuyStation() >= 0;
         if (di >= 0) {
           const door = this.world.doors[di];
-          const core = door.state === "ajar" || door.open ? "[F] CLOSE DOOR" : "[F] OPEN DOOR";
-          return buy ? `${core}  ·  6 — Buy Station` : core;
+          const core = door.state === "ajar" || door.open ? `[${bindLabel("use")}] CLOSE DOOR` : `[${bindLabel("use")}] OPEN DOOR`;
+          return buy ? `${core}  ·  ${bindLabel("buy")} — Buy Station` : core;
         }
-        if (buy) return "6 — Buy Station";
+        if (buy) return `${bindLabel("buy")} — Buy Station`;
         const drop = this.pickups.airdrop;
-        if (drop?.state === "landed" && Math.hypot(drop.target.x - me.pos.x, drop.target.z - me.pos.z) < 2.6) return "F — Open airdrop";
+        if (drop?.state === "landed" && Math.hypot(drop.target.x - me.pos.x, drop.target.z - me.pos.z) < 2.6) return `${bindLabel("use")} — Open airdrop`;
         return null;
       })(),
-      cratePrompt: local.crateTarget >= 0 && me.alive && !me.downed && me.air === GROUND && me.veh < 0 ? "[F] OPEN SUPPLY CRATE" : null,
+      cratePrompt: local.crateTarget >= 0 && me.alive && !me.downed && me.air === GROUND && me.veh < 0 ? `[${bindLabel("use")}] OPEN SUPPLY CRATE` : null,
       trainPrompt: me.alive && !me.downed ? local.trainTargetLabel : null,
       zipPrompt: local.zipPrompt,
       groundWep: (() => {

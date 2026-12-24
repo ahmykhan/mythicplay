@@ -91,6 +91,8 @@ export interface Settings {
   resurgence: boolean;
   /** match variant: BATTLE ROYALE or SURGE REDEPLOY (8s drops) */
   variant: "br" | "surge";
+  /** main-menu map preference (solo BR + new rooms); the lobby can override per room */
+  mapId?: MapId;
   /** master volume 0..1 */
   volMaster: number;
   /** effects (SFX bus) volume 0..1 */

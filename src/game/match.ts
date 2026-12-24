@@ -48,6 +48,10 @@ const DOWN_DIR = new THREE.Vector3(0, -1, 0);
  *  early gas nicks, final circles kill in seconds — camping the edge stops working. */
 const ZONE_DPS_MULT = [1, 2, 4, 8, 16];
 
+/** crude weapon tier for bot scavenging choices (pistol < cqb < full-size < sniper) */
+const WEAPON_TIER: Record<string, number> = { pistol: 0, shotgun: 1, smg: 1, ar: 2, lmg: 2, marksman: 2, sniper: 3 };
+const weaponRank = (id: WeaponId) => WEAPON_TIER[WEAPONS[id].category] ?? 1;
+
 export class Match {
   over = false;
   private readonly d: Deps;
@@ -64,6 +68,7 @@ export class Match {
   /** last attachments a human showed us per weapon (for death-drop fidelity) */
   private readonly lastAtts = new Map<string, WeaponAttachments>();
   private airdropAt: number;
+  private freeLoadoutAt: number;
   private huntTimer = 8;
   private endTimer = 0;
   private readonly runOver = new Map<number, number>();
@@ -125,6 +130,7 @@ export class Match {
     const rng = mulberry32(setup.seed ^ 0x51ab);
     this.window = jumpWindow(setup.path);
     this.airdropAt = this.window[1] + 28 + rng() * 14;
+    this.freeLoadoutAt = this.window[1] + 55 + rng() * 20; // free loadout-drop event, then ~every 3 min
 
     // multi-team spawns: each teamId gets its own POI; different teams land >=50m apart
     // (relaxing to 45m only if the POI is crowded), while team-mates drop together.
@@ -165,6 +171,7 @@ export class Match {
       const bot = new Bot(a, cfg, spot, jumpAt);
       const diff = this.d.setup.botDifficulty ?? "tactical";
       bot.skill = skillFor(diff, cfg);
+      if (setup.mode !== "campaign") bot.secondary = null; // BR drop: pistol only until scavenged
       if (diff === "casual") bot.plates = Math.min(bot.plates, 2);
       this.bots.set(a.id, bot);
     }
@@ -1860,6 +1867,34 @@ export class Match {
             this.openSupplyCrate(crate, a);
             break;
           }
+          // BR scavenging: adopt a better ground weapon in reach (crate loot)
+          let bestId = -1;
+          let bestRank = weaponRank(a.weapon);
+          for (const [id, rec] of this.groundWeps) {
+            if (Math.hypot(rec.x - a.pos.x, rec.z - a.pos.z) > 3.2 || Math.abs(rec.y - a.pos.y) > 2.2) continue;
+            const r = weaponRank(rec.w);
+            if (r > bestRank) { bestRank = r; bestId = id; }
+          }
+          if (bestId >= 0) {
+            const rec = this.groundWeps.get(bestId)!;
+            const oldW = a.weapon;
+            const oldAtts = this.lastAtts.get(`${a.id}:${oldW}`) ?? defaultAttachments(oldW);
+            const optics: string[] = ["iron", "reflex", "optic2x", "scope4x", "sniper8x"];
+            const given: WeaponAttachments = {
+              optic: optics.includes(rec.atts.optic) && opticLegal(WEAPONS[rec.w], rec.atts.optic)
+                ? rec.atts.optic : defaultAttachments(rec.w).optic,
+              muzzle: rec.atts.muzzle === "suppressor" || rec.atts.muzzle === "compensator" ? rec.atts.muzzle : "standard",
+              mag: rec.atts.mag === "extended_mag" || rec.atts.mag === "fast_hands" ? rec.atts.mag : "standard",
+            };
+            this.groundWeps.delete(bestId);
+            this.d.emit({ k: "wepDel", id: bestId });
+            const fx2 = Math.sin(a.yaw), fz2 = Math.cos(a.yaw);
+            this.dropGroundWeapon(oldW, oldAtts, a.pos.x + fx2 * 1.1, a.pos.y, a.pos.z + fz2 * 1.1, false);
+            const bot = this.bots.get(a.id);
+            if (bot) bot.adoptWeapon(rec.w); else a.weapon = rec.w;
+            this.lastAtts.set(`${a.id}:${rec.w}`, given);
+            this.d.emit({ k: "wepGrant", id: a.id, w: rec.w, atts: [given.optic, given.muzzle, given.mag] });
+          }
         }
         continue;
       }
@@ -1906,6 +1941,19 @@ export class Match {
       const c = zone.current;
       const p = world.randomOpenPoint(c.x, c.z, 4, Math.min(c.r * 0.6, 45)) ?? world.randomOpenPoint(0, 0, 0, 30);
       if (p) emit({ k: "airdrop", x: p.x, z: p.z, a: Math.random() * TAU });
+    }
+
+    // free world loadout-drop event: a neutral crate anyone can claim once
+    if (!pickups.loadoutDropState && mt > this.freeLoadoutAt) {
+      const c = zone.current;
+      const p = world.randomOpenPoint(c.x, c.z, 4, Math.min(c.r * 0.6, 45)) ?? world.randomOpenPoint(0, 0, 0, 30);
+      if (p) {
+        const sy = this.surfaceYAt(p.x, p.z, world.getHeight(p.x, p.z) + 2);
+        this.loadoutDrops.push({ owner: -1, x: p.x, y: sy, z: p.z, at: mt, landed: false });
+        emit({ k: "loadoutDrop", id: -1, x: p.x, y: sy, z: p.z, at: mt });
+        emit({ k: "radioBanner", id: -1, text: "FREE LOADOUT DROP" });
+      }
+      this.freeLoadoutAt = mt + 160 + Math.random() * 60;
     }
 
     // stragglers get drawn toward each other so matches always finish

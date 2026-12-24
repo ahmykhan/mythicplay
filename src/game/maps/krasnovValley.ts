@@ -356,7 +356,7 @@ export const KRASNOV_BUY_STATIONS: KrasnovBuyStation[] = [
 /** Redeploy balloon pads (6, distributed around the outer POIs for instant sky rotations). */
 export const KRASNOV_BALLOON_SPOTS: { x: number; z: number; yaw: number }[] = [
   { x: -152, z: -404, yaw: 0.5 }, // Hydro Dam west abutment overlook
-  { x: -10, z: 64, yaw: 0 }, // Central Plaza south lawn
+  { x: -18, z: 56.5, yaw: 0 }, // Central Plaza south lawn (between shops and towers, clear of door portals)
   { x: 272, z: 452, yaw: -0.8 }, // Cargo Port, east of the port bridge
   { x: 398, z: -332, yaw: 1.2 }, // Quarry east rim
   { x: -150, z: 352, yaw: 0.3 }, // Storage Yard south field

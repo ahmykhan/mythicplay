@@ -611,6 +611,17 @@ export class Bot {
     this.cooldown = Math.max(this.cooldown, 0.4);
   }
 
+  /** BR scavenging: a looted ground weapon becomes the bot's primary. */
+  adoptWeapon(id: WeaponId) {
+    this.primaryWep = id;
+    this.secondary = null;
+    this.swapWeapon(id);
+    if (this.actor.weapon !== id) { // resync in case the weapon was already held
+      this.actor.weapon = id;
+      this.magLeft = WEAPONS[id].mag;
+    }
+  }
+
   private startReload() {
     if (this.reloadT > 0) return;
     const def = WEAPONS[this.actor.weapon];

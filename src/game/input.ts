@@ -1,49 +1,12 @@
+import { BIND_DEFS, getBinding, getBindings, onBindingsChanged } from "./keybinds";
+
 export type Action =
   | "reload" | "jump" | "crouch" | "prone" | "heal" | "lethal" | "tactical" | "use" | "plate" | "melee" | "inventory" | "ping"
   | "slot1" | "slot2" | "slot3" | "slot4" | "next" | "prev" | "pause" | "map" | "inspect" | "stim" | "uav" | "voiceChannel" | "streak"
   | "seat1" | "seat2" | "seat3" | "seat4" | "trophy" | "vehicle" | "buy" | "buy7" | "buy8" | "buy9" | "mute" | "field" | "perf" | "perfAudit" | "opticToggle";
 
-const KEY_ACTIONS: Record<string, Action> = {
-  KeyR: "reload",
-  Space: "jump",
-  KeyC: "crouch",
-  KeyH: "heal",
-  KeyG: "lethal",
-  KeyX: "field",
-  F3: "perf",
-  KeyB: "stim", // reachable from WASD like Warzone’s equipment cluster
-  KeyU: "uav",
-  KeyY: "voiceChannel",
-  Digit5: "streak",
-  KeyQ: "tactical", // Warzone default (lean-left moved to Alt)
-  KeyN: "trophy",
-  KeyF: "use",
-  // E doubles as lean-right while held; the queued tap only enters a vehicle
-  // when not ADS (local gates it), so leaning never climbs in by accident
-  KeyE: "vehicle",
-  Digit6: "buy",
-  Digit7: "buy7",
-  Digit8: "buy8",
-  Digit9: "buy9",
-  Digit0: "mute",
-  Digit4: "plate",
-  // V = melee (gun-butt / combat blade); B becomes push-to-talk (see HELD_KEYS)
-  KeyV: "melee",
-  Tab: "inventory",
-  Digit1: "slot1",
-  Digit2: "slot2",
-  Digit3: "slot3",
-  KeyP: "pause",
-  Escape: "pause",
-  KeyM: "map",
-  KeyI: "inspect",
-  KeyT: "opticToggle", // hybrid flip / cant roll / thermal / variable zoom / range zero (while ADS)
-};
-
-const HELD_KEYS = new Set([
-  "KeyW", "KeyA", "KeyS", "KeyD", "ShiftLeft", "ShiftRight", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
-  "KeyJ", "KeyK", "Enter", "NumpadEnter", "KeyE", "KeyZ", "Space",
-]);
+/** Binding ids that are held-state only (no queued tap action). */
+const HELD_ONLY = new Set(["forward", "back", "strafeLeft", "strafeRight", "sprint", "leanLeft", "leanRight", "ptt", "fire", "aim"]);
 
 /**
  * Collects keyboard, mouse and touch input into one place the game loop can poll.
@@ -78,6 +41,64 @@ export class Input {
   /** True while the game is being played (not in a menu) */
   active = false;
   onLockLost: (() => void) | null = null;
+
+  // --- remappable bindings (see keybinds.ts; rebuilt live on change) ---
+  private codeToAction = new Map<string, Action>();
+  private heldCodes = new Set<string>();
+  private mouseHeld = new Set<string>();
+  private fireCode = "mouse0";
+  private aimCode = "mouse2";
+  private sprintCode = "ShiftLeft";
+  private sprintAltCode = "ShiftRight";
+  private proneCode = "ControlLeft";
+  private leanLeftCode = "AltLeft";
+  private leanRightCode = "KeyE";
+  private crouchCode = "KeyC";
+  private jumpCode = "Space";
+  private useCode = "KeyF";
+  private pttCode = "KeyZ";
+
+  constructor() {
+    this.rebuildBindings();
+    onBindingsChanged(() => this.rebuildBindings());
+  }
+
+  private sprintAltOf(code: string) {
+    return code.includes("Left") ? code.replace("Left", "Right")
+      : code.includes("Right") ? code.replace("Right", "Left") : code;
+  }
+
+  private rebuildBindings() {
+    const b = getBindings();
+    this.codeToAction.clear();
+    for (const d of BIND_DEFS) {
+      const code = b[d.id];
+      if (code && !HELD_ONLY.has(d.id)) this.codeToAction.set(code, d.id as Action);
+    }
+    // buy-menu quick keys + ESC pause stay fixed alongside their bindings
+    this.codeToAction.set("Digit7", "buy7");
+    this.codeToAction.set("Digit8", "buy8");
+    this.codeToAction.set("Digit9", "buy9");
+    this.codeToAction.set("Escape", "pause");
+    this.heldCodes = new Set(
+      ["forward", "back", "strafeLeft", "strafeRight", "sprint", "jump", "crouch", "use", "vehicle", "leanLeft", "leanRight", "ptt", "fire", "aim", "lethal", "tactical"]
+        .map((id) => b[id]).filter(Boolean),
+    );
+    this.fireCode = b.fire ?? "mouse0";
+    this.aimCode = b.aim ?? "mouse2";
+    this.sprintCode = b.sprint ?? "ShiftLeft";
+    this.sprintAltCode = this.sprintAltOf(this.sprintCode);
+    this.heldCodes.add(this.sprintAltCode);
+    this.proneCode = b.prone ?? "ControlLeft";
+    this.leanLeftCode = b.leanLeft ?? "AltLeft";
+    this.leanRightCode = b.leanRight ?? "KeyE";
+    this.crouchCode = b.crouch ?? "KeyC";
+    this.jumpCode = b.jump ?? "Space";
+    this.useCode = b.use ?? "KeyF";
+    this.pttCode = b.ptt ?? "KeyZ";
+    // drop held state for codes no longer bound to anything
+    for (const code of [...this.keys]) if (!this.heldCodes.has(code) && !this.codeToAction.has(code)) this.keys.delete(code);
+  }
 
   attach(el: HTMLElement) {
     this.el = el;
@@ -141,6 +162,7 @@ export class Input {
       this.expectUnlock = false;
     } else if (was) {
       this.mouseFire = this.mouseAim = false;
+      this.mouseHeld.clear();
       if (!this.expectUnlock && this.active) this.onLockLost?.();
       this.expectUnlock = false;
     }
@@ -157,29 +179,29 @@ export class Input {
     this.autoTacEnabled = enabled;
   }
 
-  /** Is the crouch key (C) currently held? Used for hold-C dolphin dives. */
+  /** Is the crouch key currently held? Used for hold-to-dolphin-dive. */
   crouchHeld() {
-    return this.has("KeyC");
+    return this.has(this.crouchCode);
   }
 
-  /** Space physically held — the vehicle handbrake while driving */
+  /** Jump key physically held — the vehicle handbrake while driving */
   jumpHeld() {
-    return this.has("Space");
+    return this.has(this.jumpCode);
   }
 
-  /** Right mouse button held (lean-out while riding as a cabin passenger) */
+  /** Aim key held (lean-out while riding as a cabin passenger) */
   rmbHeld() {
-    return this.mouseAim;
+    return this.mouseAim || this.has(this.aimCode);
   }
 
-  /** F (use) physically held — for hold-to-self-revive while downed */
+  /** Use key physically held — for hold-to-self-revive while downed */
   useHeld() {
-    return this.has("KeyF");
+    return this.has(this.useCode);
   }
 
-  /** Push-to-talk held? (Z key — the Warzone default — or the touch Talk pad) */
+  /** Push-to-talk held? (bound key — the Warzone default is Z — or the touch Talk pad) */
   pttHeld() {
-    return this.has("KeyZ") || this.touch.ptt;
+    return this.has(this.pttCode) || this.touch.ptt;
   }
 
   setSprintLockEnabled(enabled: boolean) {
@@ -189,17 +211,20 @@ export class Input {
 
   private onKeyDown = (e: KeyboardEvent) => {
     if (!this.active) return;
+    const code = e.code;
     // Ctrl+1..4 jump straight to a vehicle seat; plain 1/2 stay weapon slots.
     // (preventDefault swallows the browser's own tab-number shortcuts)
     if (e.ctrlKey || e.metaKey) {
-      const m = /^Digit([1-4])$/.exec(e.code);
+      this.keys.add(code);
+      const m = /^Digit([1-4])$/.exec(code);
       if (m && !e.repeat) {
         e.preventDefault();
         this.queue.add(`seat${m[1]}` as Action);
       }
-      // Ctrl alone = prone (Warzone default); KEY_ACTIONS is unreachable
-      // past this branch, so queue it here
-      if ((e.code === "ControlLeft" || e.code === "ControlRight") && !e.repeat) {
+      // prone bound to Ctrl (either side) queues here; a non-Ctrl prone
+      // binding queues through the normal path below
+      const proneIsCtrl = this.proneCode === "ControlLeft" || this.proneCode === "ControlRight";
+      if (!e.repeat && (code === this.proneCode || (proneIsCtrl && (code === "ControlLeft" || code === "ControlRight")))) {
         this.queue.add("prone");
       }
       return;
@@ -209,42 +234,42 @@ export class Input {
       if (!e.repeat) this.queue.add("perfAudit");
       return;
     }
-    // Alt = hold to peek left (lean reads the held set); ping is middle
-    // mouse now, the Warzone default. preventDefault swallows browser menus.
-    if (e.altKey && (e.code === "AltLeft" || e.code === "AltRight")) {
+    // lean-left peek key (hold, remappable) — reads from the held set even as a modifier
+    if (code === this.leanLeftCode) {
       e.preventDefault();
-      this.keys.add("AltLeft");
+      this.keys.add(code);
       return;
     }
-    if (e.altKey) return;
-    // tap Shift to lock/unlock sprint; pressing the second Shift key while the first is
-    // held (or key repeat) must not flip it twice
+    if (e.altKey) {
+      this.keys.add(code);
+      return;
+    }
+    // tap sprint key to lock/unlock sprint; pressing the alternate sprint
+    // key while the first is held (or key repeat) must not flip it twice
     if (
-      (e.code === "ShiftLeft" || e.code === "ShiftRight") &&
+      (code === this.sprintCode || code === this.sprintAltCode) &&
       !e.repeat &&
       this.sprintLockEnabled &&
-      !this.keys.has("ShiftLeft") &&
-      !this.keys.has("ShiftRight")
+      !this.keys.has(this.sprintCode) &&
+      !this.keys.has(this.sprintAltCode)
     ) {
       const now = performance.now();
       if (now - this.lastShiftAt <= 280) {
-        // double-tap Shift: engage tactical sprint right away and keep the lock on
+        // double-tap: engage tactical sprint right away and keep the lock on
         this.doubleTapSprint = true;
         this.sprintLocked = true;
       } else this.sprintLocked = !this.sprintLocked;
       this.lastShiftAt = now;
       this.sprintEdge = true;
     }
-    const action = KEY_ACTIONS[e.code];
+    const action = this.codeToAction.get(code);
     if (action) {
       e.preventDefault();
       if (!e.repeat) this.queue.add(action);
     }
-    if (HELD_KEYS.has(e.code)) {
-      e.preventDefault();
-      this.keys.add(e.code);
-      if (e.code.startsWith("Arrow") || e.code.endsWith("Enter") || e.code === "KeyJ" || e.code === "KeyK") this.lookSource = "keys";
-    }
+    if (this.heldCodes.has(code) || action) e.preventDefault();
+    this.keys.add(code);
+    if (code.startsWith("Arrow") || code.endsWith("Enter") || code === "KeyJ" || code === "KeyK") this.lookSource = "keys";
   };
 
   private onKeyUp = (e: KeyboardEvent) => {
@@ -260,15 +285,22 @@ export class Input {
       // lock denied/cooldown: fall through — the click fires and free-look takes over
     }
     this.lookSource = "mouse";
-    if (e.button === 0) this.mouseFire = true;
-    if (e.button === 2) this.mouseAim = true;
+    const code = `mouse${e.button}`;
+    this.mouseHeld.add(code);
+    if (code === this.fireCode) this.mouseFire = true;
+    if (code === this.aimCode) this.mouseAim = true;
+    const act = this.codeToAction.get(code);
+    if (act) this.queue.add(act);
+    // legacy hardware fallbacks (queue is a set, so double-queue is harmless)
     if (e.button === 1) this.queue.add("opticToggle"); // middle mouse: optic mode while ADS, else ping (local decides)
     if (e.button === 3 || e.button === 4) this.queue.add("melee"); // side mouse buttons = melee
   };
 
   private onMouseUp = (e: MouseEvent) => {
-    if (e.button === 0) this.mouseFire = false;
-    if (e.button === 2) this.mouseAim = false;
+    const code = `mouse${e.button}`;
+    this.mouseHeld.delete(code);
+    if (code === this.fireCode) this.mouseFire = false;
+    if (code === this.aimCode) this.mouseAim = false;
   };
 
   private onMouseMove = (e: MouseEvent) => {
@@ -321,10 +353,8 @@ export class Input {
 
   /** Is any physical key bound to this action held right now (throw hold-to-aim)? */
   actionDown(action: Action) {
-    for (const code in KEY_ACTIONS) {
-      if (KEY_ACTIONS[code] === action && this.keys.has(code)) return true;
-    }
-    return false;
+    const code = getBinding(action);
+    return this.keys.has(code) || this.mouseHeld.has(code);
   }
 
   endFrame() {
@@ -349,32 +379,33 @@ export class Input {
   }
 
   move() {
-    let x = (this.has("KeyD") ? 1 : 0) - (this.has("KeyA") ? 1 : 0) + this.touch.mx;
-    let y = (this.has("KeyW") ? 1 : 0) - (this.has("KeyS") ? 1 : 0) + this.touch.my;
+    const b = getBindings();
+    let x = (this.has(b.strafeRight) ? 1 : 0) - (this.has(b.strafeLeft) ? 1 : 0) + this.touch.mx;
+    let y = (this.has(b.forward) ? 1 : 0) - (this.has(b.back) ? 1 : 0) + this.touch.my;
     const len = Math.hypot(x, y);
     if (len > 1) {
       x /= len;
       y /= len;
     }
-    return { x, y, sprint: this.has("ShiftLeft", "ShiftRight") || (this.sprintLockEnabled && this.sprintLocked) || this.touch.sprint };
+    return { x, y, sprint: this.has(this.sprintCode, this.sprintAltCode) || (this.sprintLockEnabled && this.sprintLocked) || this.touch.sprint };
   }
 
-  /** -1 peek left (Alt), +1 peek right (E). Q is tactical now (Warzone). */
+  /** -1 peek left, +1 peek right (bound lean keys; defaults: Alt / E). */
   lean() {
-    return (this.has("KeyE") ? 1 : 0) - (this.has("AltLeft") ? 1 : 0) || this.touch.lean;
+    return (this.has(this.leanRightCode) ? 1 : 0) - (this.has(this.leanLeftCode) ? 1 : 0) || this.touch.lean;
   }
 
-  /** Shift physically held right now (ignores the sprint lock) — for hold-breath while scoped. */
+  /** Sprint key physically held right now (ignores the sprint lock) — for hold-breath while scoped. */
   sprintHeld() {
-    return this.has("ShiftLeft", "ShiftRight");
+    return this.has(this.sprintCode, this.sprintAltCode);
   }
 
   firing() {
-    return this.mouseFire || this.touch.fire || this.has("KeyJ", "Enter", "NumpadEnter");
+    return this.mouseFire || this.touch.fire || this.has(this.fireCode, "KeyJ", "Enter", "NumpadEnter");
   }
 
   aiming() {
-    return this.mouseAim || this.aimToggle || this.has("KeyK");
+    return this.mouseAim || this.aimToggle || this.has(this.aimCode, "KeyK");
   }
 
   reset() {

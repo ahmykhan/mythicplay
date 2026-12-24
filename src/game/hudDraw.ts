@@ -657,8 +657,6 @@ export function drawMinimap(canvas: HTMLCanvasElement, d: MapData, full: boolean
     g.font = `700 ${Math.max(9, w / 42)}px Rajdhani, sans-serif`;
     g.textAlign = "center";
     g.fillStyle = "#fff";
-    g.shadowColor = "#000";
-    g.shadowBlur = 4;
     // DOWNTOWN and OLD FARM labels sit on almost the same latitude — stagger
     // them apart horizontally and vertically so the text can never collide.
     const labelShift: Record<string, [number, number]> = {
@@ -674,10 +672,13 @@ export function drawMinimap(canvas: HTMLCanvasElement, d: MapData, full: boolean
       g.lineWidth = 1.5;
       g.stroke();
       const [lx, ly] = labelShift[p.name] ?? [0, 0];
+      // dark outline pass keeps the dynamically drawn name crisp over terrain
+      g.lineWidth = Math.max(2, w / 220);
+      g.strokeStyle = "rgba(8,10,12,0.92)";
+      g.strokeText(p.name, sx(p.x) + lx, sy(p.z) - p.r * s * 0.55 + ly);
       g.fillStyle = "#fff";
       g.fillText(p.name, sx(p.x) + lx, sy(p.z) - p.r * s * 0.55 + ly);
     }
-    g.shadowBlur = 0;
   }
 
   if (full && d.teamsAlive !== undefined) {
