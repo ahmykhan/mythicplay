@@ -6,7 +6,7 @@ import type { StreakId } from "./killstreaks";
 import type { FriendPresenceState, LethalId, LobbyPlayer, MatchMode, TacticalId, BotDifficulty } from "./types";
 import type { MapId } from "./mapDef";
 
-export type Phase = "auth" | "menu" | "lobby" | "playing" | "paused" | "results";
+export type Phase = "auth" | "menu" | "lobby" | "playing" | "paused" | "results" | "loading";
 
 export interface FeedEntry {
   id: number;
@@ -143,6 +143,9 @@ export interface HudState {
   /* rooms */
   online: "off" | "host" | "guest";
   busy: boolean;
+  /* async map-build overlay (boot + map switches): current step + weighted progress */
+  loadingLabel: string;
+  loadingFrac: number;
   roomCode: string;
   lobby: LobbyPlayer[];
   myId: number;

@@ -295,16 +295,20 @@ export class AudioEngine {
       oggOk = false;
     }
     const loadOne = async (slot: string) => {
-      const ext = LOOP_SLOTS.has(slot) && oggOk ? "ogg" : "mp3";
-      try {
-        const res = await fetch(`${base}${slot}.${ext}`);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const ab = await res.arrayBuffer();
-        const buf = await this.ctx!.decodeAudioData(ab);
-        this.samples.set(slot, buf);
-      } catch {
-        console.warn(`[audio] failed to load sfx/${slot}.${ext}`);
+      const exts = LOOP_SLOTS.has(slot) && oggOk ? ["ogg", "mp3"] : ["mp3"];
+      for (const ext of exts) {
+        try {
+          const res = await fetch(`${base}${slot}.${ext}`);
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const ab = await res.arrayBuffer();
+          const buf = await this.ctx!.decodeAudioData(ab);
+          this.samples.set(slot, buf);
+          return;
+        } catch {
+          // fall through to the next format (loops: ogg, then mp3)
+        }
       }
+      console.warn(`[audio] failed to load sfx/${slot}.${exts[exts.length - 1]}`);
     };
     void (async () => {
       await Promise.all(PRIORITY_SLOTS.map(loadOne));

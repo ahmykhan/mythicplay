@@ -151,6 +151,8 @@ interface PropType {
   matrices: THREE.Matrix4[];
   colors: THREE.Color[];
   mesh: THREE.InstancedMesh | null;
+  /** per-instance (chunk mesh, local slot) built by build(), for zeroInstance after chunking */
+  loc: { mesh: THREE.InstancedMesh; idx: number }[];
 }
 
 /**
@@ -164,7 +166,7 @@ export class InstancedPropRegistry {
 
   registerType(name: string, geometry: THREE.BufferGeometry, material: THREE.Material): void {
     if (this.types.has(name)) return;
-    this.types.set(name, { geometry, material, matrices: [], colors: [], mesh: null });
+    this.types.set(name, { geometry, material, matrices: [], colors: [], mesh: null, loc: [] });
   }
 
   /** Returns the new instance index (for later per-instance edits, e.g. hiding a blown barrel). */
@@ -182,7 +184,11 @@ export class InstancedPropRegistry {
     if (!t || idx < 0 || idx >= t.matrices.length) return;
     const zero = new THREE.Matrix4().makeScale(0, 0, 0);
     t.matrices[idx] = zero;
-    if (t.mesh) {
+    const at = t.loc[idx];
+    if (at) {
+      at.mesh.setMatrixAt(at.idx, zero);
+      at.mesh.instanceMatrix.needsUpdate = true;
+    } else if (t.mesh) {
       t.mesh.setMatrixAt(idx, zero);
       t.mesh.instanceMatrix.needsUpdate = true;
     }
@@ -205,21 +211,37 @@ export class InstancedPropRegistry {
     return this.types.size;
   }
 
-  build(parent: THREE.Object3D): void {
+  build(parent: THREE.Object3D, chunkSize = 180): void {
     for (const t of this.types.values()) {
       if (t.mesh || t.matrices.length === 0) continue;
-      const mesh = new THREE.InstancedMesh(t.geometry, t.material, t.matrices.length);
-      t.matrices.forEach((m, i) => mesh.setMatrixAt(i, m));
-      if (t.colors.length === t.matrices.length) {
-        t.colors.forEach((c, i) => mesh.setColorAt(i, c));
+      // One InstancedMesh per 180 m cell so frustum culling applies per chunk
+      // (a single whole-map pool is submitted every frame regardless of view).
+      const cells = new Map<string, number[]>();
+      t.matrices.forEach((m, i) => {
+        const key = `${Math.floor(m.elements[12] / chunkSize)}|${Math.floor(m.elements[14] / chunkSize)}`;
+        const list = cells.get(key) ?? [];
+        list.push(i);
+        cells.set(key, list);
+      });
+      t.loc = new Array(t.matrices.length);
+      let first: THREE.InstancedMesh | null = null;
+      for (const idxs of cells.values()) {
+        const mesh = new THREE.InstancedMesh(t.geometry, t.material, idxs.length);
+        idxs.forEach((gi, li) => {
+          mesh.setMatrixAt(li, t.matrices[gi]);
+          t.loc[gi] = { mesh, idx: li };
+          if (t.colors.length === t.matrices.length && t.colors[gi]) mesh.setColorAt(li, t.colors[gi]);
+        });
         if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+        mesh.instanceMatrix.needsUpdate = true;
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        mesh.frustumCulled = true;
+        mesh.computeBoundingSphere();
+        parent.add(mesh);
+        first ??= mesh;
       }
-      mesh.instanceMatrix.needsUpdate = true;
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      mesh.frustumCulled = false;
-      t.mesh = mesh;
-      parent.add(mesh);
+      t.mesh = first;
     }
   }
 
@@ -229,6 +251,7 @@ export class InstancedPropRegistry {
       t.geometry.dispose();
       t.material.dispose();
       t.mesh = null;
+      t.loc = [];
     }
     this.types.clear();
   }

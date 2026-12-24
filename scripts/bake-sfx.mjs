@@ -974,7 +974,7 @@ function arenaWin(name) {
 
 function selfReviveLoop(name) {
   const r = mulberry(hashStr(name));
-  const dur = 1.2;
+  const dur = 1.6;
   const xf = 0.3;
   const N = secs(dur + xf);
   const out = new Float32Array(N);
@@ -984,9 +984,9 @@ function selfReviveLoop(name) {
   seg(out, env(lp(w, 1700), { attack: 0.06, tau: 3 }), 0, 0.5);
   seg(out, env(bp(br, 220, 1.1), { attack: 0.04, tau: 2 }), 0, 0.4);
   // heartbeat-pulse tension: twin low thuds per cycle
-  for (const at of [0.08, 0.66]) {
+  for (const at of [0.11, 0.88]) {
     seg(out, flat(sineConst(54, 0.16, { attack: 0.004, tau: 0.07 }), at), at, 0.85);
-    seg(out, flat(sineConst(58, 0.12, { attack: 0.004, tau: 0.06 }), at + 0.16), at + 0.16, 0.55);
+    seg(out, flat(sineConst(58, 0.12, { attack: 0.004, tau: 0.06 }), at + 0.21), at + 0.21, 0.55);
   }
   seg(out, env(bp(w, 3200, 2), { attack: 0.02, tau: 0.5 }), 0.3, 0.16);     // pressurised hiss shimmer
   return normalize(loopXfade(out, dur, xf), -9);
@@ -1613,7 +1613,7 @@ self_revive_loop: () => selfReviveLoop("self_revive_loop"),
   }),
 };
 
-const LOOPS = new Set(["suv_idle", "suv_rev", "atv_loop", "tire_skid", "tire_flat_loop", "low_hp_breath_loop", "fire_loop", "crate_hum", "plane_interior_loop", "plane_exterior_loop", "skydive_wind_loop", "chute_flutter_loop", "zip_motor_loop", "drone_hum_loop", "train_chug_loop", "waterfall_loop", "fountain_loop", "crossing_bell_loop", "thermite_burn_loop"]);
+const LOOPS = new Set(["suv_idle", "suv_rev", "atv_loop", "tire_skid", "tire_flat_loop", "low_hp_breath_loop", "fire_loop", "crate_hum", "plane_interior_loop", "plane_exterior_loop", "skydive_wind_loop", "chute_flutter_loop", "self_revive_loop", "zip_motor_loop", "drone_hum_loop", "train_chug_loop", "waterfall_loop", "fountain_loop", "crossing_bell_loop", "thermite_burn_loop"]);
 const SLOTS = Object.keys(RENDERERS).sort();
 
 /* ------------------------------------------------------------------ output */

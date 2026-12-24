@@ -17,11 +17,29 @@ function GameUI({ game }: { game: Game }) {
       {hud.phase === "auth" && <AuthScreen game={game} hud={hud} />}
       {hud.phase === "menu" && <MainMenu game={game} hud={hud} />}
       {hud.phase === "lobby" && <LobbyScreen game={game} hud={hud} />}
+      {hud.phase === "loading" && <LoadingScreen hud={hud} />}
       {(hud.phase === "paused" || hud.menuOpen) && <PauseMenu game={game} hud={hud} />}
       {hud.phase === "results" && hud.results && <ResultsScreen game={game} hud={hud} results={hud.results} />}
       {!playing && hud.toast && <Toast key={hud.toast.id} toast={hud.toast} />}
       <InvitePrompt game={game} hud={hud} />
     </>
+  );
+}
+
+/** Full-screen overlay while the map build is time-sliced in the background. */
+function LoadingScreen({ hud }: { hud: ReturnType<Game["store"]["get"]> }) {
+  const pct = Math.min(100, Math.max(0, Math.round(hud.loadingFrac * 100)));
+  return (
+    <div className="absolute inset-0 z-50 flex flex-col items-center justify-center gap-4 bg-[#0d1117]/92 p-6 text-center">
+      <div className="font-display text-5xl font-bold">
+        MYTHIC <span className="text-pubg">PLAY</span>
+      </div>
+      <div className="text-sm font-bold tracking-[0.3em] text-white/70">{hud.loadingLabel || "DEPLOYING…"}</div>
+      <div className="h-2.5 w-full max-w-md overflow-hidden rounded bg-white/10">
+        <div className="h-full bg-amber-400 transition-[width] duration-150" style={{ width: `${pct}%` }} />
+      </div>
+      <div className="text-xs font-bold tracking-[0.25em] text-white/40">{pct}%</div>
+    </div>
   );
 }
 
