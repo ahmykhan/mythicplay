@@ -1243,10 +1243,22 @@ export class World {
    */
   private roofProps(cx: number, cz: number, roofY: number, w: number, d: number, tint: number, avoid: { x0: number; x1: number; z0: number; z1: number }[] = []) {
     const rng = mulberry32((((cx * 73856093) | 0) ^ ((cz * 19349663) | 0) ^ 0x5f3759df) >>> 0);
+    // ladder top-out zones stay clear: a prop parked in the landing slot
+    // (inset < ~4 m from the ladder line) wedges the climbing player
+    const inLadderTop = (x: number, z: number) => {
+      for (const l of this.ladders) {
+        const dx = x - l.x, dz = z - l.z;
+        const inw = -(dx * l.nx + dz * l.nz);
+        const lat = Math.abs(dx * l.nz - dz * l.nx);
+        if (inw > -0.8 && inw < 5.3 && lat < 2.4) return true;
+      }
+      return false;
+    };
     const spot = (margin: number): [number, number] => {
       for (let k = 0; k < 24; k++) {
         const x = cx + (rng() - 0.5) * (w - 5);
         const z = cz + (rng() - 0.5) * (d - 5);
+        if (inLadderTop(x, z)) continue;
         if (!avoid.some((r) => x > r.x0 - margin && x < r.x1 + margin && z > r.z0 - margin && z < r.z1 + margin)) return [x, z];
       }
       return [cx, cz];
@@ -1820,6 +1832,7 @@ export class World {
     this.block("metal", cx + 6, roofTop + 0.5, cz + 4, 2.2, 1.0, 1.6, 0x77828b);
     this.block("metal", cx - 4, roofTop + 0.4, cz - 6, 1.6, 0.8, 1.4, 0x77828b);
     // HVAC farm, vent stacks, penthouse and dish (clear of the stairwell holes)
+    this.ladder(cx - W / 2, cz + 9, base - 0.15, roofTop, -1, 0); // before roofProps: keeps props out of the top-out
     this.roofProps(cx, cz, roofTop, W, D, 0xc9977a, [
       { x0: cx - 20.9, x1: cx - 15.2, z0: cz - 14.3, z1: cz - 10.2 },
       { x0: cx + 15.2, x1: cx + 20.9, z0: cz + 10.2, z1: cz + 14.3 },
@@ -1830,8 +1843,6 @@ export class World {
       { x0: cx + 9.2, x1: cx + 10.8, z0: cz - 8.8, z1: cz - 7.2 },
       { x0: cx - 13.2, x1: cx - 10.8, z0: cz + D / 2 - 2.1, z1: cz + D / 2 + 0.2 },
     ]);
-    // external ladder up the west wall to the roof
-    this.ladder(cx - W / 2, cz + 9, base - 0.15, roofTop, -1, 0);
     // entrance canopy, steps, path, flagpole, courtyard hedges
     this.slab(cx, cz - D / 2 - 1.3, fy(0) + 3.05, 9, 2.6, "concrete", 0xa8a294);
     for (const sx of [-4.2, 4.2]) this.block("steel", cx + sx, fy(0) + 1.5, cz - D / 2 - 2.4, 0.22, 3.0, 0.22, 0x8a959e);
@@ -2006,14 +2017,13 @@ export class World {
     }
     this.block("metal", cx + W * 0.22, roofY + 0.5, cz - D * 0.2, 2.4, 1.0, 1.8, 0x77828b);
     this.block("concrete", cx - W * 0.2, roofY + 0.35, cz + D * 0.25, 1.8, 0.7, 1.5, 0x9a958a);
+    this.ladder(cx + W / 2, cz, this.getHeight(cx + W / 2 + 0.4, cz) - 0.1, roofY, 1, 0); // before roofProps
     this.roofProps(cx, cz, roofY, W, D, tint, [
       { x0: cx + hole.x0, x1: cx + hole.x1, z0: cz + hole.z0, z1: cz + hole.z1 },
       { x0: cx + W * 0.22 - 1.2, x1: cx + W * 0.22 + 1.2, z0: cz - D * 0.2 - 0.9, z1: cz - D * 0.2 + 0.9 },
       { x0: cx - W * 0.2 - 0.9, x1: cx - W * 0.2 + 0.9, z0: cz + D * 0.25 - 0.75, z1: cz + D * 0.25 + 0.75 },
       { x0: cx + W * 0.1 - 0.8, x1: cx + W * 0.1 + 0.8, z0: cz - 0.8, z1: cz + 0.8 },
     ]);
-    // external ladder up the east end wall to the roof
-    this.ladder(cx + W / 2, cz, this.getHeight(cx + W / 2 + 0.4, cz) - 0.1, roofY, 1, 0);
     this.dropLoot(cx + W * 0.1, roofY, cz); // rooftop — high tier
     this.footprints.push({ x: cx, z: cz, w: W, d: D, color: tint, house: false });
   }
@@ -2164,13 +2174,12 @@ export class World {
       this.block("metal", cx + w * 0.3 + vx, roofY + 0.75, cz - d * 0.28 + vx * 0.35, 0.5, 1.0, 0.5, 0x707b84);
       this.block("metal", cx + w * 0.3 + vx, roofY + 1.3, cz - d * 0.28 + vx * 0.35, 0.68, 0.1, 0.68, 0x596066);
     }
+    this.ladder(cx + w / 2, cz + d / 4, this.getHeight(cx + w / 2 + 0.4, cz + d / 4) - 0.1, roofY, 1, 0); // before roofProps
     this.roofProps(cx, cz, roofY, w + 0.4, d + 0.4, tint, [
       { x0: cx + w * 0.3 - 0.7, x1: cx + w * 0.3 + 0.7, z0: cz - d * 0.28 - 0.7, z1: cz - d * 0.28 + 0.7 },
       { x0: cx + w * 0.3 - 2.3, x1: cx + w * 0.3 - 1.5, z0: cz - d * 0.28 - 1.0, z1: cz - d * 0.28 + 0.1 },
       { x0: cx + w * 0.3 + 1.4, x1: cx + w * 0.3 + 2.2, z0: cz - d * 0.28 + 0.3, z1: cz - d * 0.28 + 1.0 },
     ]);
-    // external ladder up the east end wall (the roof has no interior stairs)
-    this.ladder(cx + w / 2, cz + d / 4, this.getHeight(cx + w / 2 + 0.4, cz + d / 4) - 0.1, roofY, 1, 0);
     this.dropLoot(cx - w * 0.28, fy(0), cz);
     this.dropLoot(cx + w * 0.3, fy(0), cz);
     this.dropLoot(cx + w * 0.28, fy(1), cz);
@@ -2749,8 +2758,6 @@ export class World {
       plate.rotation.y = Math.PI;
       this.group.add(plate);
     }
-    // exterior ladder up the south wall to the roof
-    this.ladder(cx - W * 0.18, cz - D / 2, this.getHeight(cx - W * 0.18, cz - D / 2 - 0.6) - 0.1, top + 0.25, 0, -1);
     // raised monitor roof: clerestory-glazed central section with a walkable cap
     const monW = W - 6;
     const monD = 5;
@@ -2761,6 +2768,7 @@ export class World {
     this.wallRun(cx - monW / 2 + 0.09, cz, top + 0.25, monTop, "z", monD - 0.36, 0.18, "steel", tint);
     this.wallRun(cx + monW / 2 - 0.09, cz, top + 0.25, monTop, "z", monD - 0.36, 0.18, "steel", tint);
     this.slab(cx, cz, monTop + 0.18, monW + 0.5, monD + 0.5, "steel", 0x6d7880);
+    this.ladder(cx - W * 0.18, cz - D / 2, this.getHeight(cx - W * 0.18, cz - D / 2 - 0.6) - 0.1, top + 0.25, 0, -1); // before roofProps
     this.roofProps(cx, cz, top + 0.25, W + 0.3, D + 0.3, tint, [
       { x0: cx - monW / 2 - 1.2, x1: cx + monW / 2 + 1.2, z0: cz - monD / 2 - 1.2, z1: cz + monD / 2 + 1.2 },
       { x0: cx - monW / 2 - 2.7, x1: cx - monW / 2 - 0.5, z0: cz + 0.1, z1: cz + 2.3 },

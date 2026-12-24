@@ -17,7 +17,7 @@ import type { Pickups } from "./pickups";
 import { ARC_SEGMENTS, simulateArc, type Grenades, type Knives } from "./props";
 import type { LethalId, Nade, Perk, Req } from "./types";
 import { TAU, clamp, damp, lerp, rand, wrapAngle } from "./utils";
-import { WATER_Y, type World } from "./world";
+import { PLAY_RADIUS, WATER_Y, type World } from "./world";
 import { ZIP_GRAB_RANGE, balloonRayHit, zipDirAt, zipNearest, zipPointAt, zipRayHit, type ZipAnchor } from "./ziplines";
 import { AMMO_LOCAL, CAR_LENGTHS, LEVER_BRAKE, LEVER_HORN, collideTrainWalls, fromCarLocal, trainCarLocal, type RailFrame, type TrainRig } from "./train";
 
@@ -496,6 +496,9 @@ export class LocalPlayer {
   private readonly mantleTo = new THREE.Vector3();
   /** ladder climb staging point (just outside the wall face) + active flag */
   private readonly mantleMid = new THREE.Vector3();
+  /** scratch capsule for mantle-landing probes + anti-wedge escape checks */
+  private readonly mantleProbe = new THREE.Vector3();
+  private stuckT = 0;
   private ladderClimb = false;
   private ladderRung = -1;
   private breathT = 0;
@@ -2278,13 +2281,41 @@ export class LocalPlayer {
     // lerping diagonally through it. Only grab it while facing the wall.
     this.ladderClimb = false;
     const lad = sprint ? null : this.d.world.ladderAt(me.pos.x, me.pos.z, me.pos.y);
+    // validate the top-out before committing: a real floor at ladder-top
+    // height, headroom, and a capsule-free landing — deeper insets are
+    // tried first so a cheek wall/parapet/stair hole at the default spot
+    // can never deposit the player inside geometry (the old fixed 0.95 m
+    // landing wedged players into roof structures / dropped them through
+    // visual-only landings)
+    let landInset = -1;
+    let landX = 0, landZ = 0;
     if (lad && -(Math.sin(this.yaw) * lad.nx + Math.cos(this.yaw) * lad.nz) > 0.1) {
+      const w = this.d.world;
+      for (const inset of [0.95, 1.35, 1.75, 2.2, 2.7, 3.3, 4.0]) {
+        let lx = lad.x - lad.nx * inset;
+        let lz = lad.z - lad.nz * inset;
+        // the world-edge clamp would fake a huge probe displacement near the
+        // map border — pre-clamp the candidate so only real embeds register
+        const ld = Math.hypot(lx, lz);
+        if (ld > PLAY_RADIUS) { lx *= PLAY_RADIUS / ld; lz *= PLAY_RADIUS / ld; }
+        const sup = w.supportHeight(lx, lz, lad.y1);
+        if (Math.abs(sup - lad.y1) > 0.4 || !w.hasHeadroom(lx, lz, sup)) continue;
+        const probe = this.mantleProbe.set(lx, sup, lz);
+        w.moveCircle(probe, 0, 0, 0.45, bodyHeight(0));
+        if (Math.hypot(probe.x - lx, probe.z - lz) > 0.06) continue;
+        landInset = inset;
+        landX = lx;
+        landZ = lz;
+        break;
+      }
+    }
+    if (lad && landInset > 0) {
       this.mantleDur = MANTLE_TIME;
       this.mantleDrop = false;
       this.ladderClimb = true;
       this.mantleFrom.copy(me.pos);
       this.mantleMid.set(lad.x + lad.nx * 0.55, lad.y1, lad.z + lad.nz * 0.55);
-      this.mantleTo.set(lad.x - lad.nx * 0.95, lad.y1, lad.z - lad.nz * 0.95);
+      this.mantleTo.set(landX, lad.y1, landZ);
       this.mantleArc = 1.15; // arc clears the parapet while stepping over
       this.ladderRung = -1;
       this.mantleT = clamp((lad.y1 - me.pos.y) / 3.0, 0.6, 5.5); // ~3 m/s climb
@@ -2625,6 +2656,52 @@ export class LocalPlayer {
       }
     }
     if (this.slideT <= 0) me.speed = dt > 0 ? Math.hypot(me.pos.x - px, me.pos.z - pz) / dt : 0;
+    // anti-wedge failsafe: holding into a wall at ~zero speed only matters if
+    // the capsule is actually INSIDE geometry (a mantle-path clip, a vehicle
+    // overlap, a knockback into a too-narrow pocket) — depenetration-probe
+    // and hop to the nearest free, supported spot instead of sealing the
+    // camera inside a mesh forever. Wall-hugging probes clean (~0), so
+    // ordinary cover play never triggers this.
+    if (me.veh < 0 && me.air === GROUND && !me.downed && !f.blocked && this.mantleT <= 0 && this.slideT <= 0) {
+      if (moving > 0.1 && this.grounded && me.speed < 0.4) this.stuckT += dt;
+      else this.stuckT = 0;
+      if (this.stuckT > 0.6) {
+        this.stuckT = 0;
+        const probe = this.mantleProbe;
+        const embeddedAt = (x: number, y: number, z: number) => {
+          probe.set(x, y, z);
+          world.moveCircle(probe, 0, 0, 0.45, bodyHeight(me.stanceT));
+          return Math.hypot(probe.x - x, probe.z - z);
+        };
+        if (embeddedAt(me.pos.x, me.pos.y, me.pos.z) > 0.18) {
+          let placed = false;
+          for (const up of [0.55, 1.05]) {
+            if (placed) break;
+            const sup = world.supportHeight(me.pos.x, me.pos.z, me.pos.y + up);
+            if (Math.abs(sup - (me.pos.y + up)) > 0.45) continue;
+            if (embeddedAt(me.pos.x, sup, me.pos.z) < 0.06 && world.hasHeadroom(me.pos.x, me.pos.z, sup)) {
+              me.pos.set(me.pos.x, sup, me.pos.z);
+              placed = true;
+            }
+          }
+          for (const dist of [0.7, 1.2, 1.9, 2.8]) {
+            if (placed) break;
+            for (let k = 0; k < 8 && !placed; k++) {
+              const ang = (k / 8) * Math.PI * 2;
+              const cx = me.pos.x + Math.sin(ang) * dist;
+              const cz = me.pos.z + Math.cos(ang) * dist;
+              const sup = world.supportHeight(cx, cz, me.pos.y);
+              if (sup < me.pos.y - 1.4 || sup > me.pos.y + 0.7) continue;
+              if (embeddedAt(cx, sup, cz) < 0.06 && world.hasHeadroom(cx, cz, sup)) {
+                me.pos.set(cx, sup, cz);
+                placed = true;
+              }
+            }
+          }
+          if (placed) { this.velX = 0; this.velZ = 0; this.vy = 0; }
+        }
+      }
+    }
     me.mx = moving > 0.05 ? move.x / moving : 0;
     me.mz = moving > 0.05 ? move.y / moving : 1;
     me.yaw = this.yaw;
