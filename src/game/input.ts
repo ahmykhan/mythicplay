@@ -1,7 +1,7 @@
 export type Action =
   | "reload" | "jump" | "crouch" | "prone" | "heal" | "lethal" | "tactical" | "use" | "plate" | "melee" | "inventory" | "ping"
   | "slot1" | "slot2" | "slot3" | "slot4" | "next" | "prev" | "pause" | "map" | "inspect" | "stim" | "uav" | "voiceChannel" | "streak"
-  | "seat1" | "seat2" | "seat3" | "seat4" | "trophy" | "vehicle" | "buy" | "buy7" | "buy8" | "buy9" | "mute" | "field" | "perf" | "opticToggle";
+  | "seat1" | "seat2" | "seat3" | "seat4" | "trophy" | "vehicle" | "buy" | "buy7" | "buy8" | "buy9" | "mute" | "field" | "perf" | "perfAudit" | "opticToggle";
 
 const KEY_ACTIONS: Record<string, Action> = {
   KeyR: "reload",
@@ -202,6 +202,11 @@ export class Input {
       if ((e.code === "ControlLeft" || e.code === "ControlRight") && !e.repeat) {
         this.queue.add("prone");
       }
+      return;
+    }
+    if (e.code === "F3" && e.shiftKey) {
+      e.preventDefault();
+      if (!e.repeat) this.queue.add("perfAudit");
       return;
     }
     // Alt = hold to peek left (lean reads the held set); ping is middle

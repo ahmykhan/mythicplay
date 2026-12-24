@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { OPTICS, type EnemyKind, type MagSlot, type MuzzleSlot, type OpticId, type WeaponId } from "./config";
+import { cacheSharedGeometry, getSharedGeometry, markSharedGeometry } from "./geometryCache";
 import * as Tex from "./textures";
 
 export type V3 = [number, number, number];
@@ -663,6 +664,7 @@ export function gunGeometry(id: WeaponId, optic: OpticId = "iron", bare = false,
     if (gp) extras.push(box(0.056, 0.1, 0.072, 0x8a7a5c, gp, [0.3, 0, 0]));
   }
   if (extras.length) g = merge([g, ...extras]);
+  markSharedGeometry(g);
   gunCache.set(key, g);
   return g;
 }
@@ -922,6 +924,7 @@ export function gunParts(id: WeaponId, optic: OpticId): WeaponParts {
     default:
       parts = {};
   }
+  for (const part of Object.values(parts)) if (part) markSharedGeometry(part.geo);
   partsCache.set(key, parts);
   return parts;
 }
@@ -977,6 +980,9 @@ export function buildOptic(id: WeaponId, optic: OpticId, reticleStyle = 0, dotCo
     return out;
   }
   const built = buildOpticUncached(id, optic, reticleStyle, dotColor);
+  built.group.traverse((object) => {
+    if (object instanceof THREE.Mesh) markSharedGeometry(object.geometry);
+  });
   opticCache.set(key, built);
   return built;
 }
@@ -1302,6 +1308,8 @@ export function createParachute(color = 0x77804f, alt = 0x3c4a32, wing = true) {
       }
       parts = { canopy, lines: new THREE.BufferGeometry().setFromPoints(pts) };
     }
+    markSharedGeometry(parts.canopy);
+    markSharedGeometry(parts.lines);
     chuteCache.set(key, parts);
   }
   const group = new THREE.Group();
@@ -1536,6 +1544,7 @@ export const LOOT_COLORS: Record<LootType, number> = { ammo: 0xf2b41e, medkit: 0
 
 const lootCache = new Map<LootType, Geo>();
 const ringGeometry = new THREE.RingGeometry(0.46, 0.6, 28);
+markSharedGeometry(ringGeometry);
 const ringMaterials = new Map<LootType, THREE.MeshBasicMaterial>();
 /** First-person stim syringe (right-hand viewmodel jab animation), parented to the camera. */
 export function createStimViewmodel() {
@@ -1587,7 +1596,7 @@ export function knifeGeometry(): Geo {
     wraps.push(paint(place(new THREE.TorusGeometry(0.0175, 0.0028, 6, 12), [0, 0, -0.062 + i * 0.021]), 0x241a10));
   }
   const pommel = paint(place(new THREE.TorusGeometry(0.019, 0.0042, 6, 14), [0, 0, -0.095], [0, Math.PI / 2, 0]), ringMetal);
-  knifeGeoCache = merge([blade, tip, fuller, guard, grip, ...wraps, pommel]);
+  knifeGeoCache = markSharedGeometry(merge([blade, tip, fuller, guard, grip, ...wraps, pommel]));
   return knifeGeoCache;
 }
 
@@ -2035,6 +2044,7 @@ export function createLoot(type: LootType) {
         box(0.14, 0.14, 0.08, 0x2a3a4e, [0.1, 0.26, 0.13]),
       ]);
     }
+    markSharedGeometry(geo);
     lootCache.set(type, geo);
   }
   const group = new THREE.Group();
@@ -2427,9 +2437,12 @@ export function tuftGeo(): Geo {
 
 function vehicleWheel(r: number, w: number) {
   const spin = new THREE.Group();
-  const tyre = paint(new THREE.CylinderGeometry(r, r, w, 14).rotateZ(Math.PI / 2), 0x171717);
-  const hub = paint(new THREE.CylinderGeometry(r * 0.45, r * 0.45, w + 0.03, 8).rotateZ(Math.PI / 2), 0x8f8f8a);
-  const mesh = new THREE.Mesh(merge([tyre, hub]), characterMaterial);
+  const geometry = getSharedGeometry(`models:vehicle-wheel:${r}:${w}`, () => {
+    const tyre = paint(new THREE.CylinderGeometry(r, r, w, 14).rotateZ(Math.PI / 2), 0x171717);
+    const hub = paint(new THREE.CylinderGeometry(r * 0.45, r * 0.45, w + 0.03, 8).rotateZ(Math.PI / 2), 0x8f8f8a);
+    return merge([tyre, hub]);
+  });
+  const mesh = new THREE.Mesh(geometry, characterMaterial);
   mesh.castShadow = true;
   spin.add(mesh);
   return spin;
@@ -2455,8 +2468,7 @@ export function createATV() {
   const paintJob = 0x9a8548; // desert tan
   const dark = 0x2c2c28;
   const mat = characterMaterial.clone();
-  const body = new THREE.Mesh(
-    merge([
+  const bodyGeo = cacheSharedGeometry("models:vehicle:atv-body", merge([
       box(1.02, 0.09, 1.35, dark, [0, 0.4, 0]), // floorboards
       box(0.8, 0.4, 0.75, paintJob, [0, 0.72, 0.6], [-0.15, 0, 0]), // front cowl
       box(0.72, 0.05, 0.42, dark, [0, 0.94, 0.92]), // front rack
@@ -2473,9 +2485,8 @@ export function createATV() {
       box(0.08, 0.3, 0.08, dark, [-0.3, 0.62, 1.1]),
       box(0.08, 0.3, 0.08, dark, [0.3, 0.62, 1.1]),
       cyl(0.04, 0.05, 0.45, 0x8a8a8a, [0.3, 0.55, -1.05], [Math.PI / 2, 0, 0], 8), // exhaust
-    ]),
-    mat,
-  );
+    ]));
+  const body = new THREE.Mesh(bodyGeo, mat);
   const group = new THREE.Group();
   group.add(body);
   const spin: THREE.Group[] = [];
@@ -2505,14 +2516,14 @@ export function createATV() {
   // handlebar yaws with the steering, like the front wheels
   const bars = new THREE.Group();
   bars.position.set(0, 0.98, 0.5);
-  const stem = new THREE.Mesh(paint(new THREE.CylinderGeometry(0.035, 0.035, 0.42, 8), dark), mat);
+  const stem = new THREE.Mesh(cacheSharedGeometry("models:vehicle:atv-stem", paint(new THREE.CylinderGeometry(0.035, 0.035, 0.42, 8), dark)), mat);
   stem.position.set(0, 0.05, 0.02);
   stem.rotation.x = 0.3;
-  const bar = new THREE.Mesh(paint(new THREE.BoxGeometry(0.66, 0.05, 0.05), dark), mat);
+  const bar = new THREE.Mesh(cacheSharedGeometry("models:vehicle:atv-bar", paint(new THREE.BoxGeometry(0.66, 0.05, 0.05), dark)), mat);
   bar.position.set(0, 0.2, -0.05);
   bars.add(stem, bar);
   for (const sx of [-0.33, 0.33] as const) {
-    const grip = new THREE.Mesh(paint(new THREE.BoxGeometry(0.14, 0.06, 0.06), 0x171717), mat);
+    const grip = new THREE.Mesh(cacheSharedGeometry("models:vehicle:atv-grip", paint(new THREE.BoxGeometry(0.14, 0.06, 0.06), 0x171717)), mat);
     grip.position.set(sx, 0.2, -0.05);
     bars.add(grip);
   }
@@ -2563,7 +2574,7 @@ export function createSUV() {
     box(0.16, 0.1, 0.04, dark, [1.02, 1.32, 1.15]),
     cyl(0.045, 0.045, 0.3, 0x8a8a8a, [-0.7, 0.32, -2.25], [Math.PI / 2, 0, 0], 8), // exhaust
   ];
-  const body = new THREE.Mesh(merge(parts), mat);
+  const body = new THREE.Mesh(cacheSharedGeometry("models:vehicle:suv-body", merge(parts)), mat);
   const group = new THREE.Group();
   group.add(body);
   const spin: THREE.Group[] = [];
@@ -2589,7 +2600,7 @@ export function createSUV() {
     spin.push(w);
   }
   // rear-mounted spare
-  const spare = new THREE.Mesh(paint(new THREE.CylinderGeometry(0.4, 0.4, 0.24, 14).rotateX(Math.PI / 2), 0x171717), mat);
+  const spare = new THREE.Mesh(cacheSharedGeometry("models:vehicle:suv-spare", paint(new THREE.CylinderGeometry(0.4, 0.4, 0.24, 14).rotateX(Math.PI / 2), 0x171717)), mat);
   spare.position.set(0, 0.95, -2.32);
   group.add(spare);
   return vehicleFinish(group, spin, steer, squash);

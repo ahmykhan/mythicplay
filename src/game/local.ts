@@ -7,6 +7,7 @@ import { MAX_ARMOR, MOVE, OPTICS, OPTIC_ORDER, PLATE_ARMOR, WEAPONS, ATTACHMENT_
 import type { Effects } from "./effects";
 import { gunSkinGeometry, type OutfitDef } from "./cosmetics";
 import { box, buildOptic, createBinoculars, createBioScanner, createKnifeHandViewmodel, createSignalCanister, createStimViewmodel, gunParts, merge, MUZZLE_Z, type BioScanner, type GunPart } from "./models";
+import { isSharedGeometry } from "./geometryCache";
 import { AIRSPACE_CD, BINOC_RANGE, type StreakId } from "./killstreaks";
 import { FIELD_KILL_CREDIT, FIELD_RECHARGE, SILENT_STEP_DUR, type FieldKind } from "./fieldUpgrades";
 import type { Action, Input } from "./input";
@@ -741,7 +742,7 @@ export class LocalPlayer {
       this.opticGroup.traverse((o) => {
         const m = o as THREE.Mesh;
         if (!m.isMesh) return;
-        m.geometry.dispose();
+        if (!isSharedGeometry(m.geometry)) m.geometry.dispose();
         (m.material as THREE.Material).dispose();
       });
       this.opticGroup = null;
@@ -929,7 +930,7 @@ export class LocalPlayer {
       g.traverse((o) => {
         const mesh = o as THREE.Mesh;
         if (!mesh.isMesh) return;
-        mesh.geometry.dispose();
+        if (!isSharedGeometry(mesh.geometry)) mesh.geometry.dispose();
         const mat = mesh.material as THREE.Material | THREE.Material[];
         (Array.isArray(mat) ? mat : [mat]).forEach((m) => {
           (m as THREE.MeshBasicMaterial).map?.dispose(); // frees the scanner OLED CanvasTexture etc.
@@ -941,7 +942,7 @@ export class LocalPlayer {
       const mesh = o as THREE.Mesh;
       if (!mesh.isMesh) return;
       // the view gun's geometry comes from the shared cache in models.ts — never dispose it
-      if (mesh !== this.viewBody) mesh.geometry.dispose();
+      if (mesh !== this.viewBody && !isSharedGeometry(mesh.geometry)) mesh.geometry.dispose();
       const mat = mesh.material as THREE.Material | THREE.Material[];
       (Array.isArray(mat) ? mat : [mat]).forEach((m) => {
         (m as THREE.MeshBasicMaterial).map?.dispose();
