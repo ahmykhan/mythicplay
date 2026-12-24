@@ -6,6 +6,7 @@ import { pickBotWeapon } from "./bot";
 import { ATTACHMENT_OPTIC, BUY_MENU, BUY_PRICES, BUY_STATIONS, MAX_ARMOR, OPTICS, TROPHY_RADIUS, WEAPONS, getLevel, getOnlineConfig, WEAPON_ORDER, type BuyItemId, type EnemyKind, type LevelConfig, type MagSlot, type MuzzleSlot, type OpticSlot, type WeaponId } from "./config";
 import { gunSkinById, isGunSkinOwned, isOutfitOwned, outfitById } from "./cosmetics";
 import { Effects } from "./effects";
+import { ThermalPass } from "./thermal";
 import { flightYaw, jumpWindow, makeFlight, planeAt } from "./flight";
 import { InfilDirector } from "./infil";
 import { friendKey, friendTag, PresenceService, roomInviteLink, type FriendEntry } from "./friends";
@@ -123,6 +124,7 @@ export class Game {
   private readonly camera = new THREE.PerspectiveCamera(62, 1, 0.05, 2200);
   private readonly world: World;
   private readonly effects: Effects;
+  private readonly thermal: ThermalPass;
   private readonly zone: Zone;
   private readonly pickups: Pickups;
   private readonly grenades: Grenades;
@@ -288,6 +290,7 @@ export class Game {
 
     this.world = new World(this.scene);
     this.effects = new Effects(this.scene, (x, z) => this.world.getHeight(x, z));
+    this.thermal = new ThermalPass(this.renderer, this.scene, this.camera, this.effects);
     this.zone = new Zone(this.scene);
     this.zone.setPois(this.world.pois);
     this.pickups = new Pickups(this.scene, this.world, this.effects);
@@ -1392,6 +1395,7 @@ export class Game {
 
   private updateContracts(dt: number) {
     for (const r of this.radios) {
+      r.beacon.visible = (this.local?.adsK ?? 0) <= 0.25;
       (r.beacon.material as THREE.MeshBasicMaterial).opacity = 0.55 + 0.4 * Math.sin(this.mt * 3 + r.phase);
     }
     if (this.uplink) {
@@ -2597,7 +2601,14 @@ export class Game {
     this.raf = requestAnimationFrame(this.frame);
     const dt = this.advance(now);
     const t0 = performance.now();
-    this.renderer.render(this.scene, this.camera);
+    this.pickups.setMarkersVisible((this.local?.adsK ?? 0) <= 0.25);
+    if (this.local?.thermalActive) {
+      const l = this.local;
+      this.thermal.renderFrame(l.me, this.actors, this.vehicles, l.thermalPal, l.thermalScreenMesh);
+    } else {
+      this.thermal.clearScreen();
+      this.renderer.render(this.scene, this.camera);
+    }
     const renderMs = performance.now() - t0;
     this.adaptResolution(dt);
     // F3 perf readout: smoothed, written 4x/s straight to the DOM node
@@ -3273,14 +3284,15 @@ export class Game {
     }
   }
 
-  /** Thermal-optic heat silhouettes (enemies, hot vehicles, burning wrecks) —
-   *  drawn through smoke; PHANTOM signatures render dim cool grey. */
+  /** Pulse Scan wall-reveal silhouettes ONLY — drawn through walls by design
+   *  (the grenade's one job). Thermal optics no longer use this canvas: they
+   *  render through the depth-tested FLIR pass in thermal.ts. */
   private drawThermalOverlay() {
     const canvas = this.overlay.thermal;
     const local = this.local;
     if (!canvas || !local) return;
     const anyReveal = this.actors.some((a) => a.revealedUntil > this.mt && a.id !== me.id);
-    if (!local.thermalActive && !anyReveal) {
+    if (!anyReveal) {
       const g = canvas.getContext("2d");
       if (g && canvas.width > 0) { g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, canvas.width, canvas.height); }
       return;
@@ -3300,7 +3312,7 @@ export class Game {
     for (const a of this.actors) {
       if (!a.alive || a.id === me.id || a.team === me.team || a.air === PLANE) continue;
       const revealed = a.revealedUntil > this.mt;
-      if (!local.thermalActive && !revealed) continue;
+      if (!revealed) continue;
       if (revealed && a.perk3 === "phantom") continue; // PHANTOM stays hidden from Pulse Scan
       const dim = a.perk3 === "phantom";
       push(a.pos.x, a.pos.y + (a.stance === 2 ? 0.55 : 1.05), a.pos.z, a.stance === 2 ? 1.1 : 1.8, "person", dim, dim ? 0.25 : 1);
@@ -3312,7 +3324,7 @@ export class Game {
       push(veh.pos.x, veh.pos.y + 0.9, veh.pos.z, 1.9, "vehicle", false, hot);
       if (burning) push(veh.pos.x, veh.pos.y + 1.4, veh.pos.z, 1.5, "fire", false, 1);
     }
-    drawThermal(canvas, targets, local.thermalActive ? local.thermalPal : 0, this.mt);
+    drawThermal(canvas, targets, 0, this.mt);
   }
 
   /** Name tags for team-mates only. */
@@ -3337,6 +3349,11 @@ export class Game {
       const show = mates.includes(a) && a.air !== PLANE && v.z < 1;
       el.style.display = show ? "block" : "none";
       if (!show) continue;
+      // ADS hygiene: never inside a scope; faded when aiming or near the crosshair centre
+      const px = ((v.x + 1) / 2) * w, py = ((1 - v.y) / 2) * h;
+      const centreDist = Math.hypot(px - w / 2, py - h / 2);
+      const adsK = this.local?.adsK ?? 0;
+      el.style.opacity = this.local?.scoped ? "0" : centreDist < 140 ? "0.08" : adsK > 0.25 ? "0.15" : "1";
       el.textContent = a.downed
         ? `✚ ${a.name} — DOWNED ${Math.max(0, Math.round(a.downedHp))} HP`
         : `▼ ${a.name} ${Math.round(dist)}m`;
@@ -3357,7 +3374,7 @@ export class Game {
       root.appendChild(el);
     }
     const p = local.pingState;
-    if (!p) { el.style.display = "none"; return; }
+    if (!p || local.scoped) { el.style.display = "none"; return; }
     const v = new THREE.Vector3().copy(p.pos);
     const dist = v.distanceTo(this.camera.position);
     v.project(this.camera);

@@ -925,6 +925,16 @@ export class Pickups {
     if (this.desigMortarDisc) this.desigMortarDisc.visible = false;
   }
 
+  /** ADS marker hygiene: crate beacons/icons + buy-station beacons off while aiming. */
+  setMarkersVisible(v: boolean) {
+    for (const c of this.crates) {
+      const on = v && !c.open;
+      c.beacon.visible = on;
+      c.icon.visible = on;
+    }
+    for (const b of this.stationBeacons) b.visible = v;
+  }
+
   /** Live streak icons for the minimap / big map: 0 = jet, 1 = mortar, 2 = loadout crate. */
   streakMapIcons(mt: number): { kind: number; x: number; z: number; yaw: number }[] {
     const out: { kind: number; x: number; z: number; yaw: number }[] = [];

@@ -62,6 +62,25 @@ export class Effects {
   private readonly glints: { sprite: THREE.Sprite; mat: THREE.SpriteMaterial }[] = [];
   private readonly scorches: { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; fadeAt: number }[] = [];
   private nextScorch = 0;
+  /**
+   * Thermal render-pass staging: 0 = normal, 1 = cold pass (smoke, flashes,
+   * flames and glints hidden so nothing sprite-based occludes or breaks
+   * under the override material), 2 = heat pass (smoke stays hidden so
+   * thermal cuts through it; flashes/flames join layer 1 and render hot).
+   */
+  setThermalStage(stage: 0 | 1 | 2) {
+    for (const p of this.puffs) p.sprite.visible = stage === 0;
+    for (const g of this.glints) g.sprite.visible = stage === 0;
+    for (const f of this.flashes) {
+      f.sprite.visible = stage !== 1;
+      if (stage === 2) f.sprite.layers.enable(1);
+    }
+    for (const f of this.flames) {
+      f.visible = stage !== 1;
+      if (stage === 2) f.layers.enable(1);
+    }
+  }
+
   /** live molotov fire zones (read by the audio fire-loop driver) */
   readonly fires: { x: number; y: number; z: number; until: number; born: number }[] = [];
   private readonly fireTimers: { nextSmoke: number }[] = [];

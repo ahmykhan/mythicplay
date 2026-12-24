@@ -199,6 +199,8 @@ function solve(root: THREE.Vector3, target: THREE.Vector3, a: number, b: number,
 
 export class Soldier {
   readonly root = new THREE.Group();
+  /** the held-weapon mesh (FLIR pass shades it cooler than the body) */
+  get gunMesh(): THREE.Mesh { return this.gun; }
   readonly muzzle = new THREE.Object3D();
   private readonly spine = new THREE.Group();
   private readonly neck = new THREE.Group();

@@ -143,9 +143,10 @@ check(`all ${builds} legal weapon/optic mounts build (anchors finite, nothing be
   check("drop dot lands inside the lens at 250m and grows with range", frac > 0.05 && frac < 0.9 && frac * 2 < (Math.tan(dropM(450) / 450) / Math.tan(THREE.MathUtils.degToRad(OPTICS.ballistic.fov) / 2)) * 12, `lens fraction=${frac.toFixed(3)}`);
 }
 
-// 8. scope modes: 2d-overlay optics hide the gun; 3d/hybrid stay visible
-check("overlay set = vkl/atherm/avar/ballistic",
-  OPTIC_ORDER.filter((id) => OPTICS[id].scopeMode === "2d_overlay").join(",") === "vkl,atherm,avar,ballistic");
+// 8. scope modes: 2d-overlay magnified optics hide the gun; canted/flip get
+// the overlay only in their magnified modes (mode-conditional in local.ts)
+check("overlay set = eagle/vkl/atherm/avar/ballistic",
+  OPTIC_ORDER.filter((id) => OPTICS[id].scopeMode === "2d_overlay").join(",") === "eagle,vkl,atherm,avar,ballistic");
 // both zoom stages are high-power (>=6x): equal 0.44vh-radius glass per spec
 check("avar zoom pair sane (6x->17deg, 11x->9.5deg)", OPTICS.avar.fov === 17 && OPTICS.avar.fovAlt === 9.5 && (OPTICS.avar.lensAlt ?? 99) <= OPTICS.avar.lens);
 
