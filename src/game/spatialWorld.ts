@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { isSharedGeometry } from "./geometryCache";
 
 /**
  * Spatial performance engine for large maps (KRASNOV VALLEY, 1200×1200 m):
@@ -248,7 +249,7 @@ export class InstancedPropRegistry {
   /** Release the registry-owned geometries/materials (meshes live in the world group). */
   dispose(): void {
     for (const t of this.types.values()) {
-      t.geometry.dispose();
+      if (!isSharedGeometry(t.geometry)) t.geometry.dispose();
       t.material.dispose();
       t.mesh = null;
       t.loc = [];
@@ -266,13 +267,13 @@ export class InstancedPropRegistry {
 export function disposeObject(root: THREE.Object3D): void {
   root.traverse((o) => {
     if (o instanceof THREE.InstancedMesh) {
-      o.geometry?.dispose();
+      if (o.geometry && !isSharedGeometry(o.geometry)) o.geometry.dispose();
       const mat = o.material as THREE.Material | THREE.Material[];
       if (Array.isArray(mat)) for (const m of mat) m.dispose();
       else mat?.dispose();
       o.dispose();
     } else if (o instanceof THREE.Mesh) {
-      o.geometry?.dispose();
+      if (o.geometry && !isSharedGeometry(o.geometry)) o.geometry.dispose();
       const mat = o.material as THREE.Material | THREE.Material[];
       if (Array.isArray(mat)) for (const m of mat) m.dispose();
       else mat?.dispose();

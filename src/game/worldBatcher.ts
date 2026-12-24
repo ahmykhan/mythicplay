@@ -1,9 +1,10 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import { isSharedGeometry } from "./geometryCache";
 
 /**
  * Static-world batcher: folds every static, non-interactive mesh under the
- * world root into merged chunk meshes keyed by (180 m grid cell, material,
+ * world root into merged chunk meshes keyed by (480 m grid cell, material,
  * interior flag). Interior chunks are returned separately so the caller can
  * hide them beyond 95 m. Dynamic content (doors, elevators, glass pools,
  * the train, vehicles, pickups) is skipped via `userData.dynamic` /
@@ -75,7 +76,7 @@ export interface BatchJob {
  * merge work never freezes the page. batchStaticWorld() below is the
  * run-to-completion convenience wrapper used by synchronous builds.
  */
-export function createBatchJob(root: THREE.Object3D, chunkSize = 180): BatchJob {
+export function createBatchJob(root: THREE.Object3D, chunkSize = 480): BatchJob {
   const result: BatchResult = { interior: [], exterior: [], merged: 0 };
   const buckets = new Map<string, Bucket>();
   const geoOwners = new Map<THREE.BufferGeometry, THREE.Object3D[]>();
@@ -291,7 +292,7 @@ export function createBatchJob(root: THREE.Object3D, chunkSize = 180): BatchJob 
       if (o instanceof THREE.Mesh || o instanceof THREE.InstancedMesh) batched.delete(o);
     });
     for (const [geo, owners] of geoOwners) {
-      if (owners.every((o) => batched.has(o))) geo.dispose();
+      if (owners.every((o) => batched.has(o)) && !isSharedGeometry(geo)) geo.dispose();
     }
   };
 
@@ -341,7 +342,7 @@ export function createBatchJob(root: THREE.Object3D, chunkSize = 180): BatchJob 
   };
 }
 
-export function batchStaticWorld(root: THREE.Object3D, chunkSize = 180): BatchResult {
+export function batchStaticWorld(root: THREE.Object3D, chunkSize = 480): BatchResult {
   const job = createBatchJob(root, chunkSize);
   job.step(Infinity);
   return job.result;
@@ -395,4 +396,95 @@ export function logPerfAudit(root: THREE.Object3D): void {
     `[PERF AUDIT] meshes=${meshes} instanced=${instanced} points=${points} casters=${casters} tris=${Math.round(tris)} GEO=${geos.size} TEX=${texs.size}`,
   );
   for (const [k, v] of top) console.log(`[PERF AUDIT]   ${k} calls=${v.calls} tris=${Math.round(v.tris)}`);
+}
+
+const _perfProjection = new THREE.Matrix4();
+const _perfFrustum = new THREE.Frustum();
+const _perfSphere = new THREE.Sphere();
+
+/** One-shot live scene report for the ten largest visible draw/triangle sources. */
+export function logLivePerfAudit(scene: THREE.Scene, camera: THREE.Camera, renderer: THREE.WebGLRenderer): void {
+  scene.updateMatrixWorld(true);
+  camera.updateMatrixWorld(true);
+  _perfProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+  _perfFrustum.setFromProjectionMatrix(_perfProjection);
+
+  const geometries = new Set<THREE.BufferGeometry>();
+  const textures = new Set<THREE.Texture>();
+  const offenders: { name: string; calls: number; triangles: number }[] = [];
+  let meshes = 0, instanced = 0, casters = 0;
+
+  const addMaterialTextures = (material: THREE.Material | THREE.Material[]) => {
+    for (const mat of Array.isArray(material) ? material : [material]) {
+      for (const value of Object.values(mat)) if (value instanceof THREE.Texture) textures.add(value);
+    }
+  };
+  const visit = (object: THREE.Object3D, parentVisible: boolean) => {
+    if (!parentVisible || !object.visible) return;
+    if (object instanceof THREE.Mesh) {
+      meshes++;
+      if (object instanceof THREE.InstancedMesh) instanced++;
+      if (object.castShadow) casters++;
+      geometries.add(object.geometry);
+      addMaterialTextures(object.material);
+
+      const geometry = object.geometry;
+      const position = geometry.getAttribute("position");
+      const total = geometry.index?.count ?? position?.count ?? 0;
+      const drawStart = Math.max(0, geometry.drawRange.start);
+      const drawEnd = Math.min(total, Number.isFinite(geometry.drawRange.count) ? drawStart + geometry.drawRange.count : total);
+      let triangles = 0;
+      let calls = 0;
+      const materials = Array.isArray(object.material) ? object.material : [object.material];
+      if (Array.isArray(object.material)) {
+        for (const group of geometry.groups) {
+          const material = materials[group.materialIndex];
+          const start = Math.max(drawStart, group.start);
+          const end = Math.min(drawEnd, group.start + group.count);
+          if (material?.visible && end > start) {
+            calls++;
+            triangles += Math.floor((end - start) / 3);
+          }
+        }
+      } else if (object.material.visible && drawEnd > drawStart) {
+        calls = 1;
+        triangles = Math.floor((drawEnd - drawStart) / 3);
+      }
+      if (object instanceof THREE.InstancedMesh) triangles *= object.count;
+
+      let inFrustum = !object.frustumCulled;
+      if (!inFrustum) {
+        if (object instanceof THREE.InstancedMesh) {
+          object.computeBoundingSphere();
+          if (object.boundingSphere) _perfSphere.copy(object.boundingSphere).applyMatrix4(object.matrixWorld);
+          else inFrustum = true;
+        } else {
+          if (!geometry.boundingSphere) geometry.computeBoundingSphere();
+          if (geometry.boundingSphere) _perfSphere.copy(geometry.boundingSphere).applyMatrix4(object.matrixWorld);
+          else inFrustum = true;
+        }
+        if (!inFrustum) inFrustum = _perfFrustum.intersectsSphere(_perfSphere);
+      }
+      if (inFrustum && calls > 0) {
+        offenders.push({
+          name: object.name || `${object.type}:${geometry.type}:${object.uuid.slice(0, 8)}`,
+          calls,
+          triangles,
+        });
+      }
+    }
+    for (const child of object.children) visit(child, true);
+  };
+  visit(scene, true);
+
+  offenders.sort((a, b) => b.calls - a.calls || b.triangles - a.triangles);
+  const gpu = renderer.info.memory;
+  console.log(
+    `[PERF] Mesh=${meshes} InstancedMesh=${instanced} castShadow=${casters} ` +
+    `GEO=${geometries.size} (GPU ${gpu.geometries}) TEX=${textures.size} (GPU ${gpu.textures})`,
+  );
+  console.log("[PERF] Top 10 objects in camera frustum (draw calls, triangles):");
+  for (const item of offenders.slice(0, 10)) {
+    console.log(`[PERF] ${item.name} calls=${item.calls} tris=${Math.round(item.triangles)}`);
+  }
 }

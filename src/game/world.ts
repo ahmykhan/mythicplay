@@ -9,6 +9,7 @@ import {
   birchGeo, bushGeo, rockGeo, tuftGeo,
 } from "./models";
 import * as Tex from "./textures";
+import { cacheSharedGeometry, getSharedGeometry } from "./geometryCache";
 import { buildZiplines, type BalloonState, type ZipAnchor } from "./ziplines";
 import { buildRailWorld, railMapPoints, raycastTrainCars, RailPath, STATION_POS, type TrainSim } from "./train";
 import { TAU, clamp, damp, fbm, hash2, lerp, mulberry32, pick, smoothstep } from "./utils";
@@ -196,7 +197,7 @@ function doorSlabGeometry(steel: boolean, cracked: boolean, w: number, h: number
       );
     }
   }
-  g = merge(parts);
+  g = cacheSharedGeometry(`world:door:${key}`, merge(parts));
   doorGeoCache.set(key, g);
   return g;
 }
@@ -473,6 +474,7 @@ export class World {
   private readonly heights: Float32Array;
   private readonly mask: Uint8Array;
   private readonly buckets = new Map<string, THREE.BufferGeometry[]>();
+  private readonly poiFlushBuckets = new Map<string, { geos: THREE.BufferGeometry[]; materials: THREE.Material[] }>();
   private readonly glassGeo = new THREE.PlaneGeometry(1, 1);
   private glassCellPools = new Map<string, {
     intact: THREE.InstancedMesh;
@@ -3301,9 +3303,9 @@ export class World {
     if (this.mapId === "krasnov_valley") {
       return [
         step("SURVEYING KRASNOV VALLEY", () => {
-          this.propRegistry.registerType("container", new THREE.BoxGeometry(6.06, 2.59, 2.44), new THREE.MeshLambertMaterial({ color: 0xffffff }));
-          this.propRegistry.registerType("guardPost", new THREE.BoxGeometry(0.18, 0.75, 0.18), new THREE.MeshLambertMaterial({ color: 0x848c92 }));
-          this.propRegistry.registerType("dash", new THREE.BoxGeometry(0.34, 0.06, 2.6), new THREE.MeshLambertMaterial({ color: 0xdcd8cc }));
+          this.propRegistry.registerType("container", getSharedGeometry("world:dressing:container", () => new THREE.BoxGeometry(6.06, 2.59, 2.44)), new THREE.MeshLambertMaterial({ color: 0xffffff }));
+          this.propRegistry.registerType("guardPost", getSharedGeometry("world:dressing:guard-post", () => new THREE.BoxGeometry(0.18, 0.75, 0.18)), new THREE.MeshLambertMaterial({ color: 0x848c92 }));
+          this.propRegistry.registerType("dash", getSharedGeometry("world:dressing:dash", () => new THREE.BoxGeometry(0.34, 0.06, 2.6)), new THREE.MeshLambertMaterial({ color: 0xdcd8cc }));
         }, 30),
         ...this.dressingTypeSteps(),
         step("BUILDING HYDRO DAM", () => this.kvDam(poi("HYDRO DAM")), 200),
@@ -3827,21 +3829,51 @@ export class World {
 
   private flushOneBucket(key: string, list: THREE.BufferGeometry[], maps: Record<string, THREE.Texture>) {
     const [name, chunk, tier] = key.split("|");
-    const mesh = new THREE.Mesh(
-      merge(list),
-      new THREE.MeshLambertMaterial({ vertexColors: true, ...(maps[name] ? { map: maps[name] } : {}) }),
-    );
+    const geometry = merge(list);
+    const material = new THREE.MeshLambertMaterial({ vertexColors: true, ...(maps[name] ? { map: maps[name] } : {}) });
+    if (this.mapId === "krasnov_valley" && chunk) {
+      const key = `${chunk}|${tier}`;
+      let bucket = this.poiFlushBuckets.get(key);
+      if (!bucket) {
+        bucket = { geos: [], materials: [] };
+        this.poiFlushBuckets.set(key, bucket);
+      }
+      bucket.geos.push(geometry);
+      bucket.materials.push(material);
+      return;
+    }
+    const mesh = new THREE.Mesh(geometry, material);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     mesh.userData.tier = tier ?? "exterior";
     this.group.add(mesh);
-    if (this.mapId === "krasnov_valley" && chunk) {
-      const c = this.pois.find((pp) => pp.name === chunk);
-      if (c) {
-        mesh.userData.chunked = true; // POI-culler-owned: the static batcher must leave it alone
-        this.chunkCuller.register(mesh, (tier as ChunkTier) ?? "exterior", c.x, c.z, c.r + 30);
+  }
+
+  private finalizePoiFlushBuckets() {
+    for (const [key, bucket] of this.poiFlushBuckets) {
+      const [chunk, tier] = key.split("|");
+      const merged = mergeGeometries(bucket.geos, true);
+      if (merged) {
+        for (const geo of bucket.geos) geo.dispose();
+        this.addPoiChunkMesh(merged, bucket.materials, chunk, tier as ChunkTier);
+      } else {
+        for (let i = 0; i < bucket.geos.length; i++) {
+          this.addPoiChunkMesh(bucket.geos[i], bucket.materials[i], chunk, tier as ChunkTier);
+        }
       }
     }
+    this.poiFlushBuckets.clear();
+  }
+
+  private addPoiChunkMesh(geometry: THREE.BufferGeometry, material: THREE.Material | THREE.Material[], chunk: string, tier: ChunkTier) {
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    mesh.userData.tier = tier;
+    mesh.userData.chunked = true;
+    this.group.add(mesh);
+    const poi = this.pois.find((entry) => entry.name === chunk);
+    if (poi) this.chunkCuller.register(mesh, tier, poi.x, poi.z, poi.r + 30);
   }
 
   /** Flush steps: bucket merges grouped so no single frame merges them all.
@@ -3859,7 +3891,10 @@ export class World {
           const per = Math.max(1, Math.ceil(entries.length / groups));
           const maps = this.flushMaps();
           for (const [key, list] of entries.slice(g * per, (g + 1) * per)) this.flushOneBucket(key, list, maps);
-          if (g === groups - 1) this.buckets.clear();
+          if (g === groups - 1) {
+            this.buckets.clear();
+            if (this.mapId === "krasnov_valley") this.finalizePoiFlushBuckets();
+          }
         },
       });
     }
@@ -5982,37 +6017,37 @@ export class World {
    *  ~28 geometry builders don't land in one frame. */
   private dressingTypeRegs(): (() => void)[] {
     const vc = () => new THREE.MeshLambertMaterial({ vertexColors: true });
-    const reg = (name: string, geo: THREE.BufferGeometry, mat?: THREE.Material) =>
-      this.propRegistry.registerType(name, geo, mat ?? vc());
+    const reg = (name: string, build: () => THREE.BufferGeometry, mat?: THREE.Material, cacheKey = name) =>
+      this.propRegistry.registerType(name, getSharedGeometry(`world:dressing:${cacheKey}`, build), mat ?? vc());
     return [
-      () => reg("wreckSedan", wreckSedanGeo()),
-      () => reg("wreckTruck", wreckTruckGeo()),
-      () => reg("wreckVan", wreckVanGeo()),
-      () => reg("forklift", forkliftGeo()),
-      () => reg("dumpster", dumpsterGeo()),
-      () => reg("pallet", palletGeo()),
-      () => reg("spool", spoolGeo()),
-      () => reg("transformer", transformerGeo()),
-      () => reg("streetlight", streetlightGeo()),
-      () => reg("powerPole", powerPoleGeo()),
-      () => reg("trafficLight", trafficLightGeo()),
-      () => reg("hydrant", hydrantGeo()),
-      () => reg("cone", coneGeo()),
-      () => reg("hvac", hvacGeo()),
-      () => reg("duct", ductGeo()),
-      () => reg("waterTank", waterTankGeo()),
-      () => reg("dish", dishGeo()),
-      () => reg("sandbag", sandbagGeo()),
-      () => reg("jersey", jerseyGeo()),
-      () => reg("boomGate", boomGateGeo()),
-      () => reg("drainpipe", drainpipeGeo()),
-      () => reg("birch", birchGeo()),
-      () => reg("bush", bushGeo()),
-      () => reg("rock", rockGeo()),
-      () => reg("tuft", tuftGeo(), new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide })),
-      () => reg("barrelRed", barrelGeo(), new THREE.MeshLambertMaterial({ color: 0xffffff })),
-      () => reg("barrelBlue", barrelGeo(), new THREE.MeshLambertMaterial({ color: 0xffffff })),
-      () => reg("barrelRust", barrelGeo(), new THREE.MeshLambertMaterial({ color: 0xffffff })),
+      () => reg("wreckSedan", wreckSedanGeo),
+      () => reg("wreckTruck", wreckTruckGeo),
+      () => reg("wreckVan", wreckVanGeo),
+      () => reg("forklift", forkliftGeo),
+      () => reg("dumpster", dumpsterGeo),
+      () => reg("pallet", palletGeo),
+      () => reg("spool", spoolGeo),
+      () => reg("transformer", transformerGeo),
+      () => reg("streetlight", streetlightGeo),
+      () => reg("powerPole", powerPoleGeo),
+      () => reg("trafficLight", trafficLightGeo),
+      () => reg("hydrant", hydrantGeo),
+      () => reg("cone", coneGeo),
+      () => reg("hvac", hvacGeo),
+      () => reg("duct", ductGeo),
+      () => reg("waterTank", waterTankGeo),
+      () => reg("dish", dishGeo),
+      () => reg("sandbag", sandbagGeo),
+      () => reg("jersey", jerseyGeo),
+      () => reg("boomGate", boomGateGeo),
+      () => reg("drainpipe", drainpipeGeo),
+      () => reg("birch", birchGeo),
+      () => reg("bush", bushGeo),
+      () => reg("rock", rockGeo),
+      () => reg("tuft", tuftGeo, new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide })),
+      () => reg("barrelRed", barrelGeo, new THREE.MeshLambertMaterial({ color: 0xffffff }), "barrel"),
+      () => reg("barrelBlue", barrelGeo, new THREE.MeshLambertMaterial({ color: 0xffffff }), "barrel"),
+      () => reg("barrelRust", barrelGeo, new THREE.MeshLambertMaterial({ color: 0xffffff }), "barrel"),
     ];
   }
 

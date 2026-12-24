@@ -39,6 +39,9 @@ const { SpatialGrid, ChunkCuller, EXTERIOR_CULL_DIST, INTERIOR_DETAIL_CULL_DIST 
 const { makeFlight, planeAt, speedOf, jumpWindow } = await import("../src/game/flight");
 const { Zone } = await import("../src/game/zone");
 const { mulberry32 } = await import("../src/game/utils");
+const { Actor } = await import("../src/game/actor");
+const { TrainRig } = await import("../src/game/train");
+const { spawnVehicle } = await import("../src/game/vehicles");
 
 const fail: string[] = [];
 const note: string[] = [];
@@ -95,6 +98,8 @@ const world = new World(scene, "krasnov_valley");
 const buildMs = Date.now() - t0;
 const colCount = world.colliders.length;
 const chunkCount = world.chunkCuller.size;
+const worldGeometries = new Set<THREE.BufferGeometry>();
+world.group.traverse((o) => { if (o instanceof THREE.Mesh) worldGeometries.add(o.geometry); });
 
 const EXPECTED_POIS = [
   "HYDRO DAM", "GARRISON BASE", "QUARRY", "AIRFIELD", "MEGA DEPOT", "CENTRAL PLAZA",
@@ -105,6 +110,7 @@ check("krasnov pois exact", JSON.stringify(world.pois.map((p) => p.name)) === JS
 check("krasnov play radius", worldMod.PLAY_RADIUS === 540, `r=${worldMod.PLAY_RADIUS}`);
 check("krasnov dims", world.half === 600 && world.mapCanvas.width === 1200, `half=${world.half} canvas=${world.mapCanvas.width}`);
 check("colliders big", world.colliders.length > 2500, `n=${world.colliders.length}`);
+check("world geometry budget", worldGeometries.size < 250, `GEO=${worldGeometries.size}`);
 
 // geography
 const damH = world.getHeight(-90, -420);
@@ -144,7 +150,7 @@ check("station pad level", Math.abs(world.getHeight(sp.x, sp.z) - (sp.y - 0.6)) 
 // chunk culler populated with interior tier entries
 const cullerAny = world.chunkCuller as unknown as { entries: { tier: string }[] };
 const tiers = new Set(cullerAny.entries.map((e) => e.tier));
-check("chunk culler tiers", world.chunkCuller.size > 40 && tiers.has("exterior") && tiers.has("interiorDetailChunk"),
+check("chunk culler tiers", world.chunkCuller.size > 10 && tiers.has("exterior") && tiers.has("interiorDetailChunk"),
   `chunks=${world.chunkCuller.size} tiers=${[...tiers].join(",")}`);
 
 // instancing
@@ -160,6 +166,23 @@ check("balloons x6", balloons === 6 && world.balloons.length === 6, `zips=${ball
 check("ascenders x9", ascenders === 9, `n=${ascenders}`);
 check("vehicle spots", (KRASNOV_DEF.vehicleSpots ?? []).length >= 18, `n=${(KRASNOV_DEF.vehicleSpots ?? []).length}`);
 check("buy stations", (KRASNOV_DEF.buyStations ?? []).length === 14, `n=${(KRASNOV_DEF.buyStations ?? []).length}`);
+
+// Full in-match geometry budget: world + rail consist + all vehicles + bot roster + player.
+const train = new TrainRig(world.railPath, scene);
+const vehicles = world.def.vehicleSpots!.map((spot) => spawnVehicle(scene, world, spot.kind, spot.x, spot.z, spot.yaw));
+const botKinds = ["grunt", "rusher", "sniper", "heavy"] as const;
+const bots = Array.from({ length: world.def.botDefault }, (_, i) => new Actor({
+  id: i + 1, name: `Bot-${i + 1}`, team: 1, kind: botKinds[i % botKinds.length], bot: true, peer: -1,
+}, "rifle"));
+const player = new Actor({ id: 0, name: "Player", team: 0, kind: "player", bot: false, peer: 0 }, "rifle");
+for (const actor of [...bots, player]) scene.add(actor.soldier.root, actor.chute, actor.trail);
+const matchGeometries = new Set<THREE.BufferGeometry>();
+scene.traverse((o) => { if (o instanceof THREE.Mesh) matchGeometries.add(o.geometry); });
+check("in-match geometry budget", matchGeometries.size < 320,
+  `GEO=${matchGeometries.size} bots=${bots.length} vehicles=${vehicles.length} trainCars=${train.groups.length}`);
+for (const actor of [...bots, player]) scene.remove(actor.soldier.root, actor.chute, actor.trail);
+for (const vehicle of vehicles) scene.remove(vehicle.mesh);
+for (const group of train.groups) scene.remove(group);
 
 // zone + flight scaling
 {

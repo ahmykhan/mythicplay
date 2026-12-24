@@ -36,6 +36,8 @@ import { createStore, type FeedEntry, type FriendStatus, type HudState, type Pha
 import type { ActorSeed, Ev, FriendPresenceState, LobbyPlayer, MatchMode, Nade, MatchSetup, NetMsg, Req, Snapshot, TacticalId } from "./types";
 import { damp, clamp, lerp, mulberry32, wrapAngle } from "./utils";
 import { FALLS_POOL, SHOWCASE, World } from "./world";
+import { isSharedGeometry } from "./geometryCache";
+import { logLivePerfAudit } from "./worldBatcher";
 import { balloonCentre } from "./ziplines";
 import { Zone } from "./zone";
 
@@ -54,6 +56,12 @@ export interface Overlay {
   veh: HTMLCanvasElement | null;
   perf: HTMLDivElement | null;
   thermal: HTMLCanvasElement | null;
+}
+
+declare global {
+  interface Window {
+    __perfAudit?: () => void;
+  }
 }
 
 interface Snap {
@@ -165,6 +173,7 @@ export class Game {
   private perfFps = 0;
   private perfMs = 0;
   private perfT = 0;
+  private readonly perfAuditCommand = () => logLivePerfAudit(this.scene, this.camera, this.renderer);
 
   /* current match */
   private setup: MatchSetup | null = null;
@@ -409,6 +418,7 @@ export class Game {
     this.loadingReturnPhase = profile ? "menu" : "auth";
     this.store.set({ phase: "loading", loadingLabel: "SURVEYING SECTOR 04", loadingFrac: 0 });
     this.showcase();
+    window.__perfAudit = this.perfAuditCommand;
     this.raf = requestAnimationFrame(this.frame);
     if (profile) {
       this.syncFriends();
@@ -423,6 +433,7 @@ export class Game {
     this.resizer.disconnect();
     document.removeEventListener("visibilitychange", this.onVisibility);
     window.removeEventListener("pointerdown", this.onPointer, true);
+    if (window.__perfAudit === this.perfAuditCommand) delete window.__perfAudit;
     this.audio.dispose();
     this.presence?.stop();
     this.local?.dispose();
@@ -751,7 +762,7 @@ export class Game {
     g.traverse((o) => {
       const mesh = o as THREE.Mesh;
       if (!mesh.isMesh) return;
-      mesh.geometry.dispose();
+      if (!isSharedGeometry(mesh.geometry)) mesh.geometry.dispose();
       const mat = mesh.material as THREE.Material | THREE.Material[];
       for (const m of Array.isArray(mat) ? mat : [mat]) {
         (m as THREE.MeshBasicMaterial).map?.dispose();
@@ -2739,6 +2750,7 @@ export class Game {
     if (this.input.consume("perf")) {
       this.updateSettings({ perfHud: !this.store.get().settings.perfHud });
     }
+    if (this.input.consume("perfAudit")) this.perfAuditCommand();
     // voice: Y flips ALL/TEAM channel; talking = open mic or held V (push-to-talk)
     if (this.voice) {
       if (this.input.consume("voiceChannel")) this.toggleVoiceChannel();
