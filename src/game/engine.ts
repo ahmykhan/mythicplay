@@ -373,7 +373,7 @@ export class Game {
       if (this.local) this.local.shake = Math.max(this.local.shake, clamp(1 - d / 42, 0, 0.7));
     };
     // Tactical Contracts: 8 amber radios across the POIs + the intel uplink terminal
-    for (const spot of contractRadioSpots(this.world.pois)) {
+    for (const spot of contractRadioSpots(this.world.pois, this.world.def.contractRadios ?? 8)) {
       const radio = createContractRadio();
       radio.group.position.set(spot.x, this.world.getHeight(spot.x, spot.z), spot.z);
       radio.group.rotation.y = Math.random() * Math.PI * 2;

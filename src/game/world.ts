@@ -8,6 +8,7 @@ import { TAU, clamp, damp, fbm, hash2, lerp, mulberry32, pick, smoothstep } from
 import { mapDef, type MapDef, type MapId } from "./mapDef";
 import { krasnovRawHeight, riverInfo, RIVER_SAMPLES, KRASNOV_ROAD_LINES, type BridgeDef } from "./maps/krasnovValley";
 import { ChunkCuller, InstancedPropRegistry, SpatialGrid, disposeObject, type ChunkTier } from "./spatialWorld";
+import { Elevator, type ElevatorOpts } from "./elevators";
 
 // Per-map dimensions: the World constructor rewrites these from its MapDef
 // before building anything (Sector 04 values are the defaults below). Only
@@ -370,6 +371,12 @@ export class World {
   readonly chunkCuller = new ChunkCuller();
   /** repeated-prop instancing (containers, guardrail posts, lane dashes) */
   readonly propRegistry = new InstancedPropRegistry();
+  /** working elevators (Krasnov tall buildings; empty on Sector 04) */
+  readonly elevators: Elevator[] = [];
+  /** meshes toggled by the aviation-beacon blink in update() */
+  private readonly blinkers: THREE.Object3D[] = [];
+  private supplyN = 0;
+  private kvBuildingCount = 0;
   private curChunk = "";
   private curTier: ChunkTier = "exterior";
   private readonly extraScrollTexs: { tex: THREE.Texture; speed: number }[] = [];
@@ -3671,6 +3678,7 @@ export class World {
    * parapet roof. Interior clutter/loot merges into the 110 m interior tier.
    */
   private kvBuilding(cx: number, cz: number, w: number, d: number, floors: number, mat: string, color: number, doorSide: Side = "S", opts: { roof?: number; interior?: boolean } = {}) {
+    this.kvBuildingCount++;
     const base = this.getHeight(cx, cz);
     const fy0 = base + 0.15;
     const fh = 3.3;
@@ -3728,6 +3736,73 @@ export class World {
       this.dropLoot(cx, fy0, cz);
     }
     return { base, topY };
+  }
+
+  /** Register an elevator cab (its collider joins the spatial grid; XZ footprint is static). */
+  private addElevator(x: number, z: number, floorTops: number[], opts?: ElevatorOpts) {
+    const el = new Elevator(x, z, floorTops, opts);
+    this.group.add(el.group);
+    this.colliders.push(el.collider);
+    this.elevators.push(el);
+    return el;
+  }
+
+  /**
+   * External elevator shaft tower: corner posts, per-floor ring beams, cable
+   * and motor housing. The cab stops beside the host building's facade
+   * windows; riders step out through them (vault) or the open west side.
+   */
+  private kvElevatorShaft(cx: number, cz: number, baseY: number, floorTops: number[]) {
+    const topY = Math.max(...floorTops) + 3.4;
+    const botY = Math.min(...floorTops) - 0.3;
+    for (const [ox, oz] of [[-1.55, -1.55], [1.55, -1.55], [-1.55, 1.55], [1.55, 1.55]] as const) {
+      this.block("steel", cx + ox, (botY + topY) / 2, cz + oz, 0.34, topY - botY, 0.34, 0x707b84);
+    }
+    for (const fy of floorTops) {
+      const ry = fy + 2.7;
+      this.block("steel", cx, ry, cz - 1.55, 3.4, 0.22, 0.22, 0x707b84, false);
+      this.block("steel", cx, ry, cz + 1.55, 3.4, 0.22, 0.22, 0x707b84, false);
+      this.block("steel", cx + 1.55, ry, cz, 0.22, 0.22, 3.4, 0x707b84, false);
+    }
+    this.block("steel", cx, topY + 0.15, cz, 3.8, 0.3, 3.8, 0x565e64);
+    this.block("metal", cx, topY + 0.65, cz, 1.5, 0.75, 1.5, 0x3f4a54);
+    const cable = new THREE.CylinderGeometry(0.06, 0.06, topY - botY, 6);
+    cable.translate(cx, (botY + topY) / 2, cz);
+    this.add("steel", paint(cable, 0x2c2c30));
+    void baseY;
+    return this.addElevator(cx, cz, floorTops);
+  }
+
+  /** apartBlock wrapper that counts toward the Krasnov building census. */
+  private kvApart(cx: number, cz: number, W: number, D: number, floors: number, mat: string, tint: number, facade: Side, bridgeDoor?: { side: Side; floor: number }) {
+    this.kvBuildingCount++;
+    this.apartBlock(cx, cz, W, D, floors, mat, tint, facade, bridgeDoor);
+  }
+
+  /** apartBlock tower with a foundation pad and an external elevator shaft on its east face. */
+  private kvTower(cx: number, cz: number, W: number, D: number, floors: number, mat: string, tint: number, facade: Side, bridgeDoor?: { side: Side; floor: number }) {
+    this.kvPad(cx, cz, W, D);
+    this.kvApart(cx, cz, W, D, floors, mat, tint, facade, bridgeDoor);
+    const base = this.getHeight(cx, cz);
+    const tops = Array.from({ length: floors }, (_, i) => base + 0.15 + i * 3.4);
+    this.kvElevatorShaft(cx + W / 2 + 2.1, cz + D * 0.25, base, tops);
+  }
+
+  /** twoStoryHouse wrapper for the census. */
+  private kvHouse(cx: number, cz: number, w: number, d: number, facade: Side, mat: string, tint: number) {
+    this.kvBuildingCount++;
+    this.twoStoryHouse(cx, cz, w, d, facade, mat, tint);
+  }
+
+  /** Side-wall Supply Crate: blue issue, every fifth cache is golden legendary. */
+  private kvSupply(x: number, z: number, floorY?: number, yaw = 0) {
+    const gold = this.supplyN++ % 5 === 4;
+    this.lootCrate(x, z, gold, floorY, yaw);
+  }
+
+  /** Shoot-through chain-link perimeter run (delegates to the merged chainlinkRun system). */
+  private kvChainFence(x0: number, z0: number, x1: number, z1: number) {
+    this.chainlinkRun(x0, z0, x1, z1, 2.4);
   }
 
   /** Road-ribbon height: terrain-following, lifted onto bridge decks at crossings. */
@@ -3985,36 +4060,94 @@ export class World {
 
   /* ------------------------------------------------ Krasnov POI builders */
 
+  /* =======================================================================
+   * KRASNOV VALLEY — 12 high-density POIs (rebuilt).
+   * Every major building gets sprint-bash doors, long vaultable breakable
+   * windows, walkable interiors, stairwells, accessible roofs and side-wall
+   * Supply Crates (kvSupply: every 5th cache is golden legendary).
+   * All geometry merges into chunk buckets; colliders register into the
+   * spatial grid as usual.
+   * ===================================================================== */
+
+  /** Long horizontal vaultable window op (wider than winOp's 1.4 m). */
+  private kvWin(at: number, y: number, w = 3.0): WallOp {
+    return { at, w, y0: y + 0.75, y1: y + 2.45 };
+  }
+
+  /** A row of long windows along a wall centrline (offsets from wall centre). */
+  private kvWinRow(y: number, from: number, to: number, step: number, w = 2.8): WallOp[] {
+    const ops: WallOp[] = [];
+    for (let a = from; a <= to + 0.01; a += step) ops.push(this.kvWin(a, y, w));
+    return ops;
+  }
+
+  /** Double-leaf sprint-bash door op. */
+  private kvDblDoor(at: number, y: number, steel = false): WallOp {
+    return { at, w: 2.2, y0: y, y1: y + 2.45, double: true, steel };
+  }
+
+  /** Wide bare bay opening (loading doors, hangar mouths) — no leaf spawned. */
+  private kvBay(at: number, y: number, w: number, h: number): WallOp {
+    return { at, w, y0: y, y1: y + h, noDoor: true };
+  }
+
+  /* ---------------------------------------------------------- HYDRO DAM -- */
   private kvDam(p: { x: number; z: number }) {
     this.curChunk = "HYDRO DAM";
     const crestY = 34;
-    // wall segments either side of the spillway notch (x -104..-76)
-    this.block("concrete", -159.5, 19, -428, 111, 30, 9, 0x8f8b82);
-    this.block("concrete", -20.5, 19, -428, 111, 30, 9, 0x8f8b82);
+    const wallZ = p.z - 8;
+    // gravity wall either side of the spillway notch (rel x -14..+14)
+    this.block("concrete", p.x - 69.5, 19, wallZ, 111, 30, 9, 0x8f8b82);
+    this.block("concrete", p.x + 69.5, 19, wallZ, 111, 30, 9, 0x8f8b82);
+    // slanted downstream face: walkable ledges + buttress fins over the slope
+    for (const ly of [23, 17, 11, 5.5]) {
+      this.block("concrete", p.x - 67, ly - 0.4, wallZ + 5.9, 102, 0.8, 3.2, 0x847e72);
+      this.block("concrete", p.x + 67, ly - 0.4, wallZ + 5.9, 102, 0.8, 3.2, 0x847e72);
+    }
+    for (const fx of [-100, -62, -30, 30, 62, 100]) {
+      this.block("concrete", p.x + fx, 14, wallZ + 5.4, 3, 20, 2.2, 0x7d776b);
+    }
     // spillway sill + chute down the south face to the plunge pool
-    this.block("concrete", -90, 28.1, -426, 28, 4.2, 7, 0x847e72);
-    this.kvSlopeBox("concrete", -90, 30.2, -424, -90, 1.2, -400, 22, 1.4, 0x8a8478);
+    this.block("concrete", p.x, 28.1, wallZ + 2, 28, 4.2, 7, 0x847e72);
+    this.kvSlopeBox("concrete", p.x, 30.2, wallZ + 4, p.x, 1.2, wallZ + 28, 22, 1.4, 0x8a8478);
     for (const sgn of [-1, 1]) {
-      this.kvSlopeBox("concrete", -90 + sgn * 11.8, 31.4, -424, -90 + sgn * 11.8, 2.4, -400, 1.4, 3.4, 0x7d776b);
+      this.kvSlopeBox("concrete", p.x + sgn * 11.8, 31.4, wallZ + 4, p.x + sgn * 11.8, 2.4, wallZ + 28, 1.4, 3.4, 0x7d776b);
     }
     // crest roadway slab + parapets (gap at the west approach ramp)
-    this.slab(-90, -428, crestY + 0.1, 254, 10.5, "concrete", 0x96907f);
-    this.railing(-194, -428 + 5.1, crestY + 0.1, "x", 40, "steel", 0x7a8288, 0.7);
-    this.railing(-97, -428 + 5.1, crestY + 0.1, "x", 190, "steel", 0x7a8288, 0.7);
-    this.railing(-90, -428 - 5.1, crestY + 0.1, "x", 250, "steel", 0x7a8288, 0.7);
+    this.slab(p.x, wallZ, crestY + 0.1, 254, 10.5, "concrete", 0x96907f);
+    this.railing(p.x - 104, wallZ + 5.1, crestY + 0.1, "x", 40, "steel", 0x7a8288, 0.7);
+    this.railing(p.x - 7, wallZ + 5.1, crestY + 0.1, "x", 190, "steel", 0x7a8288, 0.7);
+    this.railing(p.x, wallZ - 5.1, crestY + 0.1, "x", 250, "steel", 0x7a8288, 0.7);
     // west approach ramp up to a crest apron
-    const gyA = this.getHeight(-168, -414);
-    this.kvSlopeBox("concrete", -168, gyA - 0.2, -414, -167, crestY - 0.1, -421.5, 9, 1.0, 0x8f8b82, true);
-    this.block("concrete", -167, crestY - 0.5, -421, 12, 1.0, 7, 0x8f8b82);
-    this.block("concrete", -167, (gyA + crestY) / 2 - 1, -420, 10, crestY - gyA, 5, 0x847e72);
-    // crest control house + lamp posts
-    this.block("plaster", -45, crestY + 2.35, -428, 11, 4.5, 7, 0xc9bfa8);
-    this.block("roof", -45, crestY + 4.85, -428, 12, 0.5, 8, 0x6e6a62);
-    for (const lx of [-180, -120, 20]) {
-      this.block("metal", lx, crestY + 2.4, -427.6, 0.22, 4.6, 0.22, 0x4a5058, false);
-      this.block("metal", lx, crestY + 4.75, -427.6, 0.7, 0.22, 0.3, 0xd8d3c3, false);
+    const gyA = this.getHeight(p.x - 78, p.z + 6);
+    this.kvSlopeBox("concrete", p.x - 78, gyA - 0.2, p.z + 6, p.x - 77, crestY - 0.1, wallZ + 6.5, 9, 1.0, 0x8f8b82, true);
+    this.block("concrete", p.x - 77, crestY - 0.5, wallZ + 7, 12, 1.0, 7, 0x8f8b82);
+    this.block("concrete", p.x - 77, (gyA + crestY) / 2 - 1, wallZ + 8, 10, crestY - gyA, 5, 0x847e72);
+    // crest barriers (jersey blocks) + lamp posts
+    for (const bx of [-100, -58, -22, 22, 58, 100]) {
+      this.kvBox("concrete", p.x + bx, crestY + 0.55, wallZ + 4.3, 5, 0.9, 0.6, 0x9a958a, 0);
     }
-    // animated cliff waterfall sheet over the chute + plunge-pool mist
+    for (const lx of [-90, -30, 30, 90]) {
+      this.block("metal", p.x + lx, crestY + 2.4, wallZ + 0.4, 0.22, 4.6, 0.22, 0x4a5058, false);
+      this.block("metal", p.x + lx, crestY + 4.75, wallZ + 0.4, 0.7, 0.22, 0.3, 0xd8d3c3, false);
+    }
+    // crest control house: door south, long windows, roof access, cache inside
+    this.kvBuildingCount++;
+    {
+      const hx = p.x + 45, hz = wallZ, f0 = crestY + 0.1;
+      this.outerWalls(hx, hz, f0, f0 + 4.4, 11, 7, 0.3, "plaster", 0xc9bfa8, {
+        S: [doorOp(0, f0), this.kvWin(-3.4, f0, 2.6), this.kvWin(3.4, f0, 2.6)],
+        N: [this.kvWin(-2.8, f0, 2.8), this.kvWin(2.8, f0, 2.8)],
+        E: [winOp(0, f0)],
+        W: [winOp(0, f0)],
+      });
+      this.slab(hx, hz, f0 + 4.4, 11, 7, "concrete", 0x8f8a7e);
+      this.parapet(hx, hz, f0 + 4.4, 11, 7, 0.8, "concrete", 0x9a958a);
+      this.block("wood", hx - 2.5, f0 + 0.5, hz, 3.4, 1.0, 0.9, 0x6e5136, false);
+      this.ladder(hx + 5.5, hz, f0 - 0.1, f0 + 4.4, 1, 0);
+      this.kvSupply(hx + 3.8, hz - 2.2, f0);
+    }
+    // animated waterfall sheet over the chute + plunge-pool mist
     const fc = document.createElement("canvas");
     fc.width = 128;
     fc.height = 256;
@@ -4031,8 +4164,8 @@ export class World {
     const fallsTex = new THREE.CanvasTexture(fc);
     fallsTex.wrapS = fallsTex.wrapT = THREE.RepeatWrapping;
     this.extraScrollTexs.push({ tex: fallsTex, speed: 1.35 });
-    const top = new THREE.Vector3(-90, 29.6, -423.5);
-    const bot = new THREE.Vector3(-90, 1.0, -400.5);
+    const top = new THREE.Vector3(p.x, 29.6, wallZ + 4.5);
+    const bot = new THREE.Vector3(p.x, 1.0, wallZ + 27.5);
     const yAxis = top.clone().sub(bot).normalize();
     const xAxis = new THREE.Vector3(1, 0, 0);
     const zAxis = new THREE.Vector3().crossVectors(xAxis, yAxis).normalize();
@@ -4052,180 +4185,778 @@ export class World {
     const mistTex = new THREE.CanvasTexture(mc);
     for (let i = 0; i < 6; i++) {
       const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: mistTex, transparent: true, opacity: 0.38, depthWrite: false }));
-      const mx = -90 + (mulberry32(i * 7 + 3)() - 0.5) * 18;
-      const mz = -397 + (mulberry32(i * 13 + 5)() - 0.5) * 9;
+      const mx = p.x + (mulberry32(i * 7 + 3)() - 0.5) * 18;
+      const mz = wallZ + 31 + (mulberry32(i * 13 + 5)() - 0.5) * 9;
       sp.position.set(mx, 1.8, mz);
       sp.scale.setScalar(9 + i * 1.4);
       this.group.add(sp);
       this.fallsMist.push({ s: sp, x: mx, y: 1.2, z: mz, p: (i * 0.37) % 1 });
     }
-    // reservoir surface behind the wall
+    // reservoir surface behind the wall + intake towers
     const lake = new THREE.Mesh(
       new THREE.PlaneGeometry(360, 140),
       new THREE.MeshLambertMaterial({ color: 0x2e5a74, transparent: true, opacity: 0.92 }),
     );
     lake.rotation.x = -Math.PI / 2;
-    lake.position.set(-95, 25.5, -495);
+    lake.position.set(p.x - 5, 25.5, p.z - 75);
     this.group.add(lake);
-    // powerhouse on the east terrace + penstock pipes from the dam face
-    this.kvBuilding(28, -392, 32, 13, 2, "plaster", 0xc9bfa8, "S", { interior: true });
-    this.kvPipe(-32, 26, -424, 18, 9.5, -397, 1.6, 0x5a6068);
-    this.kvPipe(-18, 26, -424, 27, 9.5, -397, 1.6, 0x5a6068);
+    for (const [ix, iz] of [[-60, -38], [50, -44]] as const) {
+      const tx = p.x + ix, tz = p.z + iz;
+      const tg = new THREE.CylinderGeometry(3, 3.4, 20, 12);
+      tg.translate(tx, crestY - 7, tz);
+      this.add("concrete", paint(tg, 0x8f8b82));
+      this.colliders.push({ t: "cyl", x: tx, z: tz, r: 3.3, minY: 16, maxY: crestY + 3 });
+      this.block("concrete", tx, crestY + 3.2, tz, 7.4, 0.5, 7.4, 0x7d776b);
+      this.block("plaster", tx, crestY + 4.7, tz, 4.2, 2.6, 4.2, 0xc9bfa8);
+      const cone = new THREE.ConeGeometry(3.6, 1.8, 4);
+      cone.rotateY(Math.PI / 4);
+      cone.translate(tx, crestY + 6.9, tz);
+      this.add("roof", paint(cone, 0x6e6a62));
+      const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.32, 8, 6), new THREE.MeshBasicMaterial({ color: 0xff2a1e }));
+      beacon.position.set(tx, crestY + 8.1, tz);
+      this.group.add(beacon);
+      this.blinkers.push(beacon);
+    }
+    // powerhouse turbine hall on the east terrace
+    this.kvBuildingCount++;
+    {
+      const hx = p.x + 122, hz = p.z + 26;
+      const gy = this.kvPad(hx, hz, 36, 16);
+      const f0 = gy + 0.22, f1 = f0 + 5, topY = f1 + 4;
+      for (let i = 0; i < 2; i++) {
+        const yB = i === 0 ? f0 : f1;
+        const yT = yB + (i === 0 ? 5 : 4);
+        const S: WallOp[] = i === 0
+          ? [this.kvBay(-11, yB, 3.2, 3.6), this.kvBay(0, yB, 3.2, 3.6), this.kvBay(11, yB, 3.2, 3.6), this.kvWin(-5.5, yB, 2.4), this.kvWin(5.5, yB, 2.4), this.kvWin(-16, yB, 2.0), this.kvWin(16, yB, 2.0)]
+          : this.kvWinRow(yB, -13.5, 13.5, 4.5, 2.8);
+        const N: WallOp[] = i === 0 ? this.kvWinRow(yB, -15, 15, 5, 3.0) : this.kvWinRow(yB, -13.5, 13.5, 4.5, 2.8);
+        const E: WallOp[] = i === 0 ? [doorOp(-2.5, yB, true), winOp(2.8, yB)] : [this.kvWin(0, yB, 3.4)];
+        const W: WallOp[] = i === 0 ? [winOp(-2.8, yB), winOp(2.8, yB)] : [this.kvWin(0, yB, 3.4)];
+        this.outerWalls(hx, hz, yB, yT, 36, 16, 0.35, "plaster", 0xc9bfa8, { S, N, E, W });
+      }
+      // gallery deck along the north wall + steel stair from the hall floor
+      this.slab(hx, hz - 5.2, f1, 35, 4.6, "steel", 0x6a737c, [{ x0: -11.5, x1: -8.5, z0: -2.3, z1: 2.3 }]);
+      this.railing(hx, hz - 2.9, f1, "x", 34, "steel", 0x8a9298, 1.0);
+      this.buildStairs(hx - 16.5, hz - 5.2, 1.8, "x", 1, f0, f1, "steel", 0x707b84);
+      // three turbine units + overhead crane rails/bridge
+      for (const tx of [-12, 0, 12]) {
+        this.block("metal", hx + tx, f0 + 0.7, hz, 4.6, 1.4, 3.4, 0x3f4a54);
+        const turb = new THREE.CylinderGeometry(1.15, 1.15, 3.2, 12);
+        turb.rotateX(Math.PI / 2);
+        turb.translate(hx + tx, f0 + 2.2, hz);
+        this.add("metal", paint(turb, 0x8a9298));
+        this.colliders.push({ t: "box", minX: hx + tx - 2.3, maxX: hx + tx + 2.3, minY: f0, maxY: f0 + 3.3, minZ: hz - 1.7, maxZ: hz + 1.7 });
+        this.kvPipe(hx + tx, f0 + 3.2, hz, hx + tx, f1 + 3.4, hz - 6.5, 0.55, 0x5a6068);
+      }
+      this.beam(hx - 17, f0 + 7.6, hz - 5, hx + 17, f0 + 7.6, hz - 5, 0.3, "steel", 0x565e64);
+      this.beam(hx - 17, f0 + 7.6, hz + 5, hx + 17, f0 + 7.6, hz + 5, 0.3, "steel", 0x565e64);
+      this.beam(hx, f0 + 7.9, hz - 5, hx, f0 + 7.9, hz + 5, 0.4, "steel", 0xb08a3e);
+      this.block("metal", hx, f0 + 7.1, hz, 1.2, 0.9, 1.2, 0x3f4a54, false);
+      this.slab(hx, hz, topY, 36, 16, "roof", 0x6e6a62);
+      this.parapet(hx, hz, topY, 36, 16, 0.9, "concrete", 0x9a958a);
+      this.ladder(hx + 18, hz + 4, f0 - 0.2, topY, 1, 0);
+      this.crateStack(hx - 8, hz + 4);
+      this.kvSupply(hx - 14, hz + 6.6);
+      this.kvSupply(hx + 9, hz + 6.6, f0);
+      this.dropLoot(hx + 3, f0, hz - 3);
+    }
+    // penstock pipes from the dam face into the hall roof
+    this.kvPipe(p.x + 58, 26, wallZ + 4, p.x + 110, 15, p.z + 20, 1.6, 0x5a6068);
+    this.kvPipe(p.x + 72, 26, wallZ + 4, p.x + 122, 15, p.z + 20, 1.6, 0x5a6068);
+    this.kvPipe(p.x + 86, 26, wallZ + 4, p.x + 134, 15, p.z + 20, 1.6, 0x5a6068);
     // switchyard: gravel pad, transformers, gantry poles
-    const swY = this.getHeight(54, -386);
-    this.slab(54, -386, swY + 0.12, 30, 18, "concrete", 0x8f8a7e);
+    const swY = this.getHeight(p.x + 144, p.z + 34);
+    this.slab(p.x + 144, p.z + 34, swY + 0.12, 30, 18, "concrete", 0x8f8a7e);
     for (let i = 0; i < 4; i++) {
-      this.kvBox("metal", 44 + i * 7, swY + 1.3, -390, 3.4, 2.4, 2.2, 0x3f4a54, 0);
-      this.block("metal", 44 + i * 7, swY + 2.9, -390, 0.5, 0.9, 0.5, 0x6a737c, false);
+      this.kvBox("metal", p.x + 134 + i * 7, swY + 1.3, p.z + 30, 3.4, 2.4, 2.2, 0x3f4a54, 0);
+      this.block("metal", p.x + 134 + i * 7, swY + 2.9, p.z + 30, 0.5, 0.9, 0.5, 0x6a737c, false);
     }
-    for (const px of [40, 68]) {
-      this.beam(px, swY, -380, px, swY + 8, -380, 0.35, "steel", 0x4c5357);
-      this.beam(px - 1.6, swY + 7.4, -380, px + 1.6, swY + 7.4, -380, 0.22, "steel", 0x4c5357);
+    for (const px of [p.x + 130, p.x + 158]) {
+      this.beam(px, swY, p.z + 40, px, swY + 8, p.z + 40, 0.35, "steel", 0x4c5357);
+      this.beam(px - 1.6, swY + 7.4, p.z + 40, px + 1.6, swY + 7.4, p.z + 40, 0.22, "steel", 0x4c5357);
     }
-    this.lootCrate(-58, -428, false, crestY + 0.1);
-    this.lootCrate(-170, -428, undefined, crestY + 0.1);
-    void p;
+    this.kvSupply(p.x - 120, wallZ + 3.4, crestY + 0.1);
+    this.lootCrate(p.x + 32, wallZ, false, crestY + 0.1);
+  }
+
+  /* -------------------------------------------------------- GARRISON BASE -- */
+  /** 32 m two-storey barracks: double doors, window rows, bunks, end stairs, roof. */
+  private kvBarracks(cx: number, cz: number) {
+    this.kvBuildingCount++;
+    const gy = this.kvPad(cx, cz, 32, 11);
+    const f0 = gy + 0.22;
+    const f1 = f0 + 3.3;
+    const topY = f1 + 3.3;
+    for (let i = 0; i < 2; i++) {
+      const yB = i === 0 ? f0 : f1;
+      const yT = yB + 3.3;
+      const longOps: WallOp[] = [
+        this.kvDblDoor(-12, yB), this.kvDblDoor(12, yB),
+        ...this.kvWinRow(yB, -6, 6, 4, 2.6),
+      ];
+      const endOps: WallOp[] = [this.kvWin(-2.6, yB, 2.2), this.kvWin(2.6, yB, 2.2)];
+      this.outerWalls(cx, cz, yB, yT, 32, 11, 0.3, "concrete", 0xa8a294, { S: longOps, N: longOps, E: endOps, W: endOps });
+      // corridor partition + bunk rows + lockers
+      this.wallRun(cx, cz, yB, yT, "x", 30, 0.15, "plaster", 0xd8d0c0, [doorOp(-8, yB), doorOp(0, yB), doorOp(8, yB)]);
+      for (let bx = -13.5; bx <= 13.5; bx += 2.7) {
+        for (const sgn of [-1, 1]) {
+          this.block("wood", cx + bx, yB + 0.32, cz + sgn * 4.1, 1.0, 0.55, 2.1, 0x6e5136, false);
+          this.block("metal", cx + bx + 0.85, yB + 0.85, cz + sgn * 4.9, 0.7, 1.7, 0.5, 0x5a646c, false);
+        }
+      }
+      if (i === 0) this.dropLoot(cx + 6, yB, cz);
+    }
+    // upper floor slab with stairwell hole (west end), stair flight + rails
+    this.slab(cx, cz, f1, 32, 11, "concrete", 0x8f8a7e, [{ x0: -16, x1: -10, z0: 0.8, z1: 5.5 }]);
+    this.buildStairs(cx - 15.6, cz + 3.2, 1.8, "x", 1, f0, f1, "concrete", 0x9a958a);
+    this.railing(cx - 13, cz + 0.8, f1, "x", 6, "steel", 0x8a9298, 1.0);
+    this.slab(cx, cz, topY, 32.4, 11.4, "roof", 0x6e6a62);
+    this.parapet(cx, cz, topY, 32.4, 11.4, 0.9, "concrete", 0x9a958a);
+    this.ladder(cx + 16, cz, f0 - 0.2, topY, 1, 0);
+    this.kvSupply(cx - 6, cz + 6.4);
+    this.kvSupply(cx + 8, cz - 2, f1);
+  }
+
+  /** Open-leg guard tower: braced posts, glass cab, ladder, cap roof. */
+  private kvGuardTower(x: number, z: number) {
+    this.kvBuildingCount++;
+    const gy = this.getHeight(x, z);
+    const legTop = gy + 7;
+    for (const [ox, oz] of [[-1.2, -1.2], [1.2, -1.2], [-1.2, 1.2], [1.2, 1.2]] as const) {
+      this.block("steel", x + ox, gy + 3.5, z + oz, 0.24, 7, 0.24, 0x707b84);
+    }
+    for (const y0 of [gy + 1.2, gy + 4.2]) {
+      this.beam(x - 1.2, y0, z - 1.2, x + 1.2, y0 + 2.4, z - 1.2, 0.1, "steel", 0x565e64);
+      this.beam(x + 1.2, y0, z + 1.2, x - 1.2, y0 + 2.4, z + 1.2, 0.1, "steel", 0x565e64);
+      this.beam(x - 1.2, y0, z + 1.2, x - 1.2, y0 + 2.4, z - 1.2, 0.1, "steel", 0x565e64);
+    }
+    this.slab(x, z, legTop, 3.4, 3.4, "steel", 0x6a737c);
+    const cabOps: WallOp[] = [this.kvWin(0, legTop, 2.2)];
+    this.outerWalls(x, z, legTop, legTop + 2.4, 3.2, 3.2, 0.22, "metal", 0x707b84, { S: cabOps, N: cabOps, E: cabOps, W: cabOps });
+    this.slab(x, z, legTop + 2.4, 3.8, 3.8, "roof", 0x5a6068);
+    const cap = new THREE.ConeGeometry(2.6, 1.1, 4);
+    cap.rotateY(Math.PI / 4);
+    cap.translate(x, legTop + 2.95, z);
+    this.add("roof", paint(cap, 0x4c5357));
+    this.colliders.push({ t: "cyl", x, z, r: 2.5, minY: legTop + 2.4, maxY: legTop + 3.5 });
+    this.ladder(x + 1.62, z, gy - 0.1, legTop, 1, 0);
+    this.dropLoot(x, legTop, z);
+    this.sandbags(x + 3.2, z, false, 4);
   }
 
   private kvGarrison(p: { x: number; z: number }) {
     this.curChunk = "GARRISON BASE";
-    const base = this.getHeight(p.x, p.z);
-    this.slab(p.x, p.z, base + 0.12, 110, 78, "concrete", 0x9a9484);
-    this.kvBuilding(p.x - 6, p.z - 20, 26, 14, 3, "plaster", 0xb8ab8c, "S", { interior: true });
-    this.kvBuilding(p.x - 34, p.z + 20, 22, 10, 2, "brick", 0xa87a5e, "N", { interior: true });
-    this.kvBuilding(p.x - 8, p.z + 24, 22, 10, 2, "brick", 0xa87a5e, "N", { interior: true });
-    this.kvBuilding(p.x + 18, p.z + 20, 22, 10, 2, "plaster", 0xbdb096, "N", { interior: true });
-    this.kvBuilding(p.x + 30, p.z - 16, 24, 12, 1, "plaster", 0xc4b498, "W", { interior: true });
-    // watchtower on the north-east corner
-    const tx = p.x + 44, tz = p.z - 34;
-    for (const dx of [-2.2, 2.2]) for (const dz of [-2.2, 2.2]) this.block("wood", tx + dx, base + 7.5, tz + dz, 0.5, 15, 0.5, 0x6e5136);
-    this.slab(tx, tz, base + 15.2, 6.4, 6.4, "wood", 0x7d6244);
-    this.block("wood", tx, base + 16.4, tz, 5.4, 2.4, 5.4, 0x8a6f4d);
-    const roof = new THREE.ConeGeometry(4.6, 2.2, 4);
-    roof.rotateY(Math.PI / 4);
-    roof.translate(tx, base + 18.7, tz);
-    this.add("roof", paint(roof, 0x5d6468));
-    // perimeter wall with a south gate gap
-    const gy = base;
-    this.railing(p.x - 40, p.z + 44, gy, "x", 70, "concrete", 0x8f8a7e, 1.5);
-    this.railing(p.x + 40, p.z + 44, gy, "x", 70, "concrete", 0x8f8a7e, 1.5);
-    this.railing(p.x, p.z - 44, gy, "x", 150, "concrete", 0x8f8a7e, 1.5);
-    this.railing(p.x - 75, p.z, gy, "z", 88, "concrete", 0x8f8a7e, 1.5);
-    this.railing(p.x + 75, p.z, gy, "z", 88, "concrete", 0x8f8a7e, 1.5);
-    this.lootCrate(p.x + 12, p.z + 6);
-    this.lootCrate(p.x - 28, p.z - 6);
+    const hx0 = p.x - 42, hx1 = p.x + 42, hz0 = p.z - 32, hz1 = p.z + 32;
+    // shoot-through chain-link perimeter (south gate gap at rel x +18..+28)
+    this.kvChainFence(hx0, hz0, hx1, hz0);
+    this.kvChainFence(hx1, hz0, hx1, hz1);
+    this.kvChainFence(hx1, hz1, p.x + 28, hz1);
+    this.kvChainFence(p.x + 18, hz1, hx0, hz1);
+    this.kvChainFence(hx0, hz1, hx0, hz0);
+    // gate barrier blocks
+    this.kvBox("concrete", p.x + 17.4, this.getHeight(p.x + 17.4, hz1) + 0.55, hz1, 0.7, 1.0, 2.6, 0x9a958a, 0);
+    this.kvBox("concrete", p.x + 28.6, this.getHeight(p.x + 28.6, hz1) + 0.55, hz1, 0.7, 1.0, 2.6, 0x9a958a, 0);
+    // four 32 m barracks in a 2x2 grid
+    this.kvBarracks(p.x - 19, p.z - 14);
+    this.kvBarracks(p.x + 19, p.z - 14);
+    this.kvBarracks(p.x - 19, p.z + 14);
+    this.kvBarracks(p.x + 19, p.z + 14);
+    // HQ block centre
+    this.kvBuilding(p.x + 1, p.z + 1, 18, 11, 2, "concrete", 0xb0aa9c, "S", { interior: true });
+    this.kvSupply(p.x + 8, p.z + 8.2);
+    // motor-pool garage (west strip, bays open east to the yard)
+    this.kvBuildingCount++;
+    {
+      const gx = p.x - 34, gz = p.z;
+      const gy = this.kvPad(gx, gz, 13, 30);
+      const f0 = gy + 0.22;
+      const bayOps = [this.kvBay(-9, f0, 3.4, 3.8), this.kvBay(0, f0, 3.4, 3.8), this.kvBay(9, f0, 3.4, 3.8)];
+      this.outerWalls(gx, gz, f0, f0 + 4.6, 13, 30, 0.35, "metal", 0x8a9298, {
+        E: bayOps,
+        W: [...this.kvWinRow(f0, -10, 10, 5, 2.4)],
+        S: [doorOp(0, f0), this.kvWin(-3.5, f0, 2.2), this.kvWin(3.5, f0, 2.2)],
+        N: [winOp(-6, f0), winOp(6, f0)],
+      });
+      this.slab(gx, gz, f0 + 4.6, 13.4, 30.4, "roof", 0x6e6a62);
+      this.parapet(gx, gz, f0 + 4.6, 13.4, 30.4, 0.8, "concrete", 0x9a958a);
+      this.ladder(gx, gz - 15, f0 - 0.2, f0 + 4.6, 0, -1);
+      this.crateStack(gx - 3, gz - 10);
+      this.crateStack(gx - 3, gz + 11);
+      this.block("metal", gx + 2, f0 + 0.6, gz, 5, 1.2, 1.6, 0x3f4a54, false);
+      this.kvSupply(gx + 8.4, gz + 5);
+      this.kvSupply(gx - 4, gz + 8, f0);
+    }
+    // radar dome (NE corner): equipment drum + annex entry + hemispherical radome
+    this.kvBuildingCount++;
+    {
+      const rx = p.x + 31, rz = p.z - 22;
+      const gy = this.getHeight(rx, rz);
+      const drum = new THREE.CylinderGeometry(4.2, 4.5, 3.2, 14);
+      drum.translate(rx, gy + 1.6, rz);
+      this.add("concrete", paint(drum, 0xa8a294));
+      this.colliders.push({ t: "cyl", x: rx, z: rz, r: 4.4, minY: gy - 0.3, maxY: gy + 3.2 });
+      const dome = new THREE.SphereGeometry(4.2, 18, 9, 0, Math.PI * 2, 0, Math.PI / 2);
+      dome.translate(rx, gy + 3.2, rz);
+      this.add("plaster", paint(dome, 0xdcd8cc));
+      this.colliders.push({ t: "cyl", x: rx, z: rz, r: 4.0, minY: gy + 3.2, maxY: gy + 6.4 });
+      // annex entry hut on the south tangent
+      const ax = rx, az = rz + 5.6;
+      this.outerWalls(ax, az, gy, gy + 3.0, 3.6, 2.8, 0.25, "concrete", 0xa8a294, {
+        S: [doorOp(0, gy + 0.1)],
+        N: [winOp(0, gy + 0.1)],
+        E: [], W: [],
+      });
+      this.slab(ax, az, gy + 3.0, 3.8, 3.0, "roof", 0x6e6a62);
+      this.kvSupply(ax + 2.8, az + 1.8);
+    }
+    // guard towers on three corners
+    this.kvGuardTower(p.x - 38, p.z - 28);
+    this.kvGuardTower(p.x + 38, p.z - 28);
+    this.kvGuardTower(p.x + 38, p.z + 28);
+    // interior barricade lines + sandbag nests
+    for (const [bx, bz, yaw] of [[-8, -22, 0.4], [12, 22, -0.3], [26, -4, 1.2], [-26, 4, 0.9]] as const) {
+      for (let i = -1; i <= 1; i++) {
+        this.kvBox("concrete", p.x + bx + Math.cos(yaw) * i * 2.4, this.getHeight(p.x + bx, p.z + bz) + 0.55, p.z + bz + Math.sin(yaw) * i * 2.4, 2.2, 1.0, 0.7, 0x9a958a, -yaw);
+      }
+    }
+    this.sandbags(p.x - 12, p.z + 24, true, 6);
+    this.sandbags(p.x + 16, p.z - 24, true, 6);
   }
 
+  /* ------------------------------------------------------- QUARRY & MILL -- */
   private kvQuarry(p: { x: number; z: number }) {
     this.curChunk = "QUARRY";
     const base = this.getHeight(p.x, p.z);
-    const cone = (x: number, z: number, r: number, h: number) => {
-      const g = new THREE.ConeGeometry(r, h, 10);
-      g.translate(x, this.getHeight(x, z) + h / 2 - 0.3, z);
-      this.add("rock", paint(g, 0x9a8d78));
-      this.colliders.push({ t: "cyl", x, z, r: r * 0.72, minY: this.getHeight(x, z) - 0.5, maxY: this.getHeight(x, z) + h * 0.72 });
+    // terraced benches stepping down westward into the pit
+    const bench = (cx: number, top: number, w: number, d: number, color: number) => {
+      this.block("rock", cx, base + top / 2 - 0.4, p.z - 8, w, top + 0.8, d, color);
     };
-    cone(p.x - 12, p.z + 8, 6, 4.2);
-    cone(p.x + 16, p.z + 14, 5, 3.4);
-    cone(p.x - 6, p.z - 16, 7, 5);
-    cone(p.x + 22, p.z - 8, 4.4, 3);
-    // tracked excavator (west pit floor), yawed toward the east bench
-    const ex = p.x - 20, ez = p.z + 6, ey = this.getHeight(ex, ez), yaw = 0.7;
-    const cosy = Math.cos(yaw), siny = Math.sin(yaw);
+    bench(p.x + 30, 6.4, 24, 34, 0x8a7a68);
+    bench(p.x + 9, 4.2, 20, 34, 0x94826e);
+    bench(p.x - 10, 2.2, 18, 34, 0x9c8a76);
+    // haul ramp down the north face (proper ramp collider + slope visual)
+    this.addRamp(p.x + 33, p.x + 40, p.z - 24, p.z + 10, base + 6.4, base + 0.2, "z");
+    this.kvSlopeBox("rock", p.x + 36.5, base + 6.3, p.z - 24, p.x + 36.5, base + 0.3, p.z + 10, 7, 0.7, 0xa08a72);
+    // ore-processing plant: steel frame, long windows, interior gallery + stairs
+    this.kvBuildingCount++;
+    {
+      const hx = p.x - 14, hz = p.z + 10;
+      const gy = this.kvPad(hx, hz, 26, 16);
+      const f0 = gy + 0.22, f1 = f0 + 4.5, topY = f1 + 4;
+      for (let i = 0; i < 2; i++) {
+        const yB = i === 0 ? f0 : f1;
+        const yT = yB + (i === 0 ? 4.5 : 4);
+        const S: WallOp[] = i === 0
+          ? [this.kvBay(-7, yB, 3.4, 3.8), this.kvBay(7, yB, 3.4, 3.8), doorOp(0, yB, true), this.kvWin(-12, yB, 2.0), this.kvWin(12, yB, 2.0)]
+          : this.kvWinRow(yB, -10, 10, 5, 3.0);
+        const N: WallOp[] = i === 0 ? this.kvWinRow(yB, -10, 10, 5, 3.0) : this.kvWinRow(yB, -10, 10, 5, 3.0);
+        const E: WallOp[] = [winOp(-4, yB), winOp(4, yB)];
+        const W: WallOp[] = i === 0 ? [doorOp(0, yB, true)] : [winOp(0, yB)];
+        this.outerWalls(hx, hz, yB, yT, 26, 16, 0.35, "metal", 0x7d8894, { S, N, E, W });
+      }
+      // crusher + hopper + drive motors
+      this.block("metal", hx - 4, f0 + 1.8, hz, 6, 3.6, 4.5, 0x4a5058);
+      const hop = new THREE.ConeGeometry(2.6, 2.4, 4);
+      hop.rotateY(Math.PI / 4);
+      hop.rotateX(Math.PI);
+      hop.translate(hx - 4, f0 + 5.2, hz);
+      this.add("metal", paint(hop, 0x565e64));
+      this.colliders.push({ t: "cyl", x: hx - 4, z: hz, r: 2.4, minY: f0 + 3.6, maxY: f0 + 6.4 });
+      for (const mx of [3, 8]) {
+        this.block("metal", hx + mx, f0 + 0.8, hz + 3, 2.6, 1.6, 2.0, 0x3f4a54);
+        const mot = new THREE.CylinderGeometry(0.75, 0.75, 2.4, 10);
+        mot.rotateZ(Math.PI / 2);
+        mot.translate(hx + mx, f0 + 2.3, hz + 3);
+        this.add("metal", paint(mot, 0x8a9298));
+      }
+      // upper gallery along the north wall + steel stair
+      this.slab(hx, hz - 5.4, f1, 25, 4.4, "steel", 0x6a737c, [{ x0: 1.5, x1: 6, z0: -2.2, z1: 2.2 }]);
+      this.railing(hx, hz - 3.2, f1, "x", 24, "steel", 0x8a9298, 1.0);
+      this.buildStairs(hx + 10.5, hz - 5.4, 1.7, "x", -1, f0, f1, "steel", 0x707b84);
+      this.slab(hx, hz, topY, 26.4, 16.4, "roof", 0x6e6a62);
+      this.parapet(hx, hz, topY, 26.4, 16.4, 0.9, "concrete", 0x9a958a);
+      this.ladder(hx - 13, hz + 5, f0 - 0.2, topY, -1, 0);
+      this.crateStack(hx + 6, hz + 5);
+      this.kvSupply(hx - 11, hz + 9.4);
+      this.kvSupply(hx + 8, hz - 6, f1);
+      this.dropLoot(hx - 8, f0, hz - 4);
+    }
+    // conveyor bridges: pit bench -> plant roof, plant -> silos (trestle legs)
+    const conveyor = (ax: number, ay: number, az: number, bx: number, by: number, bz: number) => {
+      this.kvSlopeBox("metal", ax, ay, az, bx, by, bz, 2.2, 1.8, 0x5a646c);
+      const spans = 3;
+      for (let i = 1; i < spans; i++) {
+        const t = i / spans;
+        const lx = lerp(ax, bx, t), ly = lerp(ay, by, t), lz = lerp(az, bz, t);
+        const gnd = this.getHeight(lx, lz);
+        const hgt = Math.max(1, ly - 1 - gnd);
+        this.block("steel", lx - 0.8, gnd + hgt / 2, lz, 0.35, hgt, 0.35, 0x565e64);
+        this.block("steel", lx + 0.8, gnd + hgt / 2, lz, 0.35, hgt, 0.35, 0x565e64);
+      }
+    };
+    conveyor(p.x + 18, base + 7.4, p.z - 4, p.x - 3, base + 10.2, p.z + 8);
+    conveyor(p.x - 22, base + 10.2, p.z + 8, p.x - 34, base + 11.4, p.z - 6);
+    // gravel silos (x3) with cone caps + ladders
+    for (const sz of [-14, -2, 10]) {
+      this.kvBuildingCount++;
+      const sx = p.x - 36, szz = p.z + sz + 4;
+      const gy = this.getHeight(sx, szz);
+      const bod = new THREE.CylinderGeometry(3.2, 3.2, 10, 14);
+      bod.translate(sx, gy + 5, szz);
+      this.add("metal", paint(bod, 0x9aa4ac));
+      this.colliders.push({ t: "cyl", x: sx, z: szz, r: 3.3, minY: gy - 0.3, maxY: gy + 10 });
+      const cap = new THREE.ConeGeometry(3.5, 2.0, 14);
+      cap.translate(sx, gy + 11, szz);
+      this.add("roof", paint(cap, 0x6e6a62));
+      this.colliders.push({ t: "cyl", x: sx, z: szz, r: 2.2, minY: gy + 10, maxY: gy + 12 });
+      this.ladder(sx + 3.2, szz, gy - 0.1, gy + 10, 1, 0);
+      this.block("metal", sx + 3.4, gy + 1.4, szz, 0.5, 2.8, 1.4, 0x4a5058, false);
+    }
+    this.kvSupply(p.x - 31, p.z + 6);
+    // weighbridge office shed + ore piles + wheel loader prop blocks
+    this.shed(p.x + 16, p.z + 22, 7, 5, "W", "metal", 0x8a9298, 0x5a6068);
+    this.kvBuildingCount++;
+    this.kvSupply(p.x + 12.6, p.z + 22);
+    for (const [ox, oz, r] of [[-2, -16, 4.5], [14, 16, 3.5], [-30, 22, 5]] as const) {
+      const pile = new THREE.ConeGeometry(r, r * 0.55, 10);
+      pile.translate(p.x + ox, this.getHeight(p.x + ox, p.z + oz) + r * 0.26, p.z + oz);
+      this.add("rock", paint(pile, 0x9c8a76));
+      this.colliders.push({ t: "cyl", x: p.x + ox, z: p.z + oz, r: r * 0.8, minY: base - 1, maxY: base + r * 0.5 });
+    }
+    this.sandbags(p.x + 4, p.z + 20, true, 5);
+  }
+
+  /* ------------------------------------------------------------ AIRFIELD -- */
+  /** 28 m ATC tower: interior elevator shaft + exterior ladder + glass deck. */
+  private kvAtcTower(cx: number, cz: number) {
+    this.kvBuildingCount++;
+    const gy = this.kvPad(cx, cz, 7, 7);
+    const f0 = gy + 0.22;
+    const fh = 4;
+    const bands = 7;
+    const topY = f0 + fh * bands;
+    for (let i = 0; i < bands; i++) {
+      const yB = f0 + i * fh;
+      const yT = yB + fh;
+      const deck = i === bands - 1;
+      const sideOps: WallOp[] = deck
+        ? [this.kvWin(0, yB, 4.4)]
+        : [winOp(0, yB)];
+      const S: WallOp[] = i === 0 ? [doorOp(0, yB), winOp(-1.9, yB), winOp(1.9, yB)] : sideOps;
+      this.outerWalls(cx, cz, yB, yT, 6, 6, 0.3, "concrete", deck ? 0x9aa4ac : 0xb5b0a2, { S, N: sideOps, E: sideOps, W: sideOps });
+      if (i > 0) {
+        this.slab(cx, cz, yB, 6, 6, "concrete", 0x8f8a7e, [{ x0: -0.2, x1: 2.9, z0: -1.5, z1: 1.5 }]);
+      }
+    }
+    this.slab(cx, cz, topY, 6.4, 6.4, "roof", 0x6e6a62);
+    this.parapet(cx, cz, topY, 6.4, 6.4, 0.8, "concrete", 0x9a958a);
+    const stops = Array.from({ length: bands }, (_, i) => f0 + i * fh);
+    this.addElevator(cx + 1.35, cz, stops, { width: 2.4, depth: 2.8, speed: 3.0, dwell: 1.1 });
+    this.ladder(cx + 3.05, cz, f0 - 0.2, topY, 1, 0);
+    // roof beacon + whip antennas
+    const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.28, 8, 6), new THREE.MeshBasicMaterial({ color: 0xff2a1e }));
+    beacon.position.set(cx, topY + 1.4, cz);
+    this.group.add(beacon);
+    this.blinkers.push(beacon);
+    this.block("metal", cx, topY + 0.7, cz, 0.08, 1.4, 0.08, 0x2c2c30, false);
+    this.dropLoot(cx - 1.6, f0 + (bands - 1) * fh, cz - 1.6);
+    this.kvSupply(cx - 1.8, cz - 4.6);
+  }
+
+  /** Arched hangar: stepped gables + stepped arch roof, catwalk, big door. */
+  private kvHangar(cx: number, cz: number, openDoor: boolean) {
+    this.kvBuildingCount++;
+    const gy = this.kvPad(cx, cz, 23, 19);
+    const f0 = gy + 0.22;
+    const mat = "metal";
+    const tint = 0x8d99a2;
+    const sideWins = [winOp(-5, f0 + 0.4), winOp(0, f0 + 0.4), winOp(5, f0 + 0.4)];
+    this.wallRun(cx - 11, cz, f0, f0 + 4.2, "z", 18, 0.3, mat, tint, sideWins, 1);
+    this.wallRun(cx + 11, cz, f0, f0 + 4.2, "z", 18, 0.3, mat, tint, sideWins, -1);
+    // gables: stepped boxes; door pierces the south gable bottom tier
+    const gable = (gz: number, withDoor: boolean) => {
+      if (withDoor) {
+        this.block(mat, cx - 7.5, f0 + 2.1, gz, 7, 4.2, 0.3, tint);
+        this.block(mat, cx + 7.5, f0 + 2.1, gz, 7, 4.2, 0.3, tint);
+        this.block(mat, cx, f0 + 3.9, gz, 8, 0.6, 0.3, tint);
+        if (!openDoor) {
+          this.block("steel", cx, f0 + 1.8, gz, 8, 3.6, 0.18, 0x707b84);
+          this.block("steel", cx - 4.1, f0 + 1.8, gz + 0.3, 0.25, 3.6, 0.25, 0x4c5357, false);
+          this.block("steel", cx + 4.1, f0 + 1.8, gz + 0.3, 0.25, 3.6, 0.25, 0x4c5357, false);
+        } else {
+          this.block("steel", cx, f0 + 3.95, gz + 1.1, 8, 0.7, 0.18, 0x707b84, false);
+        }
+      } else {
+        this.block(mat, cx, f0 + 2.1, gz, 22, 4.2, 0.3, tint);
+      }
+      this.block(mat, cx, f0 + 5.15, gz, 13.6, 1.9, 0.3, tint);
+      this.block(mat, cx, f0 + 7.05, gz, 9.2, 1.9, 0.3, tint);
+      this.block(mat, cx, f0 + 8.95, gz, 5.0, 1.9, 0.3, tint);
+    };
+    gable(cz - 9, true);
+    gable(cz + 9, false);
+    // stepped arch roof slabs
+    for (let s = -2; s <= 2; s++) {
+      const top = f0 + 4.2 + (2 - Math.abs(s)) * 1.9;
+      this.block("roof", cx + s * 4.4, top - 0.3, cz, s === 0 ? 9.2 : 4.8, 0.6, 18.8, 0x77828b);
+    }
+    // catwalk along the west wall + stair
+    this.block("steel", cx - 9.9, f0 + 3.85, cz + 4.2, 2.2, 0.18, 9.4, 0x6a737c);
+    this.railing(cx - 8.8, cz + 4.2, f0 + 3.94, "z", 9.2, "steel", 0x8a9298, 1.0);
+    this.buildStairs(cx - 9.9, cz - 6.5, 1.8, "z", 1, f0, f0 + 3.94, "steel", 0x707b84);
+    this.ladder(cx + 11, cz + 8.6, f0 - 0.2, f0 + 4.2, 1, 0);
+    this.crateStack(cx + 6, cz - 5);
+    this.crateStack(cx - 5, cz + 6);
+    this.dropLoot(cx + 2, f0, cz + 3);
+    this.kvSupply(cx + 12.4, cz - 3);
+  }
+
+  /** Walk-through crashed twin-engine transport on the grass west of the apron. */
+  private kvJet(jx: number, jz: number) {
+    this.kvBuildingCount++;
+    const base = this.getHeight(jx, jz);
+    const yC = base + 2.0;
+    const shell = 0xc9ced1;
+    const seg = (x0: number, x1: number, r0: number, r1: number, dy = 0) => {
+      const len = x1 - x0;
+      const g = new THREE.CylinderGeometry(r1, r0, len, 14, 1, false);
+      g.rotateZ(Math.PI / 2);
+      g.translate(jx + (x0 + x1) / 2, yC + dy, jz);
+      this.add("metal", paint(g, shell));
+    };
+    seg(-13.5, -9, 1.0, 2.0); // nose cone
+    seg(-9, 3, 2.0, 2.0); // main tube
+    seg(4.3, 13.5, 1.2, 2.0, 0.5); // tail tube, upswept after the break
+    // tail fin + stabilizers
+    this.kvBox("metal", jx + 11, yC + 3.0, jz, 3.6, 3.4, 0.3, 0xb04a38, 0);
+    this.kvBox("metal", jx + 12.4, yC + 1.4, jz - 2.4, 2.6, 0.25, 2.6, 0xaab2b6, 0.15);
+    this.kvBox("metal", jx + 12.4, yC + 1.4, jz + 2.4, 2.6, 0.25, 2.6, 0xaab2b6, -0.15);
+    // window cheatlines (visual)
     for (const sgn of [-1, 1]) {
-      this.kvBox("metal", ex - siny * 2.2 * sgn, ey + 0.7, ez + cosy * 2.2 * sgn, 6.4, 1.3, 1.1, 0x3c4046, yaw);
+      this.block("metal", jx - 3, yC + 0.35, jz + sgn * 2.02, 9, 0.55, 0.08, 0x2c3844, false);
+      this.block("metal", jx + 8, yC + 0.9, jz + sgn * 1.55, 4.5, 0.5, 0.08, 0x2c3844, false);
     }
-    this.kvBox("metal", ex, ey + 2.3, ez, 5.2, 2.2, 3.2, 0xc9a227, yaw);
-    this.kvBox("steel", ex + cosy * 1.6 - siny * 1.1, ey + 3.8, ez + siny * 1.6 + cosy * 1.1, 1.6, 1.2, 1.4, 0x2c3844, yaw);
-    this.beam(ex + cosy * 2.4, ey + 3.4, ez + siny * 2.4, ex + cosy * 11, ey + 8.4, ez + siny * 11, 0.85, "metal", 0xc9a227);
-    this.beam(ex + cosy * 11, ey + 8.4, ez + siny * 11, ex + cosy * 15.5, ey + 3.2, ez + siny * 15.5, 0.6, "metal", 0xb08d20);
-    this.kvBox("metal", ex + cosy * 16, ey + 2.4, ez + siny * 16, 2.4, 1.6, 2.2, 0x4a5058, yaw);
-    // haul truck on the pit rim
-    const hx = p.x + 14, hz = p.z - 14, hy = this.getHeight(hx, hz);
-    this.kvBox("metal", hx, hy + 2.6, hz, 8.4, 2.0, 3.4, 0xb08d20, -0.4);
-    this.kvBox("metal", hx + 5.4, hy + 2.2, hz - 2.1, 2.4, 2.6, 3.2, 0xc9a227, -0.4);
-    for (const [ox, oz] of [[-3, -1.9], [3.4, -1.9], [-3, 1.9], [3.4, 1.9]] as const) {
-      this.kvBox("metal", hx + ox, hy + 0.85, hz + oz, 1.7, 1.7, 0.7, 0x24262a, 0);
+    // interior floor planks (broken at the fuselage break)
+    this.block("wood", jx - 4, base + 0.95, jz, 14, 0.18, 3.2, 0x8a6f4d);
+    this.block("wood", jx + 8.4, base + 1.35, jz, 8.4, 0.18, 2.4, 0x8a6f4d);
+    // side wall colliders with door/break gaps + invisible roof-arc collider
+    const wallSeg = (x0: number, x1: number, sgn: number, top = 3.4) => {
+      this.colliders.push({ t: "box", minX: jx + x0, maxX: jx + x1, minY: base, maxY: base + top, minZ: jz + sgn * 1.85 - 0.12, maxZ: jz + sgn * 1.85 + 0.12 });
+    };
+    for (const sgn of [-1, 1]) {
+      wallSeg(-11, -2.2, sgn);
+      wallSeg(-0.8, 3, sgn);
+      wallSeg(4.3, 12.4, sgn, 3.0);
     }
-    // conveyor rising to the east bench + supports
-    this.kvSlopeBox("steel", p.x + 4, base + 5, p.z - 2, p.x + 50, base + 13, p.z - 30, 1.7, 0.5, 0x6a737c);
-    for (let i = 1; i <= 3; i++) {
-      const px = p.x + 4 + i * 12, pz = p.z - 2 - i * 7, gy = this.getHeight(px, pz);
-      const topY = base + 5 + i * 2;
-      this.block("steel", px, (gy + topY) / 2, pz, 0.5, topY - gy, 0.5, 0x4c5357);
-    }
-    this.kvBuilding(p.x - 28, p.z - 18, 12, 7, 1, "metal", 0x7a8288, "E");
-    this.kvBuilding(p.x + 34, p.z + 22, 10, 6, 1, "wood", 0x8a6f4d, "W");
-    this.lootCrate(p.x - 6, p.z + 2);
-    this.lootCrate(p.x + 10, p.z - 18);
+    this.colliders.push({ t: "box", minX: jx - 11, maxX: jx + 12.4, minY: base + 3.1, maxY: base + 3.9, minZ: jz - 1.6, maxZ: jz + 1.6 });
+    // cockpit bulkhead (half height) + broken glass you can vault through
+    this.block("metal", jx - 10.6, base + 0.8, jz, 0.25, 1.6, 3.0, 0x9aa4ac);
+    this.addGlass(jx - 10.6, base + 2.5, jz, 3.0, 1.7, "z");
+    this.block("metal", jx - 11.8, base + 1.5, jz - 0.9, 1.4, 1.1, 1.2, 0x5a4a3a, false);
+    this.block("metal", jx - 11.8, base + 1.5, jz + 0.9, 1.4, 1.1, 1.2, 0x5a4a3a, false);
+    // drooped south wing (broken), north stub, engines
+    this.kvSlopeBox("metal", jx - 1, yC + 0.2, jz + 1.8, jx - 1, base + 0.7, jz + 6.8, 6.5, 0.35, 0xb8bfc4);
+    this.kvBox("metal", jx - 1.5, base + 0.25, jz + 9.2, 5.5, 0.3, 4.4, 0xaab2b6, 0.4);
+    this.kvSlopeBox("metal", jx - 1, yC + 0.2, jz - 1.8, jx - 1, base + 1.2, jz - 4.6, 6.5, 0.35, 0xb8bfc4);
+    const eng = (x: number, y: number, z: number, yaw = 0) => {
+      const g = new THREE.CylinderGeometry(0.85, 0.85, 2.8, 12);
+      g.rotateZ(Math.PI / 2);
+      g.rotateY(yaw);
+      g.translate(x, y, z);
+      this.add("metal", paint(g, 0x707b84));
+      this.colliders.push({ t: "cyl", x, z, r: 1.0, minY: y - 0.9, maxY: y + 0.9 });
+    };
+    eng(jx - 2.2, base + 1.1, jz + 4.4);
+    eng(jx + 3.2, base + 1.0, jz - 4.0);
+    eng(jx + 5.5, base + 0.95, jz + 8.5, 0.7);
+    // cargo inside: crates, netted pallet, loose seats
+    this.crateStack(jx - 6, jz);
+    this.kvSupply(jx + 1.2, jz + 1.2, base + 1.05);
+    this.dropLoot(jx + 8, base + 1.45, jz);
+    this.block("wood", jx + 5.5, base + 1.9, jz - 0.6, 2.2, 0.9, 1.4, 0x6e5136, false);
   }
 
   private kvAirfield(p: { x: number; z: number }) {
     this.curChunk = "AIRFIELD";
     const base = this.getHeight(p.x, p.z);
-    // apron + hangars west of the runway, control tower east
-    this.slab(-400, 0, base + 0.12, 52, 300, "concrete", 0x8f8a7e);
-    this.kvBuilding(-424, -150, 20, 36, 1, "metal", 0x8a9094, "E", { interior: true });
-    this.kvBuilding(-424, 70, 20, 36, 1, "metal", 0x848b90, "E", { interior: true });
-    this.kvBuilding(-420, -40, 16, 12, 2, "plaster", 0xbdb096, "E", { interior: true });
-    // control tower
-    const tx = -358, tz = -118, ty = this.getHeight(tx, tz);
-    this.block("concrete", tx, ty + 8.5, tz, 4.6, 17, 4.6, 0xa39c8e);
-    this.block("steel", tx, ty + 18.2, tz, 7.2, 2.6, 7.2, 0x2c3a46);
-    this.block("roof", tx, ty + 19.8, tz, 8.2, 0.5, 8.2, 0x5d6468);
-    // parked transport plane on the apron
-    const px = -398, pz = 26, py = base;
-    const fus = new THREE.CylinderGeometry(1.7, 1.3, 19, 12);
-    fus.rotateX(Math.PI / 2);
-    fus.translate(px, py + 2.6, pz);
-    this.add("metal", paint(fus, 0xb8bcc0));
-    this.colliders.push({ t: "box", minX: px - 1.8, maxX: px + 1.8, minY: py + 0.8, maxY: py + 4.4, minZ: pz - 9.6, maxZ: pz + 9.6 });
-    this.kvBox("metal", px, py + 3.1, pz - 1, 21, 0.35, 3.4, 0xa8adb2, 0);
-    this.kvBox("metal", px, py + 4.6, pz + 9, 0.35, 3.6, 2.4, 0x9aa0a6, 0);
-    for (const [ox, oz] of [[-1.4, -5], [1.4, -5], [0, 4]] as const) {
-      this.block("metal", px + ox, py + 0.8, pz + oz, 0.4, 1.6, 0.4, 0x3c4046, false);
+    // runway ribbon along z + threshold stripes + centreline + edge lights
+    this.slab(p.x - 6, p.z, base + 0.06, 26, 212, "concrete", 0x3a3d40);
+    for (const ez of [-96, 96]) {
+      for (let i = 0; i < 8; i++) {
+        this.block("concrete", p.x - 6 - 10.5 + i * 3, base + 0.1, p.z + ez, 1.4, 0.05, 9, 0xe8e4da, false);
+      }
     }
-    // fuel drum cluster
-    for (const [ox, oz] of [[0, 0], [1.4, 0.5], [0.7, -1.2], [2.1, -0.6]] as const) {
-      const g = new THREE.CylinderGeometry(0.55, 0.55, 1.1, 9);
-      g.translate(-366 + ox, base + 0.55, -60 + oz);
-      this.add("metal", paint(g, 0x7a4a38));
+    for (let dz = -84; dz <= 84; dz += 14) {
+      this.block("concrete", p.x - 6, base + 0.1, p.z + dz, 0.55, 0.05, 6.5, 0xe8e4da, false);
     }
-    this.lootCrate(-412, -138);
-    this.lootCrate(-396, 64);
+    for (let dz = -99; dz <= 99; dz += 18) {
+      for (const sgn of [-1, 1]) {
+        this.block("metal", p.x - 6 + sgn * 13.8, base + 0.45, p.z + dz, 0.4, 0.7, 0.4, 0xd8d3c3, false);
+      }
+    }
+    // apron + taxiway ties
+    this.slab(p.x + 36, p.z + 4, base + 0.14, 58, 86, "concrete", 0x8a867c);
+    this.slab(p.x + 12, p.z - 20, base + 0.1, 22, 10, "concrete", 0x7d776b);
+    this.slab(p.x + 12, p.z + 30, base + 0.1, 22, 10, "concrete", 0x7d776b);
+    // ATC tower NE of the apron + three hangars along its east edge
+    this.kvAtcTower(p.x + 30, p.z - 30);
+    this.kvHangar(p.x + 42, p.z - 26, true);
+    this.kvHangar(p.x + 42, p.z + 2, false);
+    this.kvHangar(p.x + 42, p.z + 30, false);
+    // crashed transport west of the apron + fire-scarred grass marks
+    this.kvJet(p.x + 14, p.z + 16);
+    const scar = new THREE.CylinderGeometry(7, 7, 0.08, 12);
+    scar.translate(p.x + 24, base + 0.05, p.z + 20);
+    this.add("rock", paint(scar, 0x3a3630));
+    // fuel drums cluster + windsock mast
+    for (const [dx, dz] of [[-2, -12], [0, -10.5], [-1.2, -8.2]] as const) {
+      const drum = new THREE.CylinderGeometry(0.55, 0.55, 1.3, 10);
+      drum.translate(p.x + 52 + dx, base + 0.65, p.z + 44 + dz);
+      this.add("metal", paint(drum, 0x9a4a38));
+      this.colliders.push({ t: "cyl", x: p.x + 52 + dx, z: p.z + 44 + dz, r: 0.65, minY: base, maxY: base + 1.3 });
+    }
+    this.block("steel", p.x - 24, base + 4.5, p.z - 44, 0.18, 9, 0.18, 0x707b84, false);
+    this.kvBox("plaster", p.x - 23.2, base + 8.6, p.z - 44, 1.9, 0.55, 0.5, 0xc46a3a, 0.5, false);
+    this.kvSupply(p.x + 52, p.z + 46);
+    this.lootCrate(p.x + 20, p.z - 34);
   }
 
+  /* ---------------------------------------------------------- MEGA DEPOT -- */
   private kvDepot(p: { x: number; z: number }) {
     this.curChunk = "MEGA DEPOT";
-    const base = this.getHeight(p.x, p.z);
-    this.kvBuilding(p.x, p.z - 6, 64, 30, 3, "metal", 0x9aa0a4, "S", { interior: true });
-    // loading docks along the south face
-    for (let i = -1; i <= 1; i++) {
-      this.block("concrete", p.x + i * 18, base + 0.6, p.z + 11.5, 10, 1.2, 3.4, 0x8f8a7e);
+    this.kvBuildingCount++;
+    const cx = p.x - 4, cz = p.z + 2;
+    const gy = this.kvPad(cx, cz, 66, 43);
+    const f0 = gy + 0.22;
+    const f1 = f0 + 4.5, topY = f1 + 4.5;
+    // ground band: storefront south, loading docks north
+    {
+      const S: WallOp[] = [
+        this.kvDblDoor(-16, f0), this.kvDblDoor(16, f0),
+        ...this.kvWinRow(f0, -24, 24, 12, 3.4),
+      ];
+      const N: WallOp[] = [
+        this.kvBay(-18, f0 + 0.9, 3.8, 3.3), this.kvBay(-6, f0 + 0.9, 3.8, 3.3),
+        this.kvBay(6, f0 + 0.9, 3.8, 3.3), this.kvBay(18, f0 + 0.9, 3.8, 3.3),
+        doorOp(0, f0, true),
+      ];
+      const E: WallOp[] = [winOp(-8, f0), winOp(0, f0), winOp(8, f0)];
+      const W: WallOp[] = [this.kvWin(-8, f0, 3.0), this.kvWin(8, f0, 3.0)];
+      this.outerWalls(cx, cz, f0, f1, 65, 42, 0.4, "metal", 0x9aa4ac, { S, N, E, W });
     }
-    this.slab(p.x, p.z + 26, base + 0.1, 90, 26, "concrete", 0x96907f);
-    // silos east of the warehouse
-    for (let i = 0; i < 3; i++) {
-      const sx = p.x + 44, sz = p.z - 18 + i * 9;
-      const g = new THREE.CylinderGeometry(3.2, 3.2, 13, 14);
-      g.translate(sx, base + 6.5, sz);
-      this.add("metal", paint(g, 0xb0b4b8));
-      const cap = new THREE.CylinderGeometry(0.4, 3.3, 2.2, 14);
-      cap.translate(sx, base + 14, sz);
-      this.add("roof", paint(cap, 0x6e6a62));
-      this.colliders.push({ t: "cyl", x: sx, z: sz, r: 3.3, minY: base, maxY: base + 13 });
+    // clerestory band
+    {
+      const S = this.kvWinRow(f1, -27, 27, 6, 3.6);
+      const N = this.kvWinRow(f1, -27, 27, 6, 3.6);
+      const E = this.kvWinRow(f1, -12, 12, 6, 3.2);
+      const W = this.kvWinRow(f1, -12, 12, 6, 3.2);
+      this.outerWalls(cx, cz, f1, topY, 65, 42, 0.4, "metal", 0x8d99a2, { S, N, E, W });
     }
-    // container yard north-east (instanced)
-    this.kvContainers(p.x - 8, p.z - 44, 7, 4, 881);
-    this.kvBuilding(p.x - 48, p.z + 18, 16, 10, 2, "plaster", 0xc4b498, "E", { interior: true });
-    this.lootCrate(p.x - 14, p.z + 16);
-    this.lootCrate(p.x + 20, p.z - 24);
+    // roof with four drop-through skylights (breakable horizontal panes)
+    const skyHoles = [
+      { x0: -19, x1: -13, z0: -11, z1: -7 },
+      { x0: 13, x1: 19, z0: -11, z1: -7 },
+      { x0: -19, x1: -13, z0: 7, z1: 11 },
+      { x0: 13, x1: 19, z0: 7, z1: 11 },
+    ];
+    this.slab(cx, cz, topY, 65.8, 42.8, "roof", 0x6e6a62, skyHoles);
+    this.parapet(cx, cz, topY, 65.8, 42.8, 0.7, "concrete", 0x9a958a);
+    for (const h of skyHoles) {
+      const mx = cx + (h.x0 + h.x1) / 2, mz = cz + (h.z0 + h.z1) / 2;
+      const pw = h.x1 - h.x0, pd = h.z1 - h.z0;
+      this.addGlass(mx, topY + 0.42, mz, pw, pd, "x", 0.25);
+      const pane = this.glass[this.glass.length - 1];
+      pane.mesh.rotation.x = -Math.PI / 2;
+      // curb rim around the opening
+      this.block("metal", mx, topY + 0.18, mz - pd / 2 - 0.15, pw + 0.6, 0.36, 0.3, 0x707b84, false);
+      this.block("metal", mx, topY + 0.18, mz + pd / 2 + 0.15, pw + 0.6, 0.36, 0.3, 0x707b84, false);
+      this.block("metal", mx - pw / 2 - 0.15, topY + 0.18, mz, 0.3, 0.36, pd, 0x707b84, false);
+      this.block("metal", mx + pw / 2 + 0.15, topY + 0.18, mz, 0.3, 0.36, pd, 0x707b84, false);
+    }
+    // six steel pallet-racking rows (posts collide; shelves/cargo visual)
+    const rng = mulberry32(4242);
+    const cargoCols = [0x9a6a44, 0x707880, 0x5a7a4a, 0xb08a3e, 0x8a5a48, 0x46606a];
+    for (const rz of [-15, -9, -3, 3, 9, 15]) {
+      for (let px = -22; px <= 22; px += 5.5) {
+        for (const sgn of [-1, 1]) {
+          this.block("steel", cx + px, f0 + 2.1, cz + rz + sgn * 0.55, 0.16, 4.2, 0.16, 0x707b84);
+        }
+      }
+      for (const sy of [1.4, 2.8, 4.15]) {
+        this.block("metal", cx, f0 + sy, cz + rz, 45, 0.1, 1.25, 0x565e64, false);
+        for (let bx = -21; bx <= 21; bx += 3.1) {
+          if (rng() < 0.25) continue;
+          this.block("wood", cx + bx + (rng() - 0.5), f0 + sy + 0.55, cz + rz + (rng() - 0.5) * 0.4, 1.7, 1.0, 1.0, cargoCols[Math.floor(rng() * cargoCols.length)], false);
+        }
+      }
+    }
+    // mezzanine office (west end) overlooking the floor + stair
+    this.slab(cx - 25.5, cz, f1, 13, 40, "concrete", 0x8f8a7e, [{ x0: 3.5, x1: 6.5, z0: -13, z1: -11 }]);
+    this.railing(cx - 19, cz - 16.5, f1, "z", 7, "steel", 0x8a9298, 1.0);
+    this.railing(cx - 19, cz + 4.5, f1, "z", 31, "steel", 0x8a9298, 1.0);
+    this.buildStairs(cx - 15.5, cz - 12, 1.9, "x", -1, f0, f1, "concrete", 0x9a958a);
+    // glass office front on the mezzanine edge
+    for (let gz = -16; gz <= 16; gz += 8) {
+      this.addGlass(cx - 19, f1 + 1.7, cz + gz, 7.6, 2.4, "z");
+    }
+    this.block("metal", cx - 28, f1 + 0.55, cz - 6, 4.5, 1.1, 1.6, 0x3f4a54, false);
+    this.block("metal", cx - 28, f1 + 0.55, cz + 4, 4.5, 1.1, 1.6, 0x3f4a54, false);
+    this.dropLoot(cx - 28, f1, cz - 1);
+    // under-mezzanine storage + checkout kiosks by the entrance
+    this.crateStack(cx - 27, cz + 12);
+    this.crateStack(cx - 24, cz - 14);
+    for (const kx of [-16, 16]) {
+      this.block("metal", cx + kx, f0 + 0.6, cz + 16, 4, 1.2, 1.6, 0x565e64);
+    }
+    // loading dock decks + rolled-up door panels on the rear wall
+    for (const dx of [-18, -6, 6, 18]) {
+      this.slab(cx + dx, cz - 23.4, f0 + 0.9, 5.4, 4.6, "concrete", 0x8f8a7e);
+      this.block("steel", cx + dx, f0 + 4.35, cz - 20.8, 4.0, 0.8, 0.16, 0x707b84, false);
+      this.block("concrete", cx + dx + 2.6, f0 + 0.45, cz - 25.4, 0.5, 0.9, 0.5, 0x9a958a, false);
+      this.block("concrete", cx + dx - 2.6, f0 + 0.45, cz - 25.4, 0.5, 0.9, 0.5, 0x9a958a, false);
+    }
+    this.ladder(cx + 32.6, cz + 10, f0 - 0.2, topY, 1, 0);
+    this.ladder(cx - 32.6, cz - 10, f0 - 0.2, topY, -1, 0);
+    for (const sx of [-24, -8, 8, 24]) this.kvSupply(cx + sx, cz + 22.4);
+    this.kvSupply(cx - 40, cz + 8);
+    this.kvSupply(cx + 22, cz - 14, f0);
+    this.kvSupply(cx + 4, cz + 6, f0);
+    this.dropLoot(cx + 10, f0, cz - 18);
   }
 
+  /* ------------------------------------------------------- BROADCAST HILL -- */
+  private kvBroadcast(p: { x: number; z: number }) {
+    this.curChunk = "BROADCAST HILL";
+    const cx = p.x + 4, cz = p.z + 4;
+    const gy = this.kvPad(cx, cz, 27, 17);
+    const f0 = gy + 0.22;
+    const f1 = f0 + 3.6, topY = f1 + 3.4;
+    this.kvBuildingCount++;
+    // two-storey studio shell
+    {
+      const S0: WallOp[] = [this.kvDblDoor(0, f0), ...this.kvWinRow(f0, -10, -5, 5, 2.8), ...this.kvWinRow(f0, 5, 10, 5, 2.8)];
+      const S1 = this.kvWinRow(f1, -10, 10, 5, 2.8);
+      const N0 = this.kvWinRow(f0, -10, 10, 5, 2.8);
+      const E0: WallOp[] = [doorOp(-2.5, f0, true), winOp(2.5, f0)];
+      const end1 = this.kvWinRow(f1, -4, 4, 4, 2.4);
+      this.outerWalls(cx, cz, f0, f1, 26, 16, 0.35, "plaster", 0xcac2b0, { S: S0, N: N0, E: E0, W: [winOp(0, f0)] });
+      this.outerWalls(cx, cz, f1, topY, 26, 16, 0.35, "plaster", 0xbfb7a4, { S: S1, N: S1, E: end1, W: end1 });
+    }
+    // atrium: f1 slab pierced over the set, east straight flight
+    this.slab(cx, cz, f1, 26, 16, "concrete", 0x8f8a7e, [
+      { x0: -9.5, x1: 9.5, z0: -4.5, z1: 4.5 },
+      { x0: 9.6, x1: 13, z0: -6.6, z1: -0.2 },
+    ]);
+    this.buildStairs(cx + 11.2, cz - 6.2, 1.8, "z", 1, f0, f1, "concrete", 0x9a958a);
+    this.railing(cx + 9.6, cz - 3.4, f1, "z", 6.4, "steel", 0x8a9298, 1.0);
+    this.railing(cx, cz + 4.5, f1, "x", 19, "steel", 0x8a9298, 1.0);
+    this.railing(cx, cz - 4.5, f1, "x", 19, "steel", 0x8a9298, 1.0);
+    // news set: arc desk, backdrop panel, camera tripods
+    this.kvBox("wood", cx - 2.5, f0 + 0.55, cz + 2.2, 5.4, 1.1, 1.1, 0x6e5136, 0.35, false);
+    this.kvBox("wood", cx + 1.8, f0 + 0.55, cz + 2.9, 5.4, 1.1, 1.1, 0x6e5136, -0.35, false);
+    this.block("metal", cx - 0.3, f0 + 1.6, cz + 5.6, 9, 2.8, 0.2, 0x9fc4d8, false);
+    for (const [tx, tz] of [[-5, -3.5], [4.5, -3], [0, -5.5]] as const) {
+      this.block("metal", cx + tx, f0 + 0.7, cz + tz, 0.14, 1.4, 0.14, 0x2c2c30, false);
+      this.block("metal", cx + tx, f0 + 1.55, cz + tz, 0.55, 0.4, 0.9, 0x2c2c30, false);
+      const lens = new THREE.CylinderGeometry(0.16, 0.2, 0.5, 8);
+      lens.rotateX(Math.PI / 2);
+      lens.translate(cx + tx, f0 + 1.55, cz + tz + 0.6);
+      this.add("metal", paint(lens, 0x2c2c30));
+    }
+    this.dropLoot(cx - 2, f0, cz + 1);
+    this.dropLoot(cx + 3, f0, cz - 1);
+    // control booths behind glass at the north end (ground floor)
+    for (const bx of [-6, 2]) {
+      this.block("plaster", cx + bx + 3.9, f0 + 1.8, cz + 7.4, 0.2, 3.6, 1.4, 0xd8d0c0, false);
+      this.addGlass(cx + bx + 1.9, f0 + 1.9, cz + 6.6, 3.6, 2.2, "x");
+      this.block("plaster", cx + bx + 1.9, f0 + 0.4, cz + 6.6, 3.6, 0.8, 0.18, 0xd8d0c0, false);
+      this.block("metal", cx + bx + 1.9, f0 + 0.85, cz + 7.5, 3.0, 0.9, 0.8, 0x3f4a54, false);
+      this.block("metal", cx + bx + 1.2, f0 + 1.5, cz + 7.4, 0.7, 0.5, 0.1, 0x9fc4d8, false);
+      this.block("metal", cx + bx + 2.6, f0 + 1.5, cz + 7.4, 0.7, 0.5, 0.1, 0x9fc4d8, false);
+    }
+    // side hallways: partition walls with doors
+    this.wallRun(cx - 9.5, cz, f0, f1, "z", 13, 0.15, "plaster", 0xd8d0c0, [doorOp(-3, f0), doorOp(3, f0)]);
+    this.wallRun(cx + 9.5, cz, f0, f1, "z", 9, 0.15, "plaster", 0xd8d0c0, [doorOp(2, f0)]);
+    // roof with skylight drop into the atrium
+    this.slab(cx, cz, topY, 26.6, 16.6, "roof", 0x6e6a62, [{ x0: -5, x1: 5, z0: -3, z1: 3 }]);
+    this.parapet(cx, cz, topY, 26.6, 16.6, 0.8, "concrete", 0x9a958a);
+    this.addGlass(cx, topY + 0.3, cz, 10, 6, "x", 0.25);
+    {
+      const pane = this.glass[this.glass.length - 1];
+      pane.mesh.rotation.x = -Math.PI / 2;
+    }
+    this.ladder(cx - 13.2, cz + 4, f0 - 0.2, topY, -1, 0);
+    this.kvSupply(cx - 6, cz + 9.6);
+    this.kvSupply(cx + 7.5, cz - 3.5, f0);
+    this.dropLoot(cx + 4, topY, cz + 5);
+    // 55 m lattice mast (red/white aviation bands), dish, beacons, base bunker
+    this.kvBuildingCount++;
+    {
+      const mx = p.x - 16, mz = p.z - 6;
+      const mbase = this.getHeight(mx, mz);
+      const levels = 10, lh = 5.5;
+      const hwAt = (i: number) => lerp(2.6, 0.7, i / levels);
+      for (let i = 0; i < levels; i++) {
+        const yA = mbase + i * lh, yB = mbase + (i + 1) * lh;
+        const hA = hwAt(i), hB = hwAt(i + 1);
+        const col = i % 2 === 0 ? 0xb03a2e : 0xe8e4da;
+        for (const [sx, sz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]] as const) {
+          this.beam(mx + sx * hA, yA, mz + sz * hA, mx + sx * hB, yB, mz + sz * hB, 0.16, "steel", col);
+        }
+        for (const sgn of [-1, 1]) {
+          this.beam(mx - hA, yA, mz + sgn * hA, mx + hA, yA, mz + sgn * hA, 0.09, "steel", col);
+          this.beam(mx + sgn * hA, yA, mz - hA, mx + sgn * hA, yA, mz + hA, 0.09, "steel", col);
+        }
+        if (i % 2 === 0) {
+          this.beam(mx - hA, yA, mz - hA, mx + hB, yB, mz - hB, 0.07, "steel", col);
+          this.beam(mx + hA, yA, mz + hA, mx - hB, yB, mz + hB, 0.07, "steel", col);
+        }
+      }
+      const topM = mbase + levels * lh;
+      this.block("steel", mx, topM + 0.2, mz, 2.2, 0.4, 2.2, 0x707b84);
+      this.block("metal", mx, topM + 2.4, mz, 0.1, 4.0, 0.1, 0x2c2c30, false);
+      const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.4, 10, 8), new THREE.MeshBasicMaterial({ color: 0xff2a1e }));
+      beacon.position.set(mx, topM + 4.5, mz);
+      this.group.add(beacon);
+      this.blinkers.push(beacon);
+      const beacon2 = new THREE.Mesh(new THREE.SphereGeometry(0.3, 8, 6), new THREE.MeshBasicMaterial({ color: 0xff2a1e }));
+      beacon2.position.set(mx + hwAt(5) + 0.3, mbase + 5 * lh, mz);
+      this.group.add(beacon2);
+      this.blinkers.push(beacon2);
+      // guy wires to ground anchors
+      for (const [gx, gz] of [[-14, -10], [14, -8], [0, 14]] as const) {
+        this.beam(mx, mbase + 44, mz, mx + gx, this.getHeight(mx + gx, mz + gz) + 0.4, mz + gz, 0.045, "metal", 0x3a4046);
+        this.block("concrete", mx + gx, this.getHeight(mx + gx, mz + gz) + 0.4, mz + gz, 1.4, 0.8, 1.4, 0x8f8b82, false);
+      }
+      // microwave dish on the south face at 38 m
+      const dishY = mbase + 38;
+      this.beam(mx, dishY, mz + 1.2, mx, dishY + 0.4, mz + 2.6, 0.18, "steel", 0x707b84);
+      const dish = new THREE.Mesh(new THREE.SphereGeometry(2.3, 14, 7, 0, Math.PI * 2, 0, 0.85), new THREE.MeshLambertMaterial({ color: 0xdcd8cc, side: THREE.DoubleSide }));
+      dish.position.set(mx, dishY - 0.6, mz + 2.6);
+      dish.rotation.x = Math.PI / 2.6;
+      dish.castShadow = true;
+      this.group.add(dish);
+      this.colliders.push({ t: "box", minX: mx - 1.8, maxX: mx + 1.8, minY: dishY - 1, maxY: dishY + 1.6, minZ: mz + 1.4, maxZ: mz + 3.4 });
+      // base bunker
+      const bx2 = mx + 7.5, bz2 = mz + 3;
+      const bgy = this.getHeight(bx2, bz2);
+      this.outerWalls(bx2, bz2, bgy + 0.15, bgy + 3.3, 8, 5.5, 0.3, "concrete", 0x8f8b82, {
+        S: [doorOp(0, bgy + 0.15)],
+        N: [winOp(-2, bgy + 0.15), winOp(2, bgy + 0.15)],
+        E: [winOp(0, bgy + 0.15)],
+        W: [],
+      });
+      this.slab(bx2, bz2, bgy + 3.3, 8.4, 5.9, "concrete", 0x847e72);
+      this.kvSupply(bx2 + 2.5, bz2 - 1.2, bgy + 0.15);
+      this.crateStack(bx2 - 2, bz2 + 1);
+    }
+  }
+
+  /* -------------------------------------------------------- CENTRAL PLAZA -- */
   private kvPlaza(p: { x: number; z: number }) {
     this.curChunk = "CENTRAL PLAZA";
     const base = this.getHeight(p.x, p.z);
-    // circular plaza slab + fountain basin
+    // circular plaza slab + tiered fountain (basin, mid bowl, crown bowl)
     const plazaGeo = new THREE.CylinderGeometry(17, 17, 0.25, 26);
     plazaGeo.translate(p.x, base + 0.12, p.z);
     this.add("concrete", paint(plazaGeo, 0xa8a294));
@@ -4238,13 +4969,22 @@ export class World {
     water.rotation.x = -Math.PI / 2;
     water.position.set(p.x, base + 1.18, p.z);
     this.group.add(water);
-    const pillar = new THREE.CylinderGeometry(0.7, 1.0, 3.2, 10);
-    pillar.translate(p.x, base + 2.4, p.z);
+    const pillar = new THREE.CylinderGeometry(0.7, 1.0, 3.4, 10);
+    pillar.translate(p.x, base + 2.5, p.z);
     this.add("concrete", paint(pillar, 0x9a958a));
-    const bowl = new THREE.CylinderGeometry(2.1, 1.2, 0.6, 14);
-    bowl.translate(p.x, base + 4.1, p.z);
+    const bowl = new THREE.CylinderGeometry(2.2, 1.2, 0.6, 14);
+    bowl.translate(p.x, base + 4.3, p.z);
     this.add("concrete", paint(bowl, 0x8f8b82));
-    // benches ring + lamp posts
+    const stem2 = new THREE.CylinderGeometry(0.35, 0.5, 1.4, 8);
+    stem2.translate(p.x, base + 5.2, p.z);
+    this.add("concrete", paint(stem2, 0x9a958a));
+    const bowl2 = new THREE.CylinderGeometry(1.1, 0.6, 0.45, 12);
+    bowl2.translate(p.x, base + 6.0, p.z);
+    this.add("concrete", paint(bowl2, 0x8f8b82));
+    const water2 = new THREE.Mesh(new THREE.CircleGeometry(1.9, 14), new THREE.MeshLambertMaterial({ color: 0x4a8ab5 }));
+    water2.rotation.x = -Math.PI / 2;
+    water2.position.set(p.x, base + 4.55, p.z);
+    this.group.add(water2);
     for (let i = 0; i < 8; i++) {
       const a = (i / 8) * Math.PI * 2;
       this.kvBox("wood", p.x + Math.cos(a) * 11, base + 0.5, p.z + Math.sin(a) * 11, 2.4, 0.5, 0.6, 0x6e5136, -a);
@@ -4255,12 +4995,82 @@ export class World {
       this.block("metal", lx, base + 2.3, lz, 0.18, 4.4, 0.18, 0x4a5058, false);
       this.block("steel", lx, base + 4.55, lz, 0.55, 0.2, 0.55, 0xd8d3c3, false);
     }
-    // surrounding mid-rise blocks framing the plaza
-    this.kvBuilding(p.x - 40, p.z - 30, 24, 18, 4, "plaster", 0xc4b498, "E", { interior: true });
-    this.kvBuilding(p.x + 42, p.z - 32, 22, 16, 3, "brick", 0xa87a5e, "W", { interior: true });
-    this.kvBuilding(p.x - 42, p.z + 30, 20, 15, 3, "plaster", 0xbdb096, "E", { interior: true });
-    this.kvBuilding(p.x + 44, p.z + 28, 24, 17, 5, "plaster", 0xc9bfa8, "W", { interior: true });
-    this.kvBuilding(p.x - 6, p.z - 44, 26, 14, 2, "brick", 0xb08a6a, "S", { interior: true });
+    // three elevator towers along the north edge (8/7/8 floors)
+    const towerZ = p.z - 36;
+    const T1 = { x: p.x - 34, z: towerZ, fl: 8 };
+    const T2 = { x: p.x - 2, z: towerZ, fl: 7 };
+    const T3 = { x: p.x + 30, z: towerZ, fl: 8 };
+    this.kvTower(T1.x, T1.z, 22, 18, T1.fl, "plaster", 0xc9bfa8, "N", { side: "E", floor: 3 });
+    this.kvTower(T2.x, T2.z, 22, 18, T2.fl, "brick", 0xa87a5e, "N", { side: "W", floor: 3 });
+    this.kvTower(T3.x, T3.z, 22, 18, T3.fl, "plaster", 0xbdb096, "N", { side: "W", floor: 3 });
+    // skywalk bridges at floor 4 (index 3): stepped decks + glass sides
+    const skywalk = (ax: number, bx: number, zc: number) => {
+      const aBase = this.getHeight(ax, towerZ) + 0.15 + 3 * 3.4;
+      const bBase = this.getHeight(bx, towerZ) + 0.15 + 3 * 3.4;
+      const x0 = ax + 11, x1 = bx - 11;
+      const steps = 6;
+      for (let i = 0; i < steps; i++) {
+        const t = (i + 0.5) / steps;
+        const top = lerp(aBase, bBase, t);
+        this.block("concrete", lerp(x0, x1, t), top - 0.12, zc, (x1 - x0) / steps + 0.05, 0.24, 2.3, 0x9a958a);
+      }
+      const midY = (aBase + bBase) / 2;
+      this.addGlass((x0 + x1) / 2, midY + 1.15, zc - 1.1, x1 - x0, 1.5, "x", 0.12);
+      this.addGlass((x0 + x1) / 2, midY + 1.15, zc + 1.1, x1 - x0, 1.5, "x", 0.12);
+      this.block("steel", (x0 + x1) / 2, midY + 2.6, zc, x1 - x0, 0.18, 2.5, 0x707b84, false);
+      this.beam((x0 + x1) / 2, midY - 0.3, zc, (x0 + x1) / 2, midY - 4.5, zc, 0.3, "steel", 0x565e64);
+    };
+    skywalk(T1.x, T2.x, towerZ);
+    skywalk(T2.x, T3.x, towerZ + 4.5);
+    // helipad on T2 roof + penthouse lounge on T1 roof
+    {
+      const rb = this.getHeight(T2.x, T2.z) + 0.15 + T2.fl * 3.4;
+      const pad = new THREE.CylinderGeometry(5, 5, 0.1, 20);
+      pad.translate(T2.x, rb + 0.05, T2.z);
+      this.add("concrete", paint(pad, 0x6e6a62));
+      const hmark = new THREE.Mesh(
+        new THREE.PlaneGeometry(3.4, 3.4),
+        new THREE.MeshLambertMaterial({ map: Tex.stencilTexture("H"), transparent: true, alphaTest: 0.08 }),
+      );
+      hmark.rotation.x = -Math.PI / 2;
+      hmark.position.set(T2.x, rb + 0.12, T2.z);
+      this.group.add(hmark);
+      this.kvSupply(T2.x + 6.5, T2.z + 5, rb);
+    }
+    {
+      const rb = this.getHeight(T1.x, T1.z) + 0.15 + T1.fl * 3.4;
+      const px = T1.x - 6, pz = T1.z + 4;
+      this.block("plaster", px - 2.8, rb + 0.4, pz, 0.25, 0.8, 5.6, 0xc9bfa8);
+      this.block("plaster", px + 2.8, rb + 0.4, pz, 0.25, 0.8, 5.6, 0xc9bfa8);
+      this.block("plaster", px, rb + 0.4, pz - 2.8, 5.6, 0.8, 0.25, 0xc9bfa8);
+      this.block("plaster", px - 1.8, rb + 0.4, pz + 2.8, 2.0, 0.8, 0.25, 0xc9bfa8);
+      this.block("plaster", px + 1.8, rb + 0.4, pz + 2.8, 2.0, 0.8, 0.25, 0xc9bfa8);
+      this.addGlass(px, rb + 1.7, pz - 2.8, 5.6, 1.8, "x", 0.15);
+      this.addGlass(px - 2.8, rb + 1.7, pz, 5.6, 1.8, "z", 0.15);
+      this.addGlass(px + 2.8, rb + 1.7, pz, 5.6, 1.8, "z", 0.15);
+      this.addGlass(px, rb + 1.7, pz + 2.8, 5.6, 1.8, "x", 0.15);
+      this.slab(px, pz, rb + 2.65, 6.2, 6.2, "roof", 0x6e6a62);
+      this.kvSupply(px + 1.2, pz - 1.2, rb);
+    }
+    // six packed mid-rise blocks ringing the plaza
+    const blocks: [number, number, number, number, number, string, Side][] = [
+      [p.x - 32, p.z + 30, 22, 16, 4, "plaster", "S"],
+      [p.x + 2, p.z + 38, 24, 16, 3, "brick", "S"],
+      [p.x + 33, p.z + 27, 20, 15, 4, "plaster", "S"],
+      [p.x + 41, p.z - 6, 18, 20, 3, "plaster", "S"],
+      [p.x - 44, p.z - 6, 18, 20, 4, "brick", "S"],
+      [p.x - 18, p.z + 44, 20, 14, 3, "plaster", "S"],
+    ];
+    for (const [bx, bz, W, D, fl, mat, fac] of blocks) {
+      this.kvPad(bx, bz, W, D);
+      this.kvApart(bx, bz, W, D, fl, mat, 0xc4b498, fac);
+      this.kvSupply(bx - W / 2 + 3, bz + D / 2 + 1.1);
+    }
+    // tower supply caches at street level beside the facades
+    for (const T of [T1, T2, T3]) {
+      this.kvSupply(T.x - 6, T.z + 10.2);
+      this.kvSupply(T.x + 7, T.z + 10.2);
+    }
     // market stalls along the south edge
     for (let i = 0; i < 5; i++) {
       this.shed(p.x - 16 + i * 8, p.z + 21, 4.6, 3.2, "N", "wood", 0x8a6f4d, 0x9a4a38);
@@ -4269,204 +5079,546 @@ export class World {
     this.lootCrate(p.x + 26, p.z - 16);
   }
 
-  private kvBroadcast(p: { x: number; z: number }) {
-    this.curChunk = "BROADCAST HILL";
-    const base = this.getHeight(p.x, p.z);
-    // lattice mast: four converging legs + ring braces + diagonals
-    const topY = base + 34;
-    for (const [ox, oz] of [[-5, -5], [5, -5], [-5, 5], [5, 5]] as const) {
-      this.beam(p.x + ox, base, p.z + oz, p.x + ox * 0.18, topY, p.z + oz * 0.18, 0.4, "steel", 0x6a737c);
-    }
-    for (let lvl = 1; lvl <= 5; lvl++) {
-      const t = lvl / 6;
-      const y = base + 34 * t;
-      const e = 5 * (1 - t) + 0.9 * t;
-      for (const sgn of [-1, 1]) {
-        this.beam(p.x - e, y, p.z + sgn * e, p.x + e, y, p.z + sgn * e, 0.18, "steel", 0x7a8288);
-        this.beam(p.x + sgn * e, y, p.z - e, p.x + sgn * e, y, p.z + e, 0.18, "steel", 0x7a8288);
-      }
-      if (lvl < 5) {
-        this.beam(p.x - e, y, p.z - e, p.x + e, y + 5.2, p.z - e, 0.12, "steel", 0x7a8288);
-        this.beam(p.x + e, y, p.z + e, p.x - e, y + 5.2, p.z + e, 0.12, "steel", 0x7a8288);
-      }
-    }
-    const mast = new THREE.CylinderGeometry(0.16, 0.3, 9, 7);
-    mast.translate(p.x, topY + 4.5, p.z);
-    this.add("steel", paint(mast, 0x8a9298));
-    // aviation beacons (direct meshes, always visible)
-    for (const by of [topY + 8.6, topY - 0.4]) {
-      const bc = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.5), new THREE.MeshBasicMaterial({ color: 0xff3b30 }));
-      bc.position.set(p.x, by, p.z);
-      this.group.add(bc);
-    }
-    // equipment shed + uplink dish
-    this.kvBuilding(p.x + 14, p.z + 12, 10, 7, 1, "metal", 0x848b90, "W", { interior: true });
-    const dish = new THREE.CylinderGeometry(0.3, 3.6, 1.9, 14, 1, true);
-    dish.rotateX(-0.85);
-    dish.translate(p.x - 12, base + 3.4, p.z - 10);
-    this.add("steel", paint(dish, 0xb8bcc0));
-    this.block("concrete", p.x - 12, base + 1.1, p.z - 10, 2.2, 2.2, 2.2, 0x8f8b82);
-    this.railing(p.x, p.z + 16, base, "x", 40, "steel", 0x7a8288, 1.1);
-    this.lootCrate(p.x + 8, p.z - 8);
-  }
-
+  /* -------------------------------------------------------------- STADIUM -- */
   private kvStadium(p: { x: number; z: number }) {
     this.curChunk = "STADIUM";
     const base = this.getHeight(p.x, p.z);
-    const cx = p.x, cz = p.z;
-    // playing pitch
-    this.slab(cx, cz, base + 0.18, 60, 42, "concrete", 0x4a7a3a);
-    for (const sgn of [-1, 1]) {
-      this.block("concrete", cx + sgn * 28, base + 0.24, cz, 0.5, 0.06, 38, 0xdcd8cc, false);
-      this.block("concrete", cx, base + 0.24, cz + sgn * 19, 56, 0.06, 0.5, 0xdcd8cc, false);
-      // goal frames
-      this.block("steel", cx + sgn * 27, base + 1.3, cz, 0.3, 2.6, 7.4, 0xdcd8cc, false);
+    this.kvBuildingCount++;
+    const T = 1.3;
+    const wallR = 31.4; // octagon apothem
+    const wallTop = base + 7.0;
+    // outer octagon wall: axis chords pierced by tunnel mouths (4), diagonals solid
+    for (let k = 0; k < 8; k++) {
+      const phi = (k * Math.PI) / 4;
+      const mx = p.x + Math.cos(phi) * wallR;
+      const mz = p.z + Math.sin(phi) * wallR;
+      const yaw = -(phi + Math.PI / 2);
+      const chordLen = 2 * wallR * Math.tan(Math.PI / 8);
+      const axis = k % 2 === 0;
+      if (!axis) {
+        this.kvBox("concrete", mx, base + 3.5, mz, chordLen + 0.8, 7.0, T, 0x8f8b82, yaw);
+      } else {
+        const tx = -Math.sin(phi), tz = Math.cos(phi);
+        const segLen = (chordLen - 4.4) / 2 + 0.8;
+        for (const sgn of [-1, 1]) {
+          this.kvBox("concrete", mx + tx * sgn * (2.2 + segLen / 2 - 0.4), base + 3.5, mz + tz * sgn * (2.2 + segLen / 2 - 0.4), segLen, 7.0, T, 0x8f8b82, yaw);
+        }
+        this.kvBox("concrete", mx, base + 5.5, mz, 4.6, 3.0, T, 0x847e72, yaw); // lintel over tunnel
+      }
+      // parapet cap on the outer edge of the rim walkway
+      const ox = p.x + Math.cos(phi) * (wallR + 0.45);
+      const oz = p.z + Math.sin(phi) * (wallR + 0.45);
+      this.kvBox("concrete", ox, wallTop + 0.45, oz, chordLen + 1.2, 0.9, 0.35, 0x9a958a, yaw, false);
+      // inner rim rail
+      const ix = p.x + Math.cos(phi) * (wallR - 0.55);
+      const iz = p.z + Math.sin(phi) * (wallR - 0.55);
+      this.kvBox("steel", ix, wallTop + 0.5, iz, chordLen, 1.0, 0.12, 0x707b84, yaw, false);
     }
-    this.block("concrete", cx, base + 0.24, cz, 0.5, 0.06, 38, 0xdcd8cc, false);
-    // tiered bowl: three stepped rings + outer wall, entrances east/west
-    const segs = 40;
-    for (let ring = 0; ring < 3; ring++) {
-      const rx = 33 + ring * 4.6, rz = 25 + ring * 4.6;
-      const y = base + 2.4 + ring * 2.7;
-      for (let i = 0; i < segs; i++) {
-        const a = (i / segs) * Math.PI * 2;
-        const x = cx + Math.cos(a) * rx, z = cz + Math.sin(a) * rz;
-        const segLen = (2 * Math.PI * ((rx + rz) / 2)) / segs + 0.7;
-        this.kvBox("concrete", x, y, z, segLen, 2.5, 4.4, ring === 1 ? 0xa8a294 : 0x9a958a, -a);
+    // turf pitch + markings + goals
+    const pitch = new THREE.CylinderGeometry(17.6, 17.6, 0.18, 28);
+    pitch.translate(p.x, base + 0.09, p.z);
+    this.add("concrete", paint(pitch, 0x4a7a3c));
+    this.colliders.push({ t: "cyl", x: p.x, z: p.z, r: 17.6, minY: base - 0.2, maxY: base + 0.18 });
+    const ringLine = new THREE.Mesh(new THREE.RingGeometry(8.4, 8.75, 28), new THREE.MeshBasicMaterial({ color: 0xe8e4da }));
+    ringLine.rotation.x = -Math.PI / 2;
+    ringLine.position.set(p.x, base + 0.2, p.z);
+    this.group.add(ringLine);
+    this.block("concrete", p.x, base + 0.2, p.z, 0.35, 0.04, 34, 0xe8e4da, false);
+    for (const sgn of [-1, 1]) {
+      const gx = p.x + sgn * 15.5;
+      this.block("steel", gx, base + 1.25, p.z - 2.6, 0.18, 2.5, 0.18, 0xe8e4da, false);
+      this.block("steel", gx, base + 1.25, p.z + 2.6, 0.18, 2.5, 0.18, 0xe8e4da, false);
+      this.block("steel", gx, base + 2.55, p.z, 0.18, 0.18, 5.4, 0xe8e4da, false);
+      this.colliders.push({ t: "box", minX: gx - 0.15, maxX: gx + 0.15, minY: base, maxY: base + 2.5, minZ: p.z - 2.7, maxZ: p.z - 2.5 });
+      this.colliders.push({ t: "box", minX: gx - 0.15, maxX: gx + 0.15, minY: base, maxY: base + 2.5, minZ: p.z + 2.5, maxZ: p.z + 2.7 });
+    }
+    // three seating tiers in 16 chord segments; axis segments narrowed to canyon walls
+    const tiers = [
+      { r: 19.5, top: 2.6, seat: 0x4a6d8a },
+      { r: 22.9, top: 4.8, seat: 0x5a7f9e },
+      { r: 26.3, top: 7.0, seat: 0x6b93b3 },
+    ];
+    for (const tier of tiers) {
+      const chord = 2 * tier.r * Math.sin(Math.PI / 16);
+      const segR = tier.r * Math.cos(Math.PI / 16);
+      for (let k = 0; k < 16; k++) {
+        const phi = (k * Math.PI) / 8;
+        const yaw = -(phi + Math.PI / 2);
+        const cxp = p.x + Math.cos(phi) * segR;
+        const czp = p.z + Math.sin(phi) * segR;
+        const axis = k % 4 === 0;
+        if (!axis) {
+          this.kvBox("concrete", cxp, base + tier.top / 2 - 0.2, czp, chord + 0.25, tier.top + 0.4, 3.5, 0x8f8b82, yaw);
+          this.kvBox("metal", p.x + Math.cos(phi) * (segR + 1.0), base + tier.top + 0.09, p.z + Math.sin(phi) * (segR + 1.0), chord * 0.9, 0.18, 1.2, tier.seat, yaw, false);
+        } else {
+          // twin canyon-wall fillers leaving a ~3.4 m passage
+          const tx = -Math.sin(phi), tz = Math.cos(phi);
+          const fillLen = chord / 2 - 1.7;
+          if (fillLen > 0.4) {
+            for (const sgn of [-1, 1]) {
+              const off = 1.7 + fillLen / 2;
+              this.kvBox("concrete", cxp + tx * sgn * off, base + tier.top / 2 - 0.2, czp + tz * sgn * off, fillLen + 0.15, tier.top + 0.4, 3.5, 0x8f8b82, yaw);
+            }
+          }
+        }
       }
     }
-    for (let i = 0; i < segs; i++) {
-      const a = (i / segs) * Math.PI * 2;
-      const nearGate = Math.abs(Math.cos(a)) > 0.93;
-      if (nearGate) continue;
-      const x = cx + Math.cos(a) * 39, z = cz + Math.sin(a) * 31;
-      const segLen = (2 * Math.PI * 35) / segs + 0.7;
-      this.kvBox("plaster", x, base + 5.2, z, segLen, 10.4, 1.2, 0xb8ab8c, -a);
-      if (i % 2 === 0) this.kvBox("roof", x, base + 10.9, z, segLen, 0.5, 3.2, 0x6e6a62, -a, false);
+    // four radial canyon staircases: pitch -> tier0 -> tier1 -> tier2 rim
+    const canyons: { dx: number; dz: number }[] = [
+      { dx: 1, dz: 0 }, { dx: -1, dz: 0 }, { dx: 0, dz: 1 }, { dx: 0, dz: -1 },
+    ];
+    for (const c of canyons) {
+      const alongX = c.dx !== 0;
+      const d = c.dx + c.dz; // outward sign along its axis
+      const at = (r: number) => ({ x: p.x + c.dx * r, z: p.z + c.dz * r });
+      const f1b = at(18.2);
+      if (alongX) this.buildStairs(f1b.x, f1b.z, 3.2, "x", d as 1 | -1, base, base + 2.6, "concrete", 0x9a958a);
+      else this.buildStairs(f1b.x, f1b.z, 3.2, "z", d as 1 | -1, base, base + 2.6, "concrete", 0x9a958a);
+      const f2b = at(22.9);
+      if (alongX) this.buildStairs(f2b.x, f2b.z, 3.2, "x", d as 1 | -1, base + 2.6, base + 4.8, "concrete", 0x9a958a);
+      else this.buildStairs(f2b.x, f2b.z, 3.2, "z", d as 1 | -1, base + 2.6, base + 4.8, "concrete", 0x9a958a);
+      const f3b = at(26.9);
+      if (alongX) this.buildStairs(f3b.x, f3b.z, 3.2, "x", d as 1 | -1, base + 4.8, base + 7.0, "concrete", 0x9a958a);
+      else this.buildStairs(f3b.x, f3b.z, 3.2, "z", d as 1 | -1, base + 4.8, base + 7.0, "concrete", 0x9a958a);
+      // landings between flights + top landing onto tier 2
+      const land = (r: number, top: number) => {
+        const lp = at(r);
+        if (alongX) this.block("concrete", lp.x, top - 0.15, lp.z, 1.6, 0.3, 3.4, 0x9a958a);
+        else this.block("concrete", lp.x, top - 0.15, lp.z, 3.4, 0.3, 1.6, 0x9a958a);
+      };
+      land(22.45, base + 2.6);
+      land(26.5, base + 4.8);
+      land(29.8, base + 6.95);
     }
-    // floodlights at the corners
-    for (const [fx, fz] of [[-42, -32], [42, -32], [-42, 32], [42, 32]] as const) {
-      const gy = this.getHeight(cx + fx, cz + fz);
-      this.beam(cx + fx, gy, cz + fz, cx + fx * 0.92, gy + 21, cz + fz * 0.92, 0.45, "steel", 0x4c5357);
-      this.kvBox("steel", cx + fx * 0.92, gy + 22, cz + fz * 0.92, 4.4, 1.8, 0.5, 0x4c5357, Math.atan2(-fx, -fz), false);
+    // concourse ring: kiosks against the outer wall, supplies at four of them
+    for (let k = 0; k < 8; k++) {
+      const phi = (k * Math.PI) / 4 + Math.PI / 8;
+      const rr = 29.9;
+      const kx = p.x + Math.cos(phi) * rr;
+      const kz = p.z + Math.sin(phi) * rr;
+      const yaw = -(phi + Math.PI / 2);
+      this.kvBox("wood", kx, base + 0.65, kz, 3.0, 1.3, 1.1, 0x8a6f4d, yaw);
+      this.kvBox("plaster", kx, base + 2.15, kz, 3.4, 0.18, 1.6, 0xb04a38, yaw, false);
+      this.block("steel", kx + Math.cos(phi) * 1.2, base + 1.5, kz + Math.sin(phi) * 1.2, 0.12, 1.6, 0.12, 0x707b84, false);
+      if (k % 2 === 0) this.kvSupply(kx - Math.cos(phi) * 1.8, kz - Math.sin(phi) * 1.8);
     }
-    this.lootCrate(cx - 34, cz);
-    this.lootCrate(cx + 34, cz);
-    this.lootCrate(cx, cz - 27);
+    this.kvSupply(p.x + Math.SQRT1_2 * 26.3, p.z + Math.SQRT1_2 * 26.3, base + 7.0);
+    this.kvSupply(p.x - Math.SQRT1_2 * 26.3, p.z - Math.SQRT1_2 * 26.3, base + 7.0);
+    // corner floodlight pylons
+    for (const [ox, oz] of [[1, 1], [1, -1], [-1, 1], [-1, -1]] as const) {
+      const fx = p.x + ox * 35, fz = p.z + oz * 35;
+      const gy = this.getHeight(fx, fz);
+      const pole = new THREE.CylinderGeometry(0.35, 0.5, 17, 8);
+      pole.translate(fx, gy + 8.5, fz);
+      this.add("steel", paint(pole, 0x707b84));
+      this.colliders.push({ t: "cyl", x: fx, z: fz, r: 0.55, minY: gy - 0.3, maxY: gy + 17 });
+      const yaw = Math.atan2(-ox, -oz);
+      this.kvBox("metal", fx, gy + 17.4, fz, 4.6, 1.8, 0.5, 0x4a5058, yaw, false);
+      for (let i = -2; i <= 2; i++) {
+        this.kvBox("steel", fx + Math.cos(yaw) * i * 0.95, gy + 17.4, fz - Math.sin(yaw) * i * 0.95, 0.6, 0.55, 0.2, 0xd8d3c3, yaw, false);
+      }
+    }
+    // exterior apron + turnstile barriers at the four tunnels
+    for (const c of canyons) {
+      const bx = p.x + c.dx * 34.5, bz = p.z + c.dz * 34.5;
+      this.sandbags(bx, bz, c.dz !== 0, 4);
+    }
+  }
+
+  /* --------------------------------------------------------- STORAGE YARD -- */
+  private kvStorageUnit(cx: number, cz: number, doorNorth: boolean, open: boolean, ladderUp: boolean) {
+    const gy = this.getHeight(cx, cz);
+    const f0 = gy + 0.22;
+    const h = 3.4;
+    const doorOpRoll: WallOp = { at: 0, w: 2.8, y0: f0, y1: f0 + 2.6, steel: true, noDoor: open };
+    const doorWall: WallOp[] = [doorOpRoll, { at: -2.9, w: 1.4, y0: f0 + 0.75, y1: f0 + 2.45 }, { at: 2.9, w: 1.4, y0: f0 + 0.75, y1: f0 + 2.45 }];
+    const backWall: WallOp[] = [winOp(0, f0)];
+    const sides = doorNorth
+      ? { N: doorWall, S: backWall, E: [winOp(0, f0)], W: [winOp(0, f0)] }
+      : { S: doorWall, N: backWall, E: [winOp(0, f0)], W: [winOp(0, f0)] };
+    this.outerWalls(cx, cz, f0, f0 + h, 8, 7, 0.25, "metal", 0x87919b, sides);
+    this.slab(cx, cz, f0 + h, 8.5, 7.5, "roof", 0x6e6a62);
+    this.parapet(cx, cz, f0 + h, 8.5, 7.5, 0.55, "concrete", 0x9a958a);
+    if (open) {
+      const dz = doorNorth ? 2.9 : -2.9;
+      this.block("steel", cx, f0 + 2.85, cz + dz, 2.9, 0.6, 0.14, 0x707b84, false);
+    }
+    if (ladderUp) this.ladder(cx + 4, cz + (doorNorth ? -2 : 2), f0 - 0.2, f0 + h, 1, 0);
+    this.crateStack(cx - 2.4, cz - 1.8);
+    this.block("wood", cx + 2.2, f0 + 0.5, cz + 1.6, 2.2, 1.0, 1.2, 0x8a6f4d, false);
+    this.dropLoot(cx + 1, f0, cz - 1);
   }
 
   private kvStorage(p: { x: number; z: number }) {
     this.curChunk = "STORAGE YARD";
-    const base = this.getHeight(p.x, p.z);
-    this.kvBuilding(p.x - 26, p.z - 18, 26, 14, 2, "metal", 0x8a9094, "E", { interior: true });
-    this.kvBuilding(p.x - 26, p.z + 4, 26, 14, 1, "metal", 0x848b90, "E", { interior: true });
-    this.kvBuilding(p.x - 24, p.z + 26, 22, 12, 1, "wood", 0x8a6f4d, "N");
-    // container field east (instanced)
-    this.kvContainers(p.x + 6, p.z - 14, 6, 5, 1234);
-    // gantry crane over the yard centre
-    const gx = p.x + 16, gz = p.z + 16, gy = this.getHeight(gx, gz);
-    for (const [ox, oz] of [[-9, -5], [9, -5], [-9, 5], [9, 5]] as const) {
-      this.block("steel", gx + ox, gy + 6.5, gz + oz, 0.8, 13, 0.8, 0xb08d20);
+    // 4 rows x 5 corrugated units; doors face the aisles, roofs interlinked
+    const rows: { dz: number; doorNorth: boolean }[] = [
+      { dz: -18, doorNorth: true },
+      { dz: -6, doorNorth: false },
+      { dz: 6, doorNorth: true },
+      { dz: 18, doorNorth: false },
+    ];
+    let unitIdx = 0;
+    for (const row of rows) {
+      for (let i = 0; i < 5; i++) {
+        const ux = p.x - 18 + i * 9;
+        const uz = p.z + row.dz;
+        this.kvBuildingCount++;
+        this.kvStorageUnit(ux, uz, row.doorNorth, unitIdx % 2 === 0, unitIdx % 3 === 0);
+        if (unitIdx % 3 === 0) {
+          const side = row.doorNorth ? 1 : -1;
+          this.kvSupply(ux + (i % 2 === 0 ? -3 : 3), uz + side * 4.6);
+        }
+        unitIdx++;
+      }
     }
-    this.beam(gx - 11, gy + 13.4, gz - 5, gx + 11, gy + 13.4, gz - 5, 1.0, "steel", 0xb08d20);
-    this.beam(gx - 11, gy + 13.4, gz + 5, gx + 11, gy + 13.4, gz + 5, 1.0, "steel", 0xb08d20);
-    this.beam(gx, gy + 13.4, gz - 6, gx, gy + 13.4, gz + 6, 0.8, "steel", 0xb08d20);
-    this.kvBox("metal", gx, gy + 11.6, gz, 3.4, 2.2, 3.0, 0x3f4a54, 0);
-    // perimeter fence with an east gate gap
-    this.railing(p.x + 52, p.z - 20, base, "x", 100, "steel", 0x7a8288, 1.3);
-    this.railing(p.x + 52, p.z + 24, base, "x", 56, "steel", 0x7a8288, 1.3);
-    this.railing(p.x - 52, p.z, base, "z", 92, "steel", 0x7a8288, 1.3);
-    this.railing(p.x + 2, p.z - 38, base, "z", 76, "steel", 0x7a8288, 1.3);
-    this.lootCrate(p.x - 18, p.z - 8);
-    this.lootCrate(p.x + 30, p.z + 30);
+    // central guard office at the east cross-aisle
+    this.kvBuildingCount++;
+    {
+      const gx = p.x + 24, gz = p.z;
+      const gy = this.kvPad(gx, gz, 9.5, 7);
+      const f0 = gy + 0.22;
+      this.outerWalls(gx, gz, f0, f0 + 3.6, 9, 6.5, 0.3, "concrete", 0xb0aa9c, {
+        S: [doorOp(0, f0), this.kvWin(-2.8, f0, 2.2), this.kvWin(2.8, f0, 2.2)],
+        N: [this.kvWin(0, f0, 3.4)],
+        E: [winOp(0, f0)],
+        W: [winOp(0, f0)],
+      });
+      this.slab(gx, gz, f0 + 3.6, 10.2, 7.2, "roof", 0x6e6a62);
+      this.parapet(gx, gz, f0 + 3.6, 10.2, 7.2, 0.7, "concrete", 0x9a958a);
+      this.block("concrete", gx, f0 + 2.9, gz - 4.1, 4.4, 0.18, 1.8, 0x8f8a7e, false);
+      this.ladder(gx + 4.5, gz, f0 - 0.2, f0 + 3.6, 1, 0);
+      this.block("metal", gx - 2, f0 + 0.5, gz, 3.2, 1.0, 0.9, 0x3f4a54, false);
+      this.kvSupply(gx - 3.4, gz - 4.6);
+      this.kvSupply(gx + 2, gz + 1.5, f0);
+      this.dropLoot(gx + 3, f0, gz - 1);
+    }
+    // chain-link east/south perimeter runs + gate posts
+    const ex = p.x + 30, sz2 = p.z + 30, wz = p.z - 30, wx = p.x - 27;
+    this.kvChainFence(ex, wz, ex, p.z + 8);
+    this.kvChainFence(ex, p.z + 14, ex, sz2);
+    this.kvChainFence(wx, sz2, ex, sz2);
+    this.kvChainFence(wx, wz, wx, sz2);
+    this.sandbags(p.x - 24, p.z - 12, true, 5);
+    this.sandbags(p.x + 8, p.z + 12, true, 5);
+  }
+
+  /* -------------------------------------------------- GRAND STATION & PROMENADE -- */
+  private kvShop(cx: number, cz: number, floors: number, signColor: number) {
+    this.kvBuildingCount++;
+    const gy = this.kvPad(cx, cz, 10.5, 9.5);
+    const f0 = gy + 0.22;
+    const fh = 3.4;
+    for (let i = 0; i < floors; i++) {
+      const yB = f0 + i * fh;
+      const yT = yB + fh;
+      const S: WallOp[] = i === 0
+        ? [
+            { at: -2.7, w: 3.2, y0: yB + 0.35, y1: yB + 2.9 },
+            { at: 2.7, w: 3.2, y0: yB + 0.35, y1: yB + 2.9 },
+            this.kvDblDoor(0, yB),
+          ]
+        : this.kvWinRow(yB, -3, 3, 3, 2.4);
+      const N: WallOp[] = i === 0 ? [winOp(-2.5, yB), doorOp(2.5, yB, true)] : [winOp(0, yB)];
+      const E: WallOp[] = [winOp(0, yB)];
+      const W: WallOp[] = [winOp(0, yB)];
+      this.outerWalls(cx, cz, yB, yT, 10, 9, 0.3, "plaster", i === 0 ? 0xd8cdb8 : 0xc9bfa8, { S, N, E, W });
+    }
+    const topY = f0 + floors * fh;
+    this.slab(cx, cz, topY, 10.4, 9.4, "roof", 0x6e6a62);
+    this.parapet(cx, cz, topY, 10.4, 9.4, 0.8, "concrete", 0x9a958a);
+    // sign band above the storefront (blank colours, no trademarks)
+    this.block("metal", cx, f0 + 3.15, cz - 4.75, 8.6, 0.65, 0.3, signColor, false);
+    // interior: counter, shelves, stockroom crates
+    this.block("wood", cx - 1.5, f0 + 0.55, cz - 2.5, 4.2, 1.1, 0.9, 0x6e5136, false);
+    this.block("metal", cx + 3, f0 + 0.85, cz + 2.5, 1.8, 1.7, 2.6, 0x707b84, false);
+    this.crateStack(cx + 2.5, cz + 1.2);
+    this.ladder(cx + 5, cz - 3, f0 - 0.2, topY, 1, 0);
+    this.dropLoot(cx, f0, cz + 1);
   }
 
   private kvStationPoi(p: { x: number; z: number }) {
     this.curChunk = "GRAND STATION";
-    const base = this.getHeight(p.x, p.z);
-    // forecourt south of the rail station building (built by buildRailWorld)
-    this.slab(p.x, p.z + 32, base + 0.12, 84, 36, "concrete", 0x96907f);
+    const trackZ = p.z;
+    const gyT = this.getHeight(p.x, trackZ);
+    // platforms both sides of the live track
+    this.slab(p.x, trackZ - 5.4, gyT + 0.35, 96, 3.4, "concrete", 0x8f8a7e);
+    this.slab(p.x, trackZ + 5.4, gyT + 0.35, 96, 3.4, "concrete", 0x8f8a7e);
+    this.block("concrete", p.x, gyT + 0.36, trackZ - 6.9, 96, 0.1, 0.5, 0xe8e4da, false);
+    this.block("concrete", p.x, gyT + 0.36, trackZ + 6.9, 96, 0.1, 0.5, 0xe8e4da, false);
+    // vaulted concourse south of the track
+    this.kvBuildingCount++;
+    const cx = p.x + 4, cz = p.z + 20;
+    const f0 = gyT + 0.35;
+    const f1 = f0 + 5;
+    {
+      const S: WallOp[] = [...this.kvWinRow(f0, -18, -6, 6, 3.2), ...this.kvWinRow(f0, 6, 18, 6, 3.2), this.kvDblDoor(0, f0)];
+      const N: WallOp[] = [this.kvWin(-20, f0, 2.6), this.kvWin(-8, f0, 2.6), this.kvWin(8, f0, 2.6), this.kvWin(20, f0, 2.6), this.kvDblDoor(-14, f0), this.kvDblDoor(0, f0), this.kvDblDoor(14, f0)];
+      this.outerWalls(cx, cz, f0, f1, 46, 16, 0.4, "plaster", 0xcac2b0, { S, N, E: [winOp(0, f0)], W: [winOp(0, f0)] });
+      // upper clerestory band set back, then stepped vault roof
+      const S2 = this.kvWinRow(f1, -18, 18, 6, 3.0);
+      const N2 = this.kvWinRow(f1, -18, 18, 6, 3.0);
+      this.outerWalls(cx, cz, f1, f1 + 3.2, 46, 12, 0.35, "plaster", 0xbfb7a4, { S: S2, N: N2, E: [this.kvWin(0, f1, 3.0)], W: [this.kvWin(0, f1, 3.0)] });
+      this.block("concrete", cx, f1 + 3.2 + 0.2, cz - 4, 46.6, 0.4, 3.4, 0x8f8b82);
+      this.block("concrete", cx, f1 + 3.2 + 0.85, cz, 46.6, 0.4, 3.2, 0x847e72);
+      this.block("concrete", cx, f1 + 3.2 + 1.5, cz + 4, 46.6, 0.4, 3.4, 0x8f8b82);
+      this.block("roof", cx, f1 + 3.2 + 2.15, cz, 46.6, 0.4, 3.4, 0x6e6a62);
+      // glass gable screens
+      this.addGlass(cx - 23, f1 + 3.2, cz, 8, 4.4, "z");
+      this.addGlass(cx + 23, f1 + 3.2, cz, 8, 4.4, "z");
+    }
+    // ticket hall interior: counters + glass screens, benches, kiosk
+    for (let i = -2; i <= 2; i++) {
+      this.block("wood", cx + i * 6.5, f0 + 0.6, cz - 3, 4.6, 1.2, 1.1, 0x6e5136, false);
+      this.addGlass(cx + i * 6.5, f0 + 1.9, cz - 3.6, 4.4, 1.5, "x", 0.12);
+    }
     for (let i = 0; i < 6; i++) {
-      this.block("concrete", p.x - 30 + i * 6, base + 0.16, p.z + 44, 0.3, 0.05, 9, 0xdcd8cc, false);
+      this.block("wood", cx - 15 + i * 6, f0 + 0.45, cz + 4.5, 3.4, 0.9, 0.8, 0x8a6f4d, false);
     }
-    // taxi canopy on posts
-    for (const ox of [-9, 0, 9]) for (const oz of [-3.4, 3.4]) {
-      this.block("steel", p.x + 22 + ox, base + 2.2, p.z + 24 + oz, 0.3, 4.4, 0.3, 0x4c5357, false);
+    this.block("metal", cx, f0 + 1.1, cz + 1, 3, 2.2, 1.4, 0x3f4a54, false);
+    this.ladder(cx + 23, cz + 6, f0 - 0.2, f1 + 3.2, 1, 0);
+    this.kvSupply(cx - 20, cz + 6.4);
+    this.kvSupply(cx + 18, cz - 6.4, f0);
+    this.dropLoot(cx - 6, f0, cz + 2);
+    // pedestrian overpass across the tracks (deck + both stairs + canopy)
+    {
+      const ox = p.x + 38;
+      const deckY = gyT + 5.6;
+      this.block("concrete", ox, deckY - 0.15, trackZ, 3.4, 0.3, 26, 0x9a958a);
+      this.railing(ox - 1.6, trackZ, deckY, "z", 25.6, "steel", 0x8a9298, 1.05);
+      this.railing(ox + 1.6, trackZ, deckY, "z", 25.6, "steel", 0x8a9298, 1.05);
+      for (const sgn of [-1, 1]) {
+        this.block("steel", ox - 1.5, gyT + 2.4, trackZ + sgn * 9, 0.4, 4.8, 0.4, 0x707b84);
+        this.block("steel", ox + 1.5, gyT + 2.4, trackZ + sgn * 9, 0.4, 4.8, 0.4, 0x707b84);
+      }
+      const rise = deckY - gyT;
+      this.buildStairs(ox, trackZ - 19.5, 2.8, "z", 1, gyT, deckY, "concrete", 0x9a958a);
+      this.buildStairs(ox, trackZ + 19.5, 2.8, "z", -1, gyT, deckY, "concrete", 0x9a958a);
+      void rise;
+      for (const pz2 of [-7, 0, 7]) {
+        this.block("steel", ox - 1.7, deckY + 1.5, trackZ + pz2, 0.14, 3.0, 0.14, 0x707b84, false);
+        this.block("steel", ox + 1.7, deckY + 1.5, trackZ + pz2, 0.14, 3.0, 0.14, 0x707b84, false);
+      }
+      this.block("roof", ox, deckY + 3.05, trackZ, 4.2, 0.16, 12, 0x6e6a62, false);
     }
-    this.slab(p.x + 22, p.z + 24, base + 4.5, 24, 9.6, "roof", 0x5d6468);
-    // hotel + office blocks west/east of the forecourt
-    this.kvPad(p.x - 52, p.z - 22, 18, 13);
-    this.kvBuilding(p.x - 52, p.z - 22, 18, 13, 5, "plaster", 0xc9bfa8, "S", { interior: true });
-    this.kvPad(p.x + 54, p.z - 18, 15, 11);
-    this.kvBuilding(p.x + 54, p.z - 18, 15, 11, 3, "brick", 0xa87a5e, "S", { interior: true });
-    this.shed(p.x + 34, p.z + 34, 7, 3.4, "N", "steel", 0x7a8288);
-    this.lootCrate(p.x - 30, p.z + 30);
-    this.lootCrate(p.x + 40, p.z + 22);
+    // yard tracks + six static boxcars (north side)
+    const yardZ = trackZ - 18;
+    this.slab(p.x, yardZ, gyT + 0.1, 110, 4.2, "concrete", 0x6e6a62);
+    for (const sgn of [-1, 1]) {
+      this.block("steel", p.x, gyT + 0.32, yardZ + sgn * 0.75, 110, 0.16, 0.09, 0x9aa4ac, false);
+    }
+    for (let i = 0; i < 6; i++) {
+      this.kvBuildingCount++;
+      const bx = p.x - 34 + i * 13.5;
+      const open = i === 2;
+      // floor + underframe + wheels
+      this.block("metal", bx, gyT + 0.85, yardZ, 12.5, 0.5, 2.7, 0x3a4046);
+      for (const wx of [-4.2, 4.2]) {
+        for (const sgn of [-1, 1]) {
+          const wheel = new THREE.CylinderGeometry(0.45, 0.45, 0.18, 10);
+          wheel.rotateX(Math.PI / 2);
+          wheel.translate(bx + wx, gyT + 0.45, yardZ + sgn * 0.95);
+          this.add("metal", paint(wheel, 0x2c2c30));
+        }
+      }
+      // side walls with centre door gap (one car open, others shuttered)
+      for (const sgn of [-1, 1]) {
+        this.block("metal", bx - 3.8, gyT + 2.35, yardZ + sgn * 1.27, 4.9, 2.6, 0.16, 0x8a5a48);
+        this.block("metal", bx + 3.8, gyT + 2.35, yardZ + sgn * 1.27, 4.9, 2.6, 0.16, 0x8a5a48);
+        if (!open) {
+          this.block("metal", bx + (sgn > 0 ? 0.9 : -0.9), gyT + 2.35, yardZ + sgn * 1.42, 2.7, 2.5, 0.1, 0x707b84, false);
+        }
+      }
+      this.block("metal", bx - 6.25, gyT + 2.35, yardZ, 0.16, 2.6, 2.7, 0x7d5040);
+      this.block("metal", bx + 6.25, gyT + 2.35, yardZ, 0.16, 2.6, 2.7, 0x7d5040);
+      this.block("roof", bx, gyT + 3.78, yardZ, 12.7, 0.28, 2.95, 0x5a6068);
+      if (open) {
+        this.crateStack(bx - 2.5, yardZ);
+        this.dropLoot(bx + 2, gyT + 1.1, yardZ);
+      }
+    }
+    this.kvSupply(p.x - 20, yardZ + 3.4);
+    this.kvSupply(p.x + 18, yardZ - 3.4);
+    // promenade shops south of the concourse street
+    const signCols = [0xb04a38, 0x3f6d8e, 0x5a7a4a, 0xb08a3e, 0x707880];
+    const shopFloors = [3, 2, 3, 2, 3];
+    for (let i = 0; i < 5; i++) {
+      this.kvShop(p.x - 24 + i * 11.5, p.z + 40, shopFloors[i], signCols[i]);
+    }
+    this.slab(p.x, p.z + 33, gyT + 0.12, 96, 6, "concrete", 0xa8a294);
+    for (let i = 0; i < 6; i++) {
+      const lx = p.x - 30 + i * 12;
+      this.block("metal", lx, gyT + 2.2, p.z + 33, 0.16, 4.2, 0.16, 0x4a5058, false);
+      this.block("steel", lx, gyT + 4.4, p.z + 33, 0.5, 0.2, 0.5, 0xd8d3c3, false);
+      this.kvBox("rock", lx + 5, gyT + 0.5, p.z + 34.5, 2.6, 0.9, 1.0, 0x3f5a34, 0);
+    }
+    this.kvSupply(p.x - 13, p.z + 34.4);
+    this.kvSupply(p.x + 9, p.z + 34.4);
+    this.kvSupply(p.x + 31, p.z + 34.4);
+  }
+
+  /* ------------------------------------------------------------ CARGO PORT -- */
+  private kvCrane(cx: number, cz: number, loaded: boolean) {
+    this.kvBuildingCount++;
+    const base = this.getHeight(cx, cz);
+    const topY = base + 21.5;
+    for (const [ox, oz] of [[-3, -3], [3, -3], [-3, 3], [3, 3]] as const) {
+      this.block("steel", cx + ox, base + 10.75, cz + oz, 0.7, 21.5, 0.7, 0xd8a03a);
+    }
+    for (const yF of [6, 12, 18]) {
+      this.beam(cx - 3, base + yF, cz - 3, cx + 3, base + yF + 5, cz - 3, 0.14, "steel", 0xb08a3e);
+      this.beam(cx + 3, base + yF, cz + 3, cx - 3, base + yF + 5, cz + 3, 0.14, "steel", 0xb08a3e);
+    }
+    this.block("steel", cx, topY + 0.4, cz + 4, 1.7, 1.9, 27, 0xd8a03a); // boom toward the water
+    this.block("steel", cx, topY + 0.4, cz - 6.5, 8.4, 1.5, 1.7, 0xc48f2e); // rear frame
+    this.block("metal", cx, topY + 2.3, cz - 9, 4.5, 2.2, 3.4, 0x4a5058); // counterweight house
+    this.block("steel", cx, topY + 1.9, cz + 8, 2.2, 1.2, 2.6, 0x565e64); // trolley
+    // operator cab slung under the boom root, fully glazed
+    this.block("metal", cx, topY - 1.6, cz + 1.5, 2.2, 1.2, 2.2, 0x4a5058, false);
+    this.addGlass(cx, topY - 2.6, cz + 2.4, 2.0, 1.1, "x", 0.1);
+    this.addGlass(cx - 1.05, topY - 2.6, cz + 1.5, 2.0, 1.1, "z", 0.1);
+    this.addGlass(cx + 1.05, topY - 2.6, cz + 1.5, 2.0, 1.1, "z", 0.1);
+    // hoist cables + spreader (+ container on the middle crane)
+    this.beam(cx - 0.7, topY + 1.3, cz + 8, cx - 0.7, base + 12.4, cz + 8, 0.05, "metal", 0x2c2c30);
+    this.beam(cx + 0.7, topY + 1.3, cz + 8, cx + 0.7, base + 12.4, cz + 8, 0.05, "metal", 0x2c2c30);
+    this.block("steel", cx, base + 12.1, cz + 8, 6.2, 0.5, 2.5, 0x3a4046);
+    if (loaded) {
+      this.kvBox("metal", cx, base + 10.6, cz + 8, 6.06, 2.59, 2.44, 0x3f6d8e, 0);
+    }
+    // ladder up the east leg to a beam walkway plank
+    this.ladder(cx + 3.4, cz, base - 0.1, topY + 1.3, 1, 0);
+    this.block("steel", cx, topY + 1.45, cz + 4, 1.1, 0.14, 26, 0x707b84, false);
+    const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.3, 8, 6), new THREE.MeshBasicMaterial({ color: 0xff2a1e }));
+    beacon.position.set(cx, topY + 3.9, cz - 9);
+    this.group.add(beacon);
+    this.blinkers.push(beacon);
+  }
+
+  private kvCustoms(cx: number, cz: number) {
+    this.kvBuildingCount++;
+    const gy = this.kvPad(cx, cz, 25, 15);
+    const f0 = gy + 0.22;
+    const f1 = f0 + 4.2, topY = f1 + 3.4;
+    {
+      const S: WallOp[] = [this.kvBay(-6, f0, 3.6, 3.6), this.kvBay(6, f0, 3.6, 3.6), doorOp(0, f0, true), this.kvWin(-11, f0, 2.2), this.kvWin(11, f0, 2.2)];
+      const N: WallOp[] = this.kvWinRow(f0, -9, 9, 4.5, 2.8);
+      this.outerWalls(cx, cz, f0, f1, 24, 14, 0.35, "concrete", 0xa8a294, { S, N, E: [winOp(0, f0), winOp(-4, f0)], W: [winOp(0, f0)] });
+      const S2 = this.kvWinRow(f1, -9, 9, 4.5, 2.8);
+      const N2 = this.kvWinRow(f1, -9, 9, 4.5, 2.8);
+      this.outerWalls(cx, cz, f1, topY, 24, 14, 0.35, "concrete", 0x9c9688, { S: S2, N: N2, E: [winOp(0, f1)], W: [winOp(0, f1)] });
+    }
+    this.slab(cx, cz, topY, 24.5, 14.5, "roof", 0x6e6a62);
+    this.parapet(cx, cz, topY, 24.5, 14.5, 0.8, "concrete", 0x9a958a);
+    this.ladder(cx + 12, cz - 4, f0 - 0.2, topY, 1, 0);
+    this.crateStack(cx - 6, cz + 2);
+    this.crateStack(cx + 5, cz - 3);
+    this.crateStack(cx + 8, cz + 4);
+    this.kvSupply(cx - 8, cz + 8.4);
+    this.kvSupply(cx + 3, cz - 2, f0);
+    this.dropLoot(cx - 2, f0, cz + 3);
   }
 
   private kvPort(p: { x: number; z: number }) {
     this.curChunk = "CARGO PORT";
-    void p;
-    // quay platform over the shoreline (top at y=1.6)
-    this.block("concrete", 295, 0.8, 435, 130, 1.6, 95, 0x8f8b82);
-    // portal cranes reaching over the water
-    const crane = (cx: number, cz: number) => {
-      const topY = 18.6;
-      for (const [ox, oz] of [[-4, -4], [4, -4], [-4, 4], [4, 4]] as const) {
-        this.block("steel", cx + ox, 1.6 + 8.5, cz + oz, 1.1, 17, 1.1, 0xb08d20);
-      }
-      this.beam(cx - 5, 1.6 + 17, cz, cx + 22, 1.6 + 17.8, cz, 1.4, "steel", 0xb08d20);
-      this.beam(cx + 4, 1.6 + 17, cz, cx + 22, 1.6 + 17.8, cz, 0.35, "steel", 0x4c5357);
-      this.kvBox("steel", cx + 5, 1.6 + 15.6, cz, 3.2, 2.6, 3.2, 0x2c3844, 0);
-      this.beam(cx + 19, 1.6 + 17.4, cz, cx + 19, 1.6 + 8, cz, 0.09, "steel", 0x4c5357);
-      this.kvBox("metal", cx + 19, 1.6 + 7.2, cz, 6.1, 1.6, 2.5, 0x9a4a38, 0, false);
-      void topY;
-    };
-    crane(312, 412);
-    crane(322, 454);
-    // container stacks on the quay (instanced)
-    this.kvContainers(238, 398, 6, 5, 777);
-    this.kvContainers(258, 452, 5, 3, 778);
-    // transit sheds + silos
-    this.kvBuilding(256, 404, 30, 16, 2, "metal", 0x8a9094, "S", { interior: true });
-    this.kvBuilding(262, 466, 24, 14, 2, "metal", 0x848b90, "N", { interior: true });
-    for (const sz of [424, 434]) {
-      const g = new THREE.CylinderGeometry(3.0, 3.0, 12, 14);
-      g.translate(346, 1.6 + 6, sz);
-      this.add("metal", paint(g, 0xb0b4b8));
-      this.colliders.push({ t: "cyl", x: 346, z: sz, r: 3.1, minY: 1.6, maxY: 1.6 + 12 });
-    }
-    // breakwater reaching south-east into the bay
-    for (let i = 0; i < 4; i++) {
-      this.kvBox("concrete", 352 + i * 13, 0.6, 480 + i * 10, 14, 3.2, 3.4, 0x847e72, -0.66);
-    }
-    // bollards along the quay edge
+    const base = this.getHeight(p.x, p.z + 16);
+    // concrete quay + bollards
+    this.slab(p.x, p.z + 16, base + 0.22, 98, 36, "concrete", 0x8f8b82);
     for (let i = 0; i < 7; i++) {
-      const g = new THREE.CylinderGeometry(0.4, 0.5, 0.9, 8);
-      g.translate(356, 2.0, 400 + i * 13);
-      this.add("metal", paint(g, 0x3c4046));
+      const bx2 = p.x - 42 + i * 14;
+      const bol = new THREE.CylinderGeometry(0.35, 0.45, 0.9, 8);
+      bol.translate(bx2, base + 0.65, p.z + 31);
+      this.add("metal", paint(bol, 0x3a4046));
+      this.colliders.push({ t: "cyl", x: bx2, z: p.z + 31, r: 0.5, minY: base, maxY: base + 1.1 });
     }
-    this.lootCrate(240, 420);
-    this.lootCrate(330, 440);
+    // three gantry cranes along the quay edge
+    this.kvCrane(p.x - 30, p.z + 20, false);
+    this.kvCrane(p.x, p.z + 24, true);
+    this.kvCrane(p.x + 30, p.z + 20, false);
+    this.kvSupply(p.x - 24, p.z + 24.5);
+    // instanced container yard (west) + ledge stacks
+    this.kvContainers(p.x - 48, p.z - 24, 10, 9, 7);
+    // gauntlet maze (east): open-ended walk-through boxes + roof ramps
+    const mazeCols = [0x9a4a38, 0x3f6d8e, 0x5a7a4a, 0xb08a3e, 0x707880, 0x7a4a72];
+    const openBox = (bx: number, bz: number, topYOff: number) => {
+      const gy = this.getHeight(bx, bz);
+      const y0 = gy + topYOff;
+      const col = mazeCols[Math.floor(Math.abs(bx * 3 + bz)) % mazeCols.length];
+      for (const sgn of [-1, 1]) {
+        this.block("metal", bx, y0 + 1.3, bz + sgn * 1.15, 6.1, 2.6, 0.16, col);
+      }
+      this.block("metal", bx - 3.05, y0 + 1.3, bz, 0.16, 2.6, 2.44, col);
+      this.block("roof", bx, y0 + 2.68, bz, 6.3, 0.16, 2.55, 0x6e6a62);
+    };
+    const mazeSpots: [number, number][] = [
+      [26, -18], [35, -18], [44, -18],
+      [26, -10], [35, -10], [44, -10],
+    ];
+    for (const [mx, mz] of mazeSpots) openBox(p.x + mx, p.z + mz, 0);
+    // ramp stacks: plank ramps onto two container roofs
+    for (const [mx, mz] of [[22, -18], [48, -10]] as const) {
+      const rx = p.x + mx, rz = p.z + mz;
+      const gy = this.getHeight(rx, rz);
+      this.block("metal", rx, gy + 1.3, rz, 6.1, 2.6, 2.44, 0x5a7a4a);
+      this.block("metal", rx, gy + 1.3 + 2.6, rz, 6.1, 2.6, 2.44, 0x46606a);
+      this.addRamp(rx - 5.5, rx - 3, rz - 0.9, rz + 0.9, gy + 0.1, gy + 2.75, "x");
+      this.kvSlopeBox("wood", rx - 5.5, gy + 0.05, rz, rx - 3, gy + 2.7, rz, 1.8, 0.18, 0x8a6f4d);
+    }
+    this.kvSupply(p.x + 30, p.z - 5.2);
+    this.kvSupply(p.x + 44, p.z - 10, this.getHeight(p.x + 44, p.z - 10) + 2.76);
+    // customs warehouses on the north apron
+    this.kvCustoms(p.x - 26, p.z - 34);
+    this.kvCustoms(p.x + 22, p.z - 36);
+    // moored hull along the south edge (scenery + cover)
+    {
+      const hx = p.x - 6, hz = p.z + 40;
+      const hy = this.getHeight(hx, hz);
+      this.block("metal", hx, hy + 1.6, hz, 34, 3.6, 6.4, 0x6e4a3a);
+      this.kvBox("metal", hx + 19, hy + 1.6, hz, 6, 3.6, 5.2, 0x6e4a3a, 0.5);
+      this.kvBox("metal", hx - 8, hy + 4.1, hz, 6.06, 2.59, 2.44, 0x5a7a4a, 0);
+      this.kvBox("metal", hx + 1, hy + 4.1, hz + 1, 6.06, 2.59, 2.44, 0xb08a3e, 0);
+      this.kvBox("plaster", hx + 13, hy + 4.6, hz, 5, 3.4, 5.4, 0xd8d4c8, 0);
+    }
+    void base;
   }
 
+  /* ------------------------------------------------------ RIVERFRONT VILLAS -- */
   private kvVillas(p: { x: number; z: number }) {
     this.curChunk = "RIVERFRONT VILLAS";
-    const base = this.getHeight(p.x, p.z);
-    // lane + five riverfront houses facing east to the water
-    this.slab(p.x - 4, p.z, base + 0.1, 8, 96, "concrete", 0x9a9484);
-    const tints = [0xd8cdb8, 0xc9bfa8, 0xb8c4c9, 0xd3bfa5, 0xc4b498];
-    [122, 142, 162, 182, 202].forEach((z, i) => {
-      this.shed(p.x - 12, z, 11, 9, "E", i % 2 ? "plaster" : "wood", tints[i], 0x7a5a44);
-      this.kvBox("concrete", p.x - 4, this.getHeight(p.x - 4, z) + 0.15, z, 5, 0.3, 8, 0xa8a294, 0, false);
-    });
-    // garden hedges + a small north lookout deck
-    for (const hz of [112, 132, 152, 172, 192]) {
-      this.kvBox("rock", p.x + 4, this.getHeight(p.x + 4, hz) + 0.55, hz, 9, 1.1, 0.8, 0x3f5a34, 0);
+    // lane following the terrain
+    for (let dz = -34; dz <= 40; dz += 8) {
+      const lz = p.z + dz;
+      this.slab(p.x - 2, lz, this.getHeight(p.x - 2, lz) + 0.12, 7, 8.6, "concrete", 0x9a9484);
     }
-    this.kvBuilding(p.x - 16, p.z - 34, 12, 9, 2, "plaster", 0xd8cdb8, "E", { interior: true });
-    this.lootCrate(p.x - 8, 152);
+    const tints = [0xd8cdb8, 0xc9bfa8, 0xb8c4c9, 0xd3bfa5, 0xc4b498, 0xbcc8b4, 0xd0bfae, 0xc2b49c];
+    const west = [-26, -9, 8, 25];
+    const east = [-18, -1, 16, 33];
+    let idx = 0;
+    const house = (hx: number, hz: number, facade: Side) => {
+      this.kvHouse(hx, hz, 10.5, 8.5, facade, idx % 2 ? "plaster" : "wood", tints[idx % tints.length]);
+      const facing = facade === "E" ? 1 : -1;
+      // back shed + front hedge fence with a path gap + side supply cache
+      this.shed(hx - facing * 8.5, hz + 1.5, 5, 4, facade === "E" ? "W" : "E", "wood", 0x8a6f4d, 0x6e5136);
+      const fx = hx + facing * 6.4;
+      this.kvBox("rock", fx, this.getHeight(fx, hz) - 0.9, hz - 3.2, 0.6, 1.5, 3.6, 0x3f5a34, 0);
+      this.kvBox("rock", fx, this.getHeight(fx, hz) - 0.9, hz + 3.2, 0.6, 1.5, 3.6, 0x46643a, 0);
+      if (idx % 3 !== 2) this.kvSupply(hx + facing * 3.5, hz - 5.2);
+      idx++;
+    };
+    for (const dz of west) house(p.x - 15, p.z + dz, "E");
+    for (const dz of east) house(p.x + 11, p.z + dz, "W");
+    // small north lookout deck + bench row by the lane
+    {
+      const lx = p.x - 2, lz = p.z - 36;
+      const ly = this.getHeight(lx, lz);
+      this.block("wood", lx, ly + 1.4, lz, 7, 0.3, 5, 0x8a6f4d);
+      for (const [ox, oz] of [[-3, -2], [3, -2], [-3, 2], [3, 2]] as const) {
+        this.block("wood", lx + ox, ly + 0.7, lz + oz, 0.3, 1.4, 0.3, 0x6e5136);
+      }
+      this.buildStairs(lx - 3, lz + 4.5, 1.6, "z", -1, ly, ly + 1.55, "wood", 0x8a6f4d);
+      this.kvSupply(lx + 2, lz - 1, ly + 1.55);
+    }
   }
+
 
   /** Orchestrates the 12 Krasnov POI builders, then global infrastructure. */
   private buildKrasnovStructures() {
@@ -4494,6 +5646,9 @@ export class World {
     this.kvRibbons();
     this.kvScatter();
     this.propRegistry.build(this.group);
+    console.info(
+      `[krasnov] POI buildings=${this.kvBuildingCount} supplyCrates=${this.supplyN} elevators=${this.elevators.length} colliders=${this.colliders.length}`,
+    );
   }
 
   /* --------------------------------------------------------------- vegetation */
@@ -4910,6 +6065,11 @@ export class World {
     this.water.position.y = WATER_Y + Math.sin(this.time * 0.9) * 0.05;
     if (this.mapId === "krasnov_valley") this.chunkCuller.update(camera.x, camera.z);
     for (const sc of this.extraScrollTexs) sc.tex.offset.y = -((this.time * sc.speed) % 1);
+    for (const el of this.elevators) el.update(dt);
+    if (this.blinkers.length) {
+      const blink = this.time % 1.6 < 1.0;
+      for (const b of this.blinkers) if (b.visible !== blink) b.visible = blink;
+    }
     // scenic water: scroll falls/stream foam, swirl the plunge pool, cycle
     // mist sprites and fountain jets (all allocations stay in build*)
     if (this.fallsTexA) this.fallsTexA.offset.y = -((this.time * 1.35) % 1);

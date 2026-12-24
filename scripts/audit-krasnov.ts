@@ -156,10 +156,10 @@ check("guard posts instanced", world.propRegistry.instanceCount("guardPost") > 8
 // traversal assets
 const balloons = world.zips.filter((z) => z.kind === "balloon").length;
 const ascenders = world.zips.filter((z) => z.kind === "ascender").length;
-check("balloons x5", balloons === 5 && world.balloons.length === 5, `zips=${balloons} state=${world.balloons.length}`);
-check("ascenders x5", ascenders === 5, `n=${ascenders}`);
+check("balloons x6", balloons === 6 && world.balloons.length === 6, `zips=${balloons} state=${world.balloons.length}`);
+check("ascenders x9", ascenders === 9, `n=${ascenders}`);
 check("vehicle spots", (KRASNOV_DEF.vehicleSpots ?? []).length >= 18, `n=${(KRASNOV_DEF.vehicleSpots ?? []).length}`);
-check("buy stations", (KRASNOV_DEF.buyStations ?? []).length === 6, `n=${(KRASNOV_DEF.buyStations ?? []).length}`);
+check("buy stations", (KRASNOV_DEF.buyStations ?? []).length === 14, `n=${(KRASNOV_DEF.buyStations ?? []).length}`);
 
 // zone + flight scaling
 {

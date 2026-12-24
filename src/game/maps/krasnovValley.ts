@@ -311,25 +311,23 @@ export interface KrasnovSpot {
 /** Extra SUV/ATV parking across the valley (the platform spawns one vehicle per spot). */
 export const KRASNOV_VEHICLE_SPOTS: KrasnovSpot[] = [
   { kind: "suv", x: -4, z: 22, yaw: 1.57 }, // Central Plaza east edge
-  { kind: "atv", x: -18, z: 42, yaw: 0 },
   { kind: "suv", x: 362, z: 30, yaw: 1.57 }, // Mega Depot yard
-  { kind: "suv", x: 382, z: 52, yaw: 3.14 },
-  { kind: "atv", x: 376, z: 18, yaw: -1.57 },
   { kind: "suv", x: 272, z: 436, yaw: 0 }, // Cargo Port apron
-  { kind: "suv", x: 296, z: 414, yaw: 1.57 },
-  { kind: "atv", x: 258, z: 442, yaw: -0.6 },
   { kind: "suv", x: 220, z: 292, yaw: 1.57 }, // Grand Station forecourt
-  { kind: "atv", x: 244, z: 310, yaw: 0.4 },
   { kind: "suv", x: -150, z: -428, yaw: 1.57 }, // Hydro Dam crest (west end)
-  { kind: "suv", x: -352, z: -320, yaw: 0.8 }, // Garrison Base parade ground
-  { kind: "atv", x: -368, z: -342, yaw: -0.7 },
-  { kind: "atv", x: -162, z: 330, yaw: 1.57 }, // Storage Yard gate
+  { kind: "suv", x: -352, z: -320, yaw: 0.8 }, // Garrison motor pool
   { kind: "suv", x: 338, z: -348, yaw: 0.5 }, // Quarry pit rim
   { kind: "suv", x: 198, z: -132, yaw: 0 }, // Stadium west gate
-  { kind: "atv", x: -382, z: -18, yaw: 0 }, // Airfield apron
   { kind: "suv", x: -64, z: 158, yaw: 1.57 }, // Riverfront Villas lane
+  { kind: "suv", x: -158, z: 314, yaw: 1.57 }, // Storage Yard gate
+  { kind: "atv", x: -18, z: 42, yaw: 0 }, // Central Plaza south lawn
+  { kind: "atv", x: 376, z: 18, yaw: -1.57 }, // Mega Depot east dock
+  { kind: "atv", x: 258, z: 442, yaw: -0.6 }, // Cargo Port, east of the port bridge
+  { kind: "atv", x: 244, z: 310, yaw: 0.4 }, // Grand Station yard
+  { kind: "atv", x: -368, z: -342, yaw: -0.7 }, // Garrison barracks row
+  { kind: "atv", x: -382, z: -18, yaw: 0 }, // Airfield apron
   { kind: "atv", x: 246, z: 424, yaw: 1.57 }, // south bridge east bank
-  { kind: "suv", x: -322, z: -52, yaw: 0 }, // ring west leg
+  { kind: "atv", x: -196, z: -206, yaw: 1.57 }, // Broadcast Hill access track
 ];
 
 export interface KrasnovBuyStation {
@@ -345,13 +343,22 @@ export const KRASNOV_BUY_STATIONS: KrasnovBuyStation[] = [
   { name: "MEGA DEPOT", x: 360, z: 30 },
   { name: "GARRISON BASE", x: -352, z: -322 },
   { name: "AIRFIELD", x: -382, z: -30 },
+  { name: "HYDRO DAM", x: -172, z: -410 },
+  { name: "QUARRY", x: 338, z: -352 },
+  { name: "STADIUM", x: 196, z: -138 },
+  { name: "STORAGE YARD", x: -158, z: 306 },
+  { name: "RIVERFRONT VILLAS", x: -58, z: 168 },
+  { name: "BROADCAST HILL", x: -218, z: -198 },
+  { name: "EAST BANK", x: 44, z: -392 },
+  { name: "WEST RING", x: -318, z: -48 },
 ];
 
-/** Redeploy balloon pads (extra balloons for the long flights across the valley). */
+/** Redeploy balloon pads (6, distributed around the outer POIs for instant sky rotations). */
 export const KRASNOV_BALLOON_SPOTS: { x: number; z: number; yaw: number }[] = [
   { x: -152, z: -404, yaw: 0.5 }, // Hydro Dam west abutment overlook
   { x: -10, z: 64, yaw: 0 }, // Central Plaza south lawn
   { x: 272, z: 452, yaw: -0.8 }, // Cargo Port, east of the port bridge
   { x: 398, z: -332, yaw: 1.2 }, // Quarry east rim
   { x: -150, z: 352, yaw: 0.3 }, // Storage Yard south field
+  { x: 246, z: -116, yaw: -0.7 }, // Stadium east meadow
 ];

@@ -56,6 +56,8 @@ export interface MapDef {
   zonePhases: ZonePhaseDef[];
   /** lobby bot-count default when this map is picked */
   botDefault: number;
+  /** contract radio count (absent = the Sector 04 default of 8) */
+  contractRadios?: number;
   vehicleSpots?: KrasnovSpot[];
   buyStations?: KrasnovBuyStation[];
   railCtrl?: [number, number][];
@@ -111,6 +113,7 @@ export const KRASNOV_DEF: MapDef = {
     { wait: 30, shrink: 35, r: 14 },
   ],
   botDefault: 36,
+  contractRadios: 14,
   vehicleSpots: KRASNOV_VEHICLE_SPOTS,
   buyStations: KRASNOV_BUY_STATIONS,
   railCtrl: KRASNOV_RAIL_CTRL,

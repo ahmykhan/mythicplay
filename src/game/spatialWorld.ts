@@ -53,6 +53,11 @@ export class SpatialGrid<T> {
     return this.count;
   }
 
+  /** number of occupied hash cells (diagnostics/reporting) */
+  get bucketCount(): number {
+    return this.buckets.size;
+  }
+
   clear(): void {
     this.buckets.clear();
     this.count = 0;
