@@ -1131,8 +1131,12 @@ export class Game {
     this.syncLobby();
     const actor = this.actors.find((a) => !a.bot && this.setup?.actors[a.id].peer === id);
     if (actor?.alive) {
-      // a disconnected player is out of the match
+      // a disconnected player is out of the match; clear the in-plane
+      // invulnerability immediately (animate() re-derives it from air state
+      // next tick — leaving it set would make damage() swallow the kill and
+      // strand the disconnected player alive on the ground)
       if (actor.air === PLANE) actor.air = GROUND;
+      actor.invulnerable = false;
       this.match?.damage(actor, 1e6, null, false, "Disconnected", true);
     }
     if (gone) this.announce("PLAYER LEFT", gone.name, "warn");

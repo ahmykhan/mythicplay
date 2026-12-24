@@ -378,6 +378,12 @@ export class Input {
     this.lookX = this.lookY = 0;
     this.mouseFire = this.mouseAim = false;
     this.sprintLocked = false;
+    // stale Shift-tap state must not leak across matches/blur: a latched
+    // double-tap or sprint edge would fire on the first frames of the next
+    // match, and an old timestamp could fake a fresh double-tap window
+    this.doubleTapSprint = false;
+    this.sprintEdge = false;
+    this.lastShiftAt = -1e9;
     this.touch.mx = this.touch.my = 0;
     this.touch.fire = this.touch.sprint = false;
     this.touch.lean = 0;
