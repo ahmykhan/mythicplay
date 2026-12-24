@@ -30,6 +30,7 @@ import { Pickups } from "./pickups";
 import { BUY_LOCAL, FLATBED_CRATE_LOCAL, TRAIN_SPEED, TrainRig, fromCarLocal, trainNearCrossing, type RailFrame } from "./train";
 import { Grenades, Knives } from "./props";
 import { DISABLED_FRAC, VEHICLE_SPOTS, spawnVehicle, type Vehicle } from "./vehicles";
+import { mapDef, isMapId, type MapId } from "./mapDef";
 import { Soldier } from "./soldier";
 import {
   ARENA_BASE_X, ARENA_STRIDE, DUEL_COUNTDOWN, DetentionArena, arenaGate, clampToArena,
@@ -122,15 +123,16 @@ export class Game {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.PerspectiveCamera(62, 1, 0.05, 2200);
-  private readonly world: World;
+  private world: World;
   private readonly effects: Effects;
   private readonly thermal: ThermalPass;
   private readonly zone: Zone;
   private readonly pickups: Pickups;
   private readonly grenades: Grenades;
   private readonly knives: Knives;
-  private readonly vehicles: Vehicle[];
-  private readonly trainRig: TrainRig;
+  private vehicles: Vehicle[];
+  private vehicleSpots: typeof VEHICLE_SPOTS = VEHICLE_SPOTS;
+  private trainRig: TrainRig;
   private readonly trainFrameTmp: RailFrame = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 };
   private tmpV: THREE.Vector3 | null = null;
   private readonly trainBuyPt = { x: 0, y: 0, z: 0 };
@@ -268,7 +270,7 @@ export class Game {
     const profile = this.accounts.restore();
     this.store = createStore<HudState>({
       phase: profile ? "menu" : "auth", touch, settings, profile, persistent: this.accounts.persistent,
-      online: "off", busy: false, roomCode: "", lobby: [], myId: 0, lobbyMode: "ffa", botCount: 10, ping: 0,
+      online: "off", busy: false, roomCode: "", lobby: [], myId: 0, lobbyMode: "ffa", botCount: 10, mapId: "sector04", ping: 0,
       voiceOn: false, voiceError: null, voiceChannel: "all", voiceTalking: false, voicePeers: [],
       friends: [], friendsBusy: false, friendInvite: null, joinCode: roomCodeFromUrl(),
       mode: "campaign", level: 1, themeName: "", score: 0, kills: 0, alive: 0, teamsAlive: 0, health: 100, armor: 0, armorAbs: 0, plateFlash: 0, uavActive: false, stimActive: false, stims: 0, uavCharges: 0, cash: 0, gasMask: 0, hasSelfRevive: false, counterActive: false, strikeHeld: 0, streak: null, binocState: "none", banner: null, radarJammed: false, droneActive: false, loadoutPicker: false, nearLoadoutCrate: false, strikeCd: 0, binoc: false, binocDist: 0, contractKind: "", contractT: 0, contractBars: 0, contractProg: -1, buyNear: -1, advancedUav: false, uavStack: 0, trophies: 1, perk1: "", perk2: "", perk3: "", fieldKind: "silent", fieldFrac: 1, silentT: 0, scannerBat: 1, nearCrate: false, scannerUp: false, buyOpen: false, buyStation: "", duos: false, redeployReady: false, respawnIn: -1, stamina: 1, armorBreakAt: 0, inGas: false, helmet: false,
@@ -773,7 +775,7 @@ export class Game {
     this.uplink.group.visible = false;
     this.effects.clear();
     this.zone.hide();
-    this.vehicles.forEach((v, i) => v.reset(VEHICLE_SPOTS[i].x, VEHICLE_SPOTS[i].z, VEHICLE_SPOTS[i].yaw));
+    this.vehicles.forEach((v, i) => v.reset(this.vehicleSpots[i].x, this.vehicleSpots[i].z, this.vehicleSpots[i].yaw));
     this.planeMesh.visible = false;
     this.tagEls.forEach((el) => el.remove());
     this.tagEls.clear();
@@ -841,6 +843,9 @@ export class Game {
   }
 
   private buildSetup(mode: MatchMode, level: number, players: LobbyPlayer[], bots: number): MatchSetup {
+    // campaign always runs on Sector 04; online matches use the lobby pick
+    const mapId: MapId = mode === "campaign" ? "sector04" : isMapId(this.store.get().mapId) ? this.store.get().mapId : "sector04";
+    const mDef = mapDef(mapId);
     const seed = (Math.random() * 2 ** 31) | 0;
     const rng = mulberry32(seed);
     const cfg = mode === "campaign" ? getLevel(level) : getOnlineConfig();
@@ -886,7 +891,7 @@ export class Game {
       }
     }
     return {
-      mode, level, seed, actors, path: makeFlight(rng),
+      mapId, mode, level, seed, actors, path: makeFlight(rng, mDef.flight),
       resurgence: this.store.get().settings.resurgence ?? false,
       surge: this.store.get().settings.variant === "surge",
       duos: mode === "campaign" && brMode === "duos",
@@ -894,7 +899,42 @@ export class Game {
     };
   }
 
+  /**
+   * Load the requested map if it is not the active one. Disposes the old
+   * world's GPU geometries/materials plus the train rig and vehicle meshes,
+   * then rebuilds every world-bound system (train, pickups, grenades/knives
+   * world refs, zone phases/POIs, vehicles) on the new map. Runs at the top
+   * of launch(), before clearMatch(), so a match never touches a stale world.
+   */
+  private ensureMap(mapId: MapId) {
+    if (this.world.mapId === mapId) return;
+    const def = mapDef(mapId);
+    for (const v of this.vehicles) {
+      this.scene.remove(v.mesh);
+      this.disposeGroup(v.mesh);
+    }
+    this.vehicles = [];
+    for (const g of this.trainRig.groups) {
+      this.scene.remove(g);
+      this.disposeGroup(g);
+    }
+    this.world.dispose(this.scene);
+    this.world = new World(this.scene, mapId);
+    this.trainRig = new TrainRig(this.world.railPath, this.scene);
+    this.world.trainSimRef = this.trainRig.sim;
+    (this.grenades as unknown as { world: World }).world = this.world;
+    (this.knives as unknown as { world: World }).world = this.world;
+    this.pickups.rebuild(this.world, def.buyStations ?? BUY_STATIONS);
+    this.pickups.addTrainCrate();
+    this.zone.setPhases(def.zonePhases);
+    this.zone.setPois(this.world.pois);
+    this.vehicleSpots = (def.vehicleSpots ?? VEHICLE_SPOTS) as typeof VEHICLE_SPOTS;
+    this.vehicles = this.vehicleSpots.map((sp) => spawnVehicle(this.scene, this.world, sp.kind, sp.x, sp.z, sp.yaw));
+    this.store.set({ mapId });
+  }
+
   private launch(setup: MatchSetup) {
+    this.ensureMap(isMapId(setup.mapId) ? setup.mapId : this.world.mapId);
     this.audio.unlock();
     // voice teams come from the setup; sync again once this.setup is assigned below
     this.clearMatch();
@@ -1100,9 +1140,15 @@ export class Game {
     this.announce("DISCONNECTED", reason, "warn");
   }
 
-  setLobby(partial: { mode?: MatchMode; bots?: number }) {
+  setLobby(partial: { mode?: MatchMode; bots?: number; map?: MapId }) {
     const s = this.store.get();
-    this.store.set({ lobbyMode: partial.mode ?? s.lobbyMode, botCount: partial.bots ?? s.botCount });
+    const mapId = partial.map && this.host ? partial.map : s.mapId;
+    let botCount = partial.bots ?? s.botCount;
+    if (partial.map && this.host && partial.map !== s.mapId) {
+      const defBot = mapDef(mapId).botDefault;
+      if (botCount < defBot) botCount = defBot;
+    }
+    this.store.set({ lobbyMode: partial.mode ?? s.lobbyMode, botCount, mapId });
     this.syncLobby();
   }
 
@@ -1110,7 +1156,7 @@ export class Game {
     if (!this.host) return;
     const { lobbyMode, botCount } = this.store.get();
     this.store.set({ lobby: [...this.lobby] });
-    this.host.broadcast({ t: "lobby", players: this.lobby, mode: lobbyMode, bots: botCount });
+    this.host.broadcast({ t: "lobby", players: this.lobby, mode: lobbyMode, bots: botCount, mapId: this.store.get().mapId });
     this.syncVoiceRoster();
   }
 
@@ -1184,7 +1230,10 @@ export class Game {
         break;
       case "lobby":
         this.lobby = msg.players;
-        this.store.set({ lobby: msg.players, lobbyMode: msg.mode, botCount: msg.bots });
+        this.store.set({
+          lobby: msg.players, lobbyMode: msg.mode, botCount: msg.bots,
+          mapId: isMapId(msg.mapId) ? msg.mapId : "sector04",
+        });
         this.syncVoiceRoster();
         break;
       case "start":
@@ -1452,17 +1501,17 @@ export class Game {
   private nearBuyStation(maxR = 2.6, only = -1): number {
     const me = this.local?.me;
     if (!me || !me.alive || me.downed || me.air !== GROUND || me.veh >= 0) return -1;
-    // mobile buy station in the moving boxcar: sentinel index BUY_STATIONS.length
-    if (only < 0 || only === BUY_STATIONS.length) {
+    // mobile buy station in the moving boxcar: sentinel index stations.length
+    if (only < 0 || only === this.pickups.stations.length) {
       this.trainRig.carPoint(BUY_LOCAL.car, BUY_LOCAL.x, BUY_LOCAL.y + 0.5, BUY_LOCAL.z, this.trainBuyPt);
       if (Math.hypot(this.trainBuyPt.x - me.pos.x, this.trainBuyPt.z - me.pos.z) < Math.max(maxR, 3.2) &&
-        Math.abs(me.pos.y - this.trainBuyPt.y) < 3.5) return BUY_STATIONS.length;
+        Math.abs(me.pos.y - this.trainBuyPt.y) < 3.5) return this.pickups.stations.length;
     }
-    if (only >= BUY_STATIONS.length) return -1;
+    if (only >= this.pickups.stations.length) return -1;
     const from = only >= 0 ? only : 0;
-    const to = only >= 0 ? only + 1 : BUY_STATIONS.length;
+    const to = only >= 0 ? only + 1 : this.pickups.stations.length;
     for (let i = from; i < to; i++) {
-      const s = BUY_STATIONS[i];
+      const s = this.pickups.stations[i];
       if (Math.hypot(s.x - me.pos.x, s.z - me.pos.z) < maxR && Math.abs(me.pos.y - this.world.getHeight(s.x, s.z)) < 3) return i;
     }
     return -1;
@@ -1477,7 +1526,7 @@ export class Game {
     } else if (!this.store.get().touch) {
       this.input.requestLock();
     }
-    this.store.set({ buyOpen: open, buyStation: open && idx >= 0 ? (BUY_STATIONS[idx]?.name ?? "FREIGHT TRAIN") : "" });
+    this.store.set({ buyOpen: open, buyStation: open && idx >= 0 ? (this.pickups.stations[idx]?.name ?? "FREIGHT TRAIN") : "" });
   }
 
   private setLoadoutPicker(open: boolean) {
@@ -3184,7 +3233,7 @@ export class Game {
       aliveCount: this.actors.filter((a) => a.alive).length,
       uavPhase: local.uavActive ? (this.mt % 2.5) / 2.5 : -1,
       foes: uavFoes,
-      stations: BUY_STATIONS,
+      stations: this.pickups.stations,
       radios: this.radios,
       contractTarget:
         this.contract?.kind === "bounty" && this.actors[this.contract.targetId]
@@ -3602,7 +3651,7 @@ export class Game {
       uavStack: local.uavStack,
       trophies: local.trophies,
       buyOpen: this.buyOpen,
-      buyStation: this.buyOpen && this.buyStationIdx >= 0 ? BUY_STATIONS[this.buyStationIdx].name : "",
+      buyStation: this.buyOpen && this.buyStationIdx >= 0 ? this.pickups.stations[this.buyStationIdx].name : "",
       duos: !!this.setup.duos,
       redeployReady: !!this.setup.duos && this.actors.some((a) => a !== me && a.teamId === me.teamId && !a.alive),
       respawnIn: !me.alive && this.respawnDeadline > 0 ? Math.max(0, Math.ceil(this.respawnDeadline - this.mt)) : -1,

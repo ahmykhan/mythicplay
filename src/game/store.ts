@@ -4,6 +4,7 @@ import type { FriendEntry } from "./friends";
 import type { Loadout } from "./loadout";
 import type { StreakId } from "./killstreaks";
 import type { FriendPresenceState, LethalId, LobbyPlayer, MatchMode, TacticalId, BotDifficulty } from "./types";
+import type { MapId } from "./mapDef";
 
 export type Phase = "auth" | "menu" | "lobby" | "playing" | "paused" | "results";
 
@@ -147,6 +148,8 @@ export interface HudState {
   myId: number;
   lobbyMode: MatchMode;
   botCount: number;
+  /** lobby map pick (host-owned, synced to the whole room) */
+  mapId: MapId;
   ping: number;
   /* voice chat */
   voiceOn: boolean;

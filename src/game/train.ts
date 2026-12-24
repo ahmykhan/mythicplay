@@ -69,19 +69,21 @@ export class RailPath {
   readonly pts: { x: number; y: number; z: number }[] = [];
   readonly length: number;
   readonly stationS: number;
+  /** platform centre point (the levelled station throat) */
+  readonly stationPoint: { x: number; y: number; z: number };
   readonly bridgeSpans: { s0: number; s1: number }[] = [];
 
-  constructor(getH: (x: number, z: number) => number, padRailY: number) {
+  constructor(getH: (x: number, z: number) => number, padRailY: number, ctrl: [number, number][] = RAIL_CTRL, stationCtrl = STATION_CTRL) {
     // dense Catmull-Rom sampling (~0.35 m), recording control-point arc positions
     const dense: { x: number; z: number }[] = [];
     const denseCum: number[] = [0];
     const ctrlS: number[] = [];
-    const n = RAIL_CTRL.length;
+    const n = ctrl.length;
     const SUB = 44;
     for (let i = 0; i < n; i++) {
       ctrlS.push(denseCum[denseCum.length - 1]);
-      const p0 = RAIL_CTRL[(i - 1 + n) % n], p1 = RAIL_CTRL[i];
-      const p2 = RAIL_CTRL[(i + 1) % n], p3 = RAIL_CTRL[(i + 2) % n];
+      const p0 = ctrl[(i - 1 + n) % n], p1 = ctrl[i];
+      const p2 = ctrl[(i + 1) % n], p3 = ctrl[(i + 2) % n];
       for (let k = 0; k < SUB; k++) {
         const [x, z] = catmull(p0, p1, p2, p3, k / SUB);
         const prev = dense[dense.length - 1];
@@ -91,7 +93,7 @@ export class RailPath {
     }
     const total = denseCum[denseCum.length - 1] +
       Math.hypot(dense[0].x - dense[dense.length - 1].x, dense[0].z - dense[dense.length - 1].z);
-    const stationDenseS = ctrlS[STATION_CTRL];
+    const stationDenseS = ctrlS[stationCtrl];
     this.length = total;
     this.stationS = stationDenseS;
 
@@ -171,20 +173,22 @@ export class RailPath {
     // blend edge — limiter passes last so the cap always wins the final word
     limitPass(true);
     limitPass(false);
-    // pull the station throat onto the straight platform corridor (z = SZ,
-    // x advancing at 1 m per sample) so the consist rests square to the
-    // fixed platform geometry
+    // pull the station throat onto the straight platform corridor (east-west
+    // through the station control point, x advancing at 1 m per sample) so
+    // the consist rests square to the fixed platform geometry
+    const anchor = ctrl[stationCtrl];
     for (let i = 0; i < count; i++) {
       let d = circDist(i, this.stationS, total);
       if (d < 34) {
         const behind = wrapS(this.stationS - i, total) < total / 2;
         const sgn = behind ? -1 : 1;
         const w = smoothstep(34, 12, d);
-        xs[i] = lerp(xs[i], -52 + sgn * d, w);
-        zs[i] = lerp(zs[i], -50, w);
+        xs[i] = lerp(xs[i], anchor[0] + sgn * d, w);
+        zs[i] = lerp(zs[i], anchor[1], w);
       }
     }
     for (let i = 0; i < count; i++) this.pts.push({ x: xs[i], y: y[i], z: zs[i] });
+    this.stationPoint = this.pts[Math.round(this.stationS) % count];
     // bridge spans: where the deck rides > 1.15 m above the ground for a stretch
     let runStart = -1;
     for (let i = 0; i <= count; i++) {
@@ -1399,14 +1403,14 @@ export function buildRailWorld(world: World, path: RailPath): RailPath {
   const B = (bucket: string, x: number, y: number, z: number, w: number, h: number, d: number, color: number, collide = true) =>
     world.railBlock(bucket, x, y, z, w, h, d, color, collide);
   const railY = padRailY;
-  const SX = STATION_POS.x, SZ = STATION_POS.z;
+  const SX = path.stationPoint.x, SZ = path.stationPoint.z;
 
   // ---- station sidings track (straight, north of the main line) ----
   const sidingFrames: RailFrame[] = [];
-  for (let x = -88; x <= -16; x += 2) sidingFrames.push({ x, y: railY, z: SZ - 6.8, yaw: Math.PI / 2, pitch: 0 });
+  for (let x = SX - 36; x <= SX + 36; x += 2) sidingFrames.push({ x, y: railY, z: SZ - 6.8, yaw: Math.PI / 2, pitch: 0 });
   trackVisuals(world, sidingFrames, false, 2);
   // buffer stops
-  for (const bx of [-88.5, -15.5]) {
+  for (const bx of [SX - 36.5, SX + 36.5]) {
     B("steel", bx, railY + 0.55, SZ - 6.8, 0.5, 1.1, 2.4, 0x8a3324);
     B("steel", bx, railY + 0.95, SZ - 6.8, 0.7, 0.35, 2.5, 0xd8d3c3);
   }

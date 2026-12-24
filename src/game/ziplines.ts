@@ -475,6 +475,7 @@ function buildBalloon(world: World, out: ZipAnchor[], bx: number, baseY: number,
  * fy(2)+0.25, warehouse top+0.25 where top = base+8.5.
  */
 export function buildZiplines(world: World): ZipAnchor[] {
+  if (world.mapId === "krasnov_valley") return buildKrasnovZiplines(world);
   const out: ZipAnchor[] = [];
   const gh = (x: number, z: number) => world.getHeight(x, z);
 
@@ -511,5 +512,37 @@ export function buildZiplines(world: World): ZipAnchor[] {
   buildBalloon(world, out, 168, gh(168, 152), 152, 1.2, 2); // THE RUINS, open ground west of the tower shell
   world.balloons.push({ hp: BALLOON_HP, ready: true, readyAt: 0 });
 
+  return out;
+}
+
+/** Krasnov Valley traversal: ascenders on the tall blocks, dam/plaza/stadium
+ *  ziplines and five redeploy balloons for the long crossings. */
+function buildKrasnovZiplines(world: World): ZipAnchor[] {
+  const out: ZipAnchor[] = [];
+  const gh = (x: number, z: number) => world.getHeight(x, z);
+
+  /* --- vertical roof ascenders (5) --- */
+  // Central Plaza SE tower (5 floors: base 3.35 -> roof 19.85)
+  buildAscender(world, out, 34, 67.05, gh(34, 67.05), 19.85, 0, 1);
+  // Central Plaza NW block (4 floors, north face)
+  buildAscender(world, out, -50, -9.55, gh(-50, -9.55), gh(-50, 0) + 13.35, 0, -1);
+  // Grand Station hotel (5 floors, south face)
+  buildAscender(world, out, 178, 285.05, gh(178, 285.05), gh(178, 278) + 16.65, 0, 1);
+  // Garrison HQ (3 floors, south face)
+  buildAscender(world, out, -366, -342.45, gh(-366, -342.45), gh(-366, -350) + 10.05, 0, 1);
+  // Mega Depot warehouse (3 floors, north face)
+  buildAscender(world, out, 370, 18.45, gh(370, 18.45), gh(370, 34) + 10.05, 0, -1);
+
+  /* --- horizontal / sloped ziplines (3) --- */
+  buildZip(world, out, { x: 34, y: 19.85, z: 60 }, 3.0, { x: -8, y: gh(-8, 34), z: 34 }, 3.2); // Plaza tower -> fountain square
+  buildZip(world, out, { x: -70, y: 34.1, z: -428 }, 2.4, { x: -38, y: gh(-38, -392), z: -392 }, 3.0); // Dam crest -> east terrace
+  buildZip(world, out, { x: 246, y: gh(246, -150) + 10.4, z: -150 }, 2.6, { x: 292, y: gh(292, -72), z: -72 }, 3.4); // Stadium rim -> depot spur
+
+  /* --- redeploy balloons (5) --- */
+  world.balloons = [];
+  for (const spot of world.def.balloonSpots ?? []) {
+    buildBalloon(world, out, spot.x, gh(spot.x, spot.z), spot.z, spot.yaw, world.balloons.length);
+    world.balloons.push({ hp: BALLOON_HP, ready: true, readyAt: 0 });
+  }
   return out;
 }

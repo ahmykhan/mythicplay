@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { ATTACHMENT_OPTIC, BUY_STATIONS, TROPHY_CHARGES, TROPHY_RADIUS, type MagSlot, type MuzzleSlot, type OpticSlot, type WeaponId } from "./config";
+import { ATTACHMENT_OPTIC, BUY_STATIONS, TROPHY_CHARGES, TROPHY_RADIUS, type BuyStationDef, type MagSlot, type MuzzleSlot, type OpticSlot, type WeaponId } from "./config";
 import type { Effects } from "./effects";
 import { box, characterMaterial, createAirdropCrate, createLoadoutCrate, createLoot, createParachute, createPlane, createRadarDrone, createStrikeJet, cyl, gunGeometry, gunMaterial, merge, type LootType } from "./models";
 import {
@@ -156,6 +156,9 @@ export class Pickups {
   /** ground weapons lying in the world (host-spawned: crates, death drops, swaps) */
   readonly weapons = new Map<number, GroundWeapon>();
   private readonly crateGroup = new THREE.Group();
+  /** buy stations for the active map (sentinel index = stations.length) */
+  stations: BuyStationDef[];
+  private readonly stationGroups: THREE.Group[] = [];
   /** deployed Trophy Systems (host-synced through the trophy events) */
   readonly trophies = new Map<number, TrophyDevice>();
   private readonly strikes: StrikeFx[] = [];
@@ -186,16 +189,22 @@ export class Pickups {
   private readonly arcs = new Map<number, { t: number; baseY: number }>();
   private time = 0;
   private readonly scene: THREE.Scene;
-  private readonly world: World;
+  private world: World;
   private readonly effects: Effects;
 
-  constructor(scene: THREE.Scene, world: World, effects: Effects) {
+  constructor(scene: THREE.Scene, world: World, effects: Effects, stations: BuyStationDef[] = BUY_STATIONS) {
     this.scene = scene;
     this.world = world;
     this.effects = effects;
+    this.stations = stations;
     this.plane.visible = this.crate.visible = this.chute.visible = false;
     scene.add(this.plane, this.crate, this.chute);
-    world.lootCrates.forEach((spot, id) => {
+    this.buildStatic();
+  }
+
+  /** Loot crates + buy stations for the active map (rebuilt on map switch). */
+  private buildStatic() {
+    this.world.lootCrates.forEach((spot, id) => {
       const color = spot.gold ? 0xffc233 : 0x35a7ff;
       const group = new THREE.Group();
       group.position.set(spot.x, spot.y, spot.z);
@@ -237,14 +246,14 @@ export class Pickups {
         lid, beacon, icon, lidMat, beaconMat, group,
       });
     });
-    scene.add(this.crateGroup);
+    this.scene.add(this.crateGroup);
     // Buy Station kiosks: teal counter + glowing screen + spinning gold marker
     const kioskBase = new THREE.MeshStandardMaterial({ color: 0x1f4a44, roughness: 0.55, metalness: 0.35 });
     const kioskDark = new THREE.MeshStandardMaterial({ color: 0x14262b, roughness: 0.7, metalness: 0.3 });
     const goldMat = new THREE.MeshBasicMaterial({ color: 0xffc233 });
-    for (const st of BUY_STATIONS) {
+    for (const st of this.stations) {
       const g = new THREE.Group();
-      g.position.set(st.x, world.getHeight(st.x, st.z), st.z);
+      g.position.set(st.x, this.world.getHeight(st.x, st.z), st.z);
       g.rotation.y = Math.atan2(-st.x, 8 - st.z);
       const base = new THREE.Mesh(new THREE.BoxGeometry(1.7, 1.15, 0.75), kioskBase);
       base.position.y = 0.58;
@@ -262,8 +271,37 @@ export class Pickups {
       beacon.position.set(0, 2.3, 0.15);
       this.stationBeacons.push(beacon);
       g.add(base, screen, roof, postL, postR, beacon);
-      scene.add(g);
+      this.stationGroups.push(g);
+      this.scene.add(g);
     }
+  }
+
+  /** Swap loot crates + buy stations to a new map's world, disposing the old GPU meshes. */
+  rebuild(world: World, stations: BuyStationDef[]) {
+    const disposeShared = (root: THREE.Object3D) => {
+      root.traverse((o) => {
+        const mesh = o as THREE.Mesh;
+        if (!mesh.isMesh) return;
+        mesh.geometry?.dispose();
+        const mat = mesh.material as THREE.Material;
+        if (mat !== characterMaterial && mat !== this.stationScreenMat) mat.dispose();
+      });
+    };
+    for (const c of this.crates) {
+      this.crateGroup.remove(c.group);
+      disposeShared(c.group);
+    }
+    this.crates.length = 0;
+    this.trainCrateId = -1;
+    for (const g of this.stationGroups) {
+      this.scene.remove(g);
+      disposeShared(g);
+    }
+    this.stationGroups.length = 0;
+    this.stationBeacons.length = 0;
+    this.world = world;
+    this.stations = stations;
+    this.buildStatic();
   }
 
   reset() {

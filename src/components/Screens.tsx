@@ -1329,8 +1329,18 @@ export function LobbyScreen({ game, hud }: { game: Game; hud: HudState }) {
             </button>
           </div>
           <div className="flex items-center gap-1.5">
+            <span className="w-12 text-xs font-bold text-white/60">MAP</span>
+            <button type="button" onClick={() => host && game.setLobby({ map: "sector04" })} className={chip(hud.mapId === "sector04")}>
+              SECTOR 04
+            </button>
+            <button type="button" onClick={() => host && game.setLobby({ map: "krasnov_valley" })} className={chip(hud.mapId === "krasnov_valley")}>
+              KRASNOV VALLEY
+            </button>
+            {!host && <span className="text-[11px] text-white/45">HOST PICKS</span>}
+          </div>
+          <div className="flex items-center gap-1.5">
             <span className="w-12 text-xs font-bold text-white/60">BOTS</span>
-            {[0, 5, 10, 18].map((n) => (
+            {[0, 5, 10, 18, 36].map((n) => (
               <button key={n} type="button" onClick={() => game.setLobby({ bots: n })} className={chip(hud.botCount === n)}>
                 {n}
               </button>

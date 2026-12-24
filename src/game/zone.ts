@@ -2,6 +2,7 @@ import * as THREE from "three";
 import * as Tex from "./textures";
 import { TAU, lerp, rand } from "./utils";
 import { PLAY_RADIUS } from "./world";
+import type { ZonePhaseDef } from "./mapDef";
 
 export interface Circle {
   x: number;
@@ -140,6 +141,8 @@ export class Zone {
   finished = false;
   private from: Circle = { x: 0, z: 0, r: 255 };
   private phase = 0;
+  /** active map's circle phases (Sector 04 defaults; engine swaps per map) */
+  private phases: ZonePhaseDef[] = PHASES;
   private pois: { x: number; z: number }[] = [];
   timer = 0;
   private pace = 1;
@@ -154,7 +157,8 @@ export class Zone {
   private readonly dummy = new THREE.Object3D();
   private time = 0;
 
-  constructor(scene: THREE.Scene) {
+  constructor(scene: THREE.Scene, phases?: ZonePhaseDef[]) {
+    if (phases) this.setPhases(phases);
     this.mesh = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 1, 128, 1, true), createToxicGasWallMaterial());
     this.mesh.renderOrder = 5;
     this.mesh.visible = false;
@@ -234,17 +238,28 @@ export class Zone {
   }
 
   reset(pace: number) {
-    this.current = { x: 0, z: 0, r: 255 };
+    this.current = { x: 0, z: 0, r: PLAY_RADIUS };
     this.phase = 0;
     this.pace = pace;
     this.shrinking = false;
     this.finished = false;
     this.pickNext();
-    this.timer = PHASES[0].wait * pace;
+    this.timer = this.phases[0].wait * pace;
     this.mesh.visible = true;
     this.puffs.visible = true;
     this.mist.visible = true;
     this.sync();
+  }
+
+  /** Swap in a map's phase table and restore the full-size starting circle. */
+  setPhases(phases: ZonePhaseDef[]) {
+    this.phases = phases;
+    this.current = { x: 0, z: 0, r: PLAY_RADIUS };
+    this.next = { x: 0, z: 0, r: phases[0].r };
+    this.from = { x: 0, z: 0, r: PLAY_RADIUS };
+    this.phase = 0;
+    this.finished = false;
+    this.shrinking = false;
   }
 
   hide() {
@@ -275,7 +290,7 @@ export class Zone {
   }
 
   private pickNext() {
-    const p = PHASES[this.phase];
+    const p = this.phases[this.phase];
     // Zones 4-5 rotate building-to-building: bias the centre onto a POI inside the live circle
     if (this.phase >= 3 && this.pois.length) {
       const poiC = poiTargetCircle(this.current.x, this.current.z, this.current.r, this.pois);
@@ -311,11 +326,11 @@ export class Zone {
       if (this.timer <= 0) {
         this.shrinking = true;
         this.from = { ...this.current };
-        this.timer = PHASES[this.phase].shrink * this.pace;
+        this.timer = this.phases[this.phase].shrink * this.pace;
         event = "shrink";
       }
     } else {
-      const t = 1 - Math.max(0, this.timer) / (PHASES[this.phase].shrink * this.pace);
+      const t = 1 - Math.max(0, this.timer) / (this.phases[this.phase].shrink * this.pace);
       this.current.x = lerp(this.from.x, this.next.x, t);
       this.current.z = lerp(this.from.z, this.next.z, t);
       this.current.r = lerp(this.from.r, this.next.r, t);
@@ -323,10 +338,10 @@ export class Zone {
         this.shrinking = false;
         this.phase++;
         event = "settled";
-        if (this.phase >= PHASES.length) this.finished = true;
+        if (this.phase >= this.phases.length) this.finished = true;
         else {
           this.pickNext();
-          this.timer = PHASES[this.phase].wait * this.pace;
+          this.timer = this.phases[this.phase].wait * this.pace;
         }
       }
       this.sync();

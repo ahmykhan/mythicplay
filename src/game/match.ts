@@ -36,7 +36,7 @@ import { BURN_TIME, DISABLED_FRAC, raycastVehicles, type Vehicle } from "./vehic
 import type { Ev, MatchSetup, Nade, Req, Snapshot } from "./types";
 import { TAU, clamp, mulberry32, rand , wrapAngle } from "./utils";
 import type { World } from "./world";
-import { AMMO_LOCAL, BUY_LOCAL, CAR_LENGTHS, FLATBED_CRATE_LOCAL, LEVER_BRAKE, LEVER_HORN, STATION_POS, TrainSim, collideTrainWalls, fromCarLocal, trainCarLocal, wrapS, type RailFrame } from "./train";
+import { AMMO_LOCAL, BUY_LOCAL, CAR_LENGTHS, FLATBED_CRATE_LOCAL, LEVER_BRAKE, LEVER_HORN, TrainSim, collideTrainWalls, fromCarLocal, trainCarLocal, wrapS, type RailFrame } from "./train";
 import {
   AIRSPACE_CD, BINOC_RANGE, DRONE_ALT, DRONE_DUR, DRONE_HP, JET_WARN_S, LOADOUT_CRUSH_DMG,
   LOADOUT_DESCENT_S, MORTAR_DMG, MORTAR_LIFE_S, MORTAR_RADIUS, MORTAR_VEH_DMG,
@@ -1535,7 +1535,7 @@ export class Match {
         if (b && b.actor.alive && !this.squadDone.has(id)) active++;
       }
       if (active < 2) {
-        const sx = STATION_POS.x, sz = STATION_POS.z;
+        const sx = world.railPath.stationPoint.x, sz = world.railPath.stationPoint.z;
         const cands = [...this.bots.values()]
           .filter((b) => b.actor.alive && b.onTrainCarIndex < 0 && b.actor.air === GROUND && !this.trainSquad.has(b.actor.id) && !this.squadDone.has(b.actor.id))
           .sort((p, q) =>
@@ -1561,7 +1561,8 @@ export class Match {
       // squad seekers always hold the platform rendezvous goal (combat and
       // watchdog clearGoal() wipes it; re-assert here — combat still wins in think)
       if (b.onTrainCarIndex < 0 && this.trainSquad.has(a.id) && !this.squadDone.has(a.id) && !b.forcedGoal && a.air === GROUND && a.veh < 0) {
-        b.forcedGoal = new THREE.Vector3(STATION_POS.x + 4, world.getHeight(STATION_POS.x + 4, STATION_POS.z + 2.6), STATION_POS.z + 2.6);
+        const sp = world.railPath.stationPoint;
+        b.forcedGoal = new THREE.Vector3(sp.x + 4, world.getHeight(sp.x + 4, sp.z + 2.6), sp.z + 2.6);
       }
       // --- boarding: squad bots grab the rear ramp / boxcar doorway at slow pass ---
       if (b.onTrainCarIndex < 0 && this.trainSquad.has(a.id) && !this.squadDone.has(a.id) && a.air === GROUND && tr.speed <= 11.5) {

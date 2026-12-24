@@ -37,12 +37,18 @@ export interface Flight {
   az: number;
   bx: number;
   bz: number;
+  /** per-map plane profile (absent = Sector 04 defaults) */
+  speed?: number;
+  altitude?: number;
+  island?: number;
 }
 
 /** Lobby bot skill tier (host-synced via MatchSetup; persisted in Settings). */
 export type BotDifficulty = "casual" | "tactical" | "veteran";
 
 export interface MatchSetup {
+  /** which map the whole room loads (absent = Sector 04) */
+  mapId?: import("./mapDef").MapId;
   mode: MatchMode;
   level: number;
   seed: number;
@@ -208,7 +214,7 @@ export type NetMsg =
   | { t: "hello"; name: string; perks?: string[]; field?: string }
   | { t: "welcome"; id: number }
   | { t: "full"; reason: string }
-  | { t: "lobby"; players: LobbyPlayer[]; mode: MatchMode; bots: number }
+  | { t: "lobby"; players: LobbyPlayer[]; mode: MatchMode; bots: number; mapId?: import("./mapDef").MapId }
   | { t: "start"; setup: MatchSetup }
   | { t: "tolobby" }
   | { t: "pose"; s: number[] }
