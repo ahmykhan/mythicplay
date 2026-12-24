@@ -45,7 +45,7 @@ class FakeCanvas {
 (globalThis as Record<string, unknown>).HTMLCanvasElement = FakeCanvas;
 
 const THREE = await import("three");
-const { buildOptic } = await import("../src/game/models");
+const { buildOptic, OPTIC_TUBES, GUN_SIGHTS } = await import("../src/game/models");
 const { gunSkinGeometry } = await import("../src/game/cosmetics");
 const { WEAPONS, OPTICS, WEAPON_ORDER, OPTIC_ORDER } = await import("../src/game/config");
 const { readFileSync } = await import("fs");
@@ -89,7 +89,8 @@ function measure(w: (typeof WEAPON_ORDER)[number], o: (typeof OPTIC_ORDER)[numbe
   viewGun.scale.setScalar(0.68);
   viewGun.rotation.y = Math.PI;
   root.add(viewGun);
-  viewGun.add(new THREE.Mesh(gunSkinGeometry(w as never, "standard", o as never, o !== "iron", true, "standard" as never, "standard" as never)));
+  const bodyMesh = new THREE.Mesh(gunSkinGeometry(w as never, "standard", o as never, o !== "iron", true, "standard" as never, "standard" as never));
+  viewGun.add(bodyMesh);
   viewGun.add(built.group);
   root.updateMatrixWorld(true);
   const anchorW = new THREE.Vector3();
@@ -121,6 +122,7 @@ function measure(w: (typeof WEAPON_ORDER)[number], o: (typeof OPTIC_ORDER)[numbe
   // close to the eye at peripheral angles): nothing of the optic may loom
   // at the eye — the reported black-mass failure.
   let opticMin = Infinity;
+  let rearAxial = Infinity; // closest opaque optic vertex to the eye plane (axial)
   built.group.traverse((obj) => {
     const m = obj as THREE.Mesh;
     if (!m.isMesh) return;
@@ -130,17 +132,55 @@ function measure(w: (typeof WEAPON_ORDER)[number], o: (typeof OPTIC_ORDER)[numbe
     if (!pos) return;
     for (let i = 0; i < pos.count; i++) {
       v.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld);
-      if (v.z >= -0.02) continue;
+      if (v.z >= -0.02) { rearAxial = -1; continue; }
       const d = v.length();
       if (d < opticMin) opticMin = d;
+      if (-v.z < rearAxial) rearAxial = -v.z;
     }
   });
+  // --- spec Bug 1/2 clearance (main-anchor pose only) ---
+  // glass opening (gun-space offsets from the anchor/cy): circle bore radius r,
+  // micro rect (side walls +-r, bottom bar inner edge), holo/flip rect walls.
+  let glassMargin = Infinity, intrusions = 0;
+  if (o !== "iron" && o !== "htherm" && cantK === 0 && lerpK === 0) {
+    const t = OPTIC_TUBES[o as Exclude<typeof o, "iron">];
+    const sight = GUN_SIGHTS[w];
+    const opening = (o === "micro")
+      ? { kind: "rect" as const, halfW: t.r - 0.0025, bo: 0.8 * t.r - 0.0035, to: 0.88 * t.r - 0.003 }
+      : (o === "holo" || o === "flip")
+        ? { kind: "rect" as const, halfW: 1.05 * t.r - 0.0035, bo: 0.95 * t.r - 0.0035, to: 0.95 * t.r - 0.0035 }
+        : { kind: "circle" as const, r: t.r };
+    const bo = opening.kind === "circle" ? opening.r : opening.bo;
+    const glassBottomGunY = sight.railY + t.lift - bo;
+    const zLo = sight.opticZ - t.len / 2 - 0.06, zHi = sight.opticZ + t.len / 2 + 0.06;
+    const czLens = -eye + 0.68 * 0.1 * t.len;
+    const bpos = bodyMesh.geometry.attributes.position;
+    const gv = new THREE.Vector3();
+    let topMax = -Infinity;
+    for (let i = 0; i < bpos.count; i++) {
+      gv.fromBufferAttribute(bpos, i);
+      if (gv.z < zLo || gv.z > zHi) continue;
+      if (gv.y > topMax) topMax = gv.y;
+      v.copy(gv).applyMatrix4(bodyMesh.matrixWorld);
+      if (v.z >= -0.005) continue; // at/behind the eye plane: clipped, cannot block glass
+      const tt = czLens / v.z;
+      const ix = v.x * tt, iy = v.y * tt;
+      const inside = opening.kind === "circle"
+        ? Math.hypot(ix, iy) < 0.68 * opening.r * 0.98
+        : Math.abs(ix) < 0.68 * opening.halfW && iy > -0.68 * bo && iy < 0.68 * opening.to;
+      if (inside) intrusions++;
+    }
+    glassMargin = glassBottomGunY - topMax;
+  }
   const centred = lerpK > 0.5 ? altW : anchorW;
-  return { anchorErr: Math.hypot(centred.x, centred.y, centred.z + eye), frontMin, centreBlock, opticMin };
+  return { anchorErr: Math.hypot(centred.x, centred.y, centred.z + eye), frontMin, centreBlock, opticMin, rearAxial, glassMargin, intrusions };
 }
 
 let combos = 0, exact = 0, minFront = Infinity, blockTotal = 0;
 let opticWorst = { name: "", d: Infinity };
+let marginWorst = { name: "", m: Infinity };
+let intrusionTotal = 0;
+let rearWorst = { name: "", d: Infinity };
 let worst = { name: "", err: 0 };
 for (const w of WEAPON_ORDER) {
   for (const o of OPTIC_ORDER) {
@@ -152,12 +192,25 @@ for (const w of WEAPON_ORDER) {
     minFront = Math.min(minFront, r.frontMin);
     blockTotal += r.centreBlock;
     if (r.opticMin < opticWorst.d) opticWorst = { name: `${w} + ${o}`, d: r.opticMin };
+    if (r.glassMargin < marginWorst.m) marginWorst = { name: `${w} + ${o}`, m: r.glassMargin };
+    intrusionTotal += r.intrusions;
+    // peak kickback: full-ADS pz kick = viewKick(1)*0.3*kickK(0.45) = 0.135 toward eye;
+    // 2d_overlay hides the gun by aimT 0.72, worst mid-raise net allowance 0.085.
+    const allowance = OPTICS[o].scopeMode === "2d_overlay" ? 0.085 : 0.135;
+    const effRear = r.rearAxial - allowance;
+    if (effRear < rearWorst.d) rearWorst = { name: `${w} + ${o}`, d: effRear };
   }
 }
 check(`all ${combos} weapon x optic sight anchors land dead-centre at eye relief`,
   exact === combos, `exact=${exact}/${combos} worst=${worst.name} err=${worst.err.toFixed(4)}m`);
 check("sight axis clear of opaque geometry in front of the eye (non-iron)", blockTotal === 0, `onAxisVertices=${blockTotal}`);
 check("optic housing stays clear of the eye at full ADS", opticWorst.d > 0.05, `worst=${opticWorst.name} at ${opticWorst.d.toFixed(3)}m (gun body min=${minFront.toFixed(3)}m, peripheral)`);
+check("glass bottom clears highest receiver point under the optic by >= 0.022m (riser rule)",
+  marginWorst.m >= 0.022, `worst=${marginWorst.name} margin=${marginWorst.m === Infinity ? "n/a" : marginWorst.m.toFixed(3)}m`);
+check("zero near-field receiver/barrel intrusions through the optic glass (footprint)",
+  intrusionTotal === 0, `intrudingVertices=${intrusionTotal}`);
+check("optic rear rim clears near+0.05 at peak recoil kickback (all combos)",
+  rearWorst.d > 0.1, `worst=${rearWorst.name} effective=${rearWorst.d === Infinity ? "n/a" : rearWorst.d.toFixed(3)}m`);
 
 // canted: full cant centres the alt dot (anchor lerp + roll cancel)
 {
@@ -175,6 +228,12 @@ check("optic housing stays clear of the eye at full ADS", opticWorst.d > 0.05, `
   check("updateView keeps the cancelling ADS solve (vxP/vyP negated)",
     solveIdx > 0 && src.includes("const adsY = -(vxP * sinR + vyP * cosR);") && adsZIdx > solveIdx,
     solveIdx > 0 ? "solve found" : "solve NOT FOUND");
+  const actorSrc = readFileSync(new URL("../src/game/actor.ts", import.meta.url), "utf8");
+  check("magnified 3D hide at aimT>=0.72 with overlay completed by then (scopeK /0.32)",
+    src.includes("this.aimT >= 0.72") && src.includes("(this.aimT - 0.5) / 0.32"));
+  check("flight camera hides soldier+canopy before pull-in burial (reach 2.4 / landBlend 0.45)",
+    src.includes("reach > 2.4") && src.includes("me.chuteHide = reach <= 2.4") &&
+    src.includes("this.landBlend > 0.45") && actorSrc.includes("!this.chuteHide"));
 }
 
 console.log(failures.length === 0 ? "\nAUDIT-SCOPE PASS" : `\nAUDIT-SCOPE FAIL (${failures.length}): ${failures.join("; ")}`);

@@ -64,6 +64,8 @@ export class Actor {
   readonly bot: boolean;
   readonly soldier: Soldier;
   readonly chute: THREE.Group;
+  /** set by the local camera when pull-in would bury the view in soldier/canopy */
+  chuteHide = false;
   /** faint wind-dive trail rendered while freefalling */
   readonly trail: THREE.Mesh;
   readonly pos = new THREE.Vector3();
@@ -262,7 +264,7 @@ export class Actor {
       this.trail.position.set(this.pos.x, this.pos.y + 0.5, this.pos.z);
       this.trail.rotation.set(0, this.yaw, 0);
     }
-    this.chute.visible = this.alive && this.air === CHUTE;
+    this.chute.visible = this.alive && this.air === CHUTE && !this.chuteHide;
     if (this.chute.visible) {
       this.chute.position.copy(this.pos);
       this.chute.rotation.set(0, this.yaw, Math.sin(time * 1.7 + this.id) * 0.06);
