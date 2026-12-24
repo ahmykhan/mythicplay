@@ -4092,6 +4092,33 @@ export class World {
     }
   }
 
+  /**
+   * Like kvBox, but the collider is a staircase of tight sub-AABBs along the
+   * box length instead of one world AABB — for long rotated structures
+   * (stadium shell chord walls, seating tiers) where a single AABB would
+   * stand metres proud of the visible face at 45° and seal walkways that
+   * pass beside the ends. Sub-segment length caps the face protrusion at
+   * roughly maxSeg/2 (measured along the face normal at 45°).
+   */
+  private kvBoxTight(bucket: string, cx: number, cy: number, cz: number, w: number, h: number, d: number, color: number, yaw = 0, collide = true, maxSeg = 1.2) {
+    const g = this.boxGeo(w, h, d, 2.5);
+    if (yaw) g.rotateY(yaw);
+    g.translate(cx, cy, cz);
+    this.add(bucket, paint(g, color));
+    if (!collide) return;
+    const n = Math.max(1, Math.ceil(w / maxSeg));
+    const segW = w / n;
+    const cs = Math.cos(yaw), sn = Math.sin(yaw);
+    const ac = Math.abs(cs), asn = Math.abs(sn);
+    const hw = (segW * ac + d * asn) / 2, hd = (segW * asn + d * ac) / 2;
+    for (let i = 0; i < n; i++) {
+      const off = -w / 2 + segW * (i + 0.5);
+      // local +X after rotateY(yaw) maps to (cos yaw, 0, -sin yaw)
+      const px = cx + off * cs, pz = cz - off * sn;
+      this.colliders.push({ t: "box", minX: px - hw, maxX: px + hw, minY: cy - h / 2, maxY: cy + h / 2, minZ: pz - hd, maxZ: pz + hd });
+    }
+  }
+
   /** Sloped slab between two points (chutes, approach ramps, conveyor beds). */
   private kvSlopeBox(bucket: string, ax: number, ay: number, az: number, bx: number, by: number, bz: number, width: number, thick: number, color: number, collide = false) {
     const dir = new THREE.Vector3(bx - ax, by - ay, bz - az);
@@ -4367,9 +4394,16 @@ export class World {
     }
   }
 
-  /** Asphalt ribbon along one road polyline (samples every ~5 m, follows terrain/decks). */
-  private kvRibbonLine(line: [number, number][], width: number, mat: THREE.Material): { x: number; z: number; y: number; dx: number; dz: number }[] {
+  /**
+   * Asphalt ribbon along one road polyline. Geometry samples every ~2.5 m
+   * (returned pts stay ~5 m for guard posts/dashes). Centre heights follow
+   * terrain/decks with a light [0.25,0.5,0.25] grade smoothing so sample
+   * steps never jerk; each edge vertex conforms UP to its own terrain
+   * height so cross-slopes can never poke through the ribbon.
+   */
+  private kvRibbonLine(line: [number, number][], width: number, mat: THREE.Material, lift = 0.12): { x: number; z: number; y: number; dx: number; dz: number }[] {
     const pts: { x: number; z: number; y: number; dx: number; dz: number }[] = [];
+    const geo: { x: number; z: number; y: number; dx: number; dz: number }[] = [];
     for (let i = 0; i < line.length - 1; i++) {
       const [ax, az] = line[i], [bx, bz] = line[i + 1];
       const segLen = Math.hypot(bx - ax, bz - az);
@@ -4378,15 +4412,38 @@ export class World {
       const steps = Math.max(1, Math.round(segLen / 5));
       for (let k = i === 0 ? 0 : 1; k <= steps; k++) {
         const x = ax + (bx - ax) * (k / steps), z = az + (bz - az) * (k / steps);
-        pts.push({ x, z, y: this.kvDeckLift(x, z, this.getHeight(x, z) + 0.12), dx, dz });
+        pts.push({ x, z, y: this.kvDeckLift(x, z, this.getHeight(x, z) + lift), dx, dz });
+      }
+      const gSteps = Math.max(steps, Math.round(segLen / 2.5));
+      for (let k = i === 0 ? 0 : 1; k <= gSteps; k++) {
+        const x = ax + (bx - ax) * (k / gSteps), z = az + (bz - az) * (k / gSteps);
+        geo.push({ x, z, y: this.getHeight(x, z) + lift, dx, dz });
       }
     }
-    if (pts.length < 2) return pts;
+    if (pts.length < 2 || geo.length < 2) return pts;
+    // grade smoothing along the geometry samples (two passes, ends clamped),
+    // then clamp back above the terrain (lift-0.04) so smoothing a peak can
+    // never bury the ribbon — it still floats ≥8 cm over the ground
+    const ys = geo.map((g) => g.y);
+    for (let pass = 0; pass < 2; pass++) {
+      for (let i = 0; i < geo.length; i++) {
+        const y0 = ys[Math.max(0, i - 1)], y1 = ys[i], y2 = ys[Math.min(geo.length - 1, i + 1)];
+        ys[i] = 0.25 * y0 + 0.5 * y1 + 0.25 * y2;
+      }
+    }
+    for (let i = 0; i < geo.length; i++) {
+      const g = geo[i];
+      g.y = this.kvDeckLift(g.x, g.z, Math.max(ys[i], this.getHeight(g.x, g.z) + lift - 0.04));
+    }
     const pos: number[] = [], uv: number[] = [], idx: number[] = [];
-    pts.forEach((pt, i) => {
+    geo.forEach((pt, i) => {
       const px = -pt.dz, pz = pt.dx;
-      pos.push(pt.x + (px * width) / 2, pt.y, pt.z + (pz * width) / 2, pt.x - (px * width) / 2, pt.y, pt.z - (pz * width) / 2);
-      uv.push(0, i * 0.7, 1, i * 0.7);
+      const ex1 = pt.x + (px * width) / 2, ez1 = pt.z + (pz * width) / 2;
+      const ex2 = pt.x - (px * width) / 2, ez2 = pt.z - (pz * width) / 2;
+      const ey1 = Math.max(pt.y, this.getHeight(ex1, ez1) + lift);
+      const ey2 = Math.max(pt.y, this.getHeight(ex2, ez2) + lift);
+      pos.push(ex1, ey1, ez1, ex2, ey2, ez2);
+      uv.push(0, i * 0.35, 1, i * 0.35);
       if (i > 0) {
         const a = (i - 1) * 2;
         idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
@@ -4405,14 +4462,18 @@ export class World {
 
   /** Ring highway + avenues: asphalt ribbons, instanced guardrail posts and lane dashes. */
   private kvRibbons() {
-    const mat = new THREE.MeshLambertMaterial({ map: Tex.asphaltTexture() });
+    // polygonOffset pulls the ribbon toward the camera in depth so it never
+    // z-fights the terrain at distance or under sniper zoom
+    const mat = new THREE.MeshLambertMaterial({ map: Tex.asphaltTexture(), polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
     const allPts: { x: number; z: number; y: number; dx: number; dz: number }[] = [];
     KRASNOV_ROAD_LINES.forEach((line, li) => {
       const seq = li === 0 ? [...line, line[0]] : line;
-      allPts.push(...this.kvRibbonLine(seq, 11, mat));
+      // spurs/access tracks overlay a parent road at their junction: ride
+      // 5 cm proud there so the overlap lens never flickers
+      allPts.push(...this.kvRibbonLine(seq, 11, mat, li >= 3 ? 0.17 : 0.12));
     });
     // airfield runway strip + markings
-    const rwyMat = new THREE.MeshLambertMaterial({ map: Tex.asphaltTexture(), color: 0x9aa0a4 });
+    const rwyMat = new THREE.MeshLambertMaterial({ map: Tex.asphaltTexture(), color: 0x9aa0a4, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
     this.kvRibbonLine([[-390, -205], [-390, 125]], 24, rwyMat);
     for (let z = -196; z <= 116; z += 14) this.block("concrete", -390, this.getHeight(-390, z) + 0.18, z, 0.5, 0.05, 7, 0xdcd8cc, false);
     for (const zz of [-198, 118]) {
@@ -5640,7 +5701,9 @@ export class World {
       const chordLen = 2 * wallR * Math.tan(Math.PI / 8);
       const axis = k % 2 === 0;
       if (!axis) {
-        this.kvBox("concrete", mx, base + 3.5, mz, chordLen + 0.8, 7.0, T, 0x8f8b82, yaw);
+        // diagonal chord: tight staircase colliders (a single AABB would stand
+        // ~13 m proud of the facade at the octagon corners)
+        this.kvBoxTight("concrete", mx, base + 3.5, mz, chordLen + 0.8, 7.0, T, 0x8f8b82, yaw, true, 0.9);
       } else {
         const tx = -Math.sin(phi), tz = Math.cos(phi);
         const segLen = (chordLen - 4.4) / 2 + 0.8;
@@ -5692,7 +5755,7 @@ export class World {
         const czp = p.z + Math.sin(phi) * segR;
         const axis = k % 4 === 0;
         if (!axis) {
-          this.kvBox("concrete", cxp, base + tier.top / 2 - 0.2, czp, chord + 0.25, tier.top + 0.4, 3.5, 0x8f8b82, yaw);
+          this.kvBoxTight("concrete", cxp, base + tier.top / 2 - 0.2, czp, chord + 0.25, tier.top + 0.4, 3.5, 0x8f8b82, yaw, true, 0.6);
           this.kvBox("metal", p.x + Math.cos(phi) * (segR + 1.0), base + tier.top + 0.09, p.z + Math.sin(phi) * (segR + 1.0), chord * 0.9, 0.18, 1.2, tier.seat, yaw, false);
         } else {
           // twin canyon-wall fillers leaving a ~3.4 m passage
@@ -5705,6 +5768,24 @@ export class World {
             }
           }
         }
+      }
+    }
+    // rim walkway slab at tier-2 top level (top = base+7.0): ties the tier
+    // tops to the canyon top landings and the parapet/rail line. Axis sides
+    // split around the canyon mouths so flight 3 rises through the gap
+    // instead of bonking the slab underside.
+    for (let k = 0; k < 8; k++) {
+      const phi = (k * Math.PI) / 4;
+      const yaw = -(phi + Math.PI / 2);
+      const mx = p.x + Math.cos(phi) * 29.15;
+      const mz = p.z + Math.sin(phi) * 29.15;
+      if (k % 2 === 0) {
+        const tx = -Math.sin(phi), tz = Math.cos(phi);
+        for (const sgn of [-1, 1]) {
+          this.kvBoxTight("concrete", mx + tx * sgn * 7.05, base + 6.825, mz + tz * sgn * 7.05, 10.4, 0.35, 3.4, 0x8f8b82, yaw, true, 1.2);
+        }
+      } else {
+        this.kvBoxTight("concrete", mx, base + 6.825, mz, 25.2, 0.35, 3.4, 0x8f8b82, yaw, true, 1.2);
       }
     }
     // four radial canyon staircases: pitch -> tier0 -> tier1 -> tier2 rim
@@ -5734,17 +5815,24 @@ export class World {
       land(26.5, base + 4.8);
       land(29.8, base + 6.95);
     }
-    // concourse ring: kiosks against the outer wall, supplies at four of them
+    // concourse ring: kiosks near the wall vertices. Counter top at 1.2 m so
+    // the mantle/vault check (rise ≤ 1.55) climbs it cleanly; tight sub-AABB
+    // colliders keep the 2.4 m ring passage in front of the stalls open.
+    // Supplies sit BEHIND the counter (vertex pocket), never in the ring.
     for (let k = 0; k < 8; k++) {
       const phi = (k * Math.PI) / 4 + Math.PI / 8;
-      const rr = 29.9;
+      const rr = 30.5;
       const kx = p.x + Math.cos(phi) * rr;
       const kz = p.z + Math.sin(phi) * rr;
       const yaw = -(phi + Math.PI / 2);
-      this.kvBox("wood", kx, base + 0.65, kz, 3.0, 1.3, 1.1, 0x8a6f4d, yaw);
+      this.kvBoxTight("wood", kx, base + 0.6, kz, 3.0, 1.2, 0.9, 0x8a6f4d, yaw, true, 0.6);
       this.kvBox("plaster", kx, base + 2.15, kz, 3.4, 0.18, 1.6, 0xb04a38, yaw, false);
-      this.block("steel", kx + Math.cos(phi) * 1.2, base + 1.5, kz + Math.sin(phi) * 1.2, 0.12, 1.6, 0.12, 0x707b84, false);
-      if (k % 2 === 0) this.kvSupply(kx - Math.cos(phi) * 1.8, kz - Math.sin(phi) * 1.8);
+      // canopy posts at the two front corners (ground → canopy underside)
+      const tx2 = -Math.sin(phi), tz2 = Math.cos(phi);
+      for (const sgn of [-1, 1]) {
+        this.block("steel", kx - Math.cos(phi) * 0.38 + tx2 * sgn * 1.52, base + 1.05, kz - Math.sin(phi) * 0.38 + tz2 * sgn * 1.52, 0.12, 2.1, 0.12, 0x707b84);
+      }
+      if (k % 2 === 0) this.kvSupply(p.x + Math.cos(phi) * 31.9, p.z + Math.sin(phi) * 31.9, undefined, yaw);
     }
     this.kvSupply(p.x + Math.SQRT1_2 * 26.3, p.z + Math.SQRT1_2 * 26.3, base + 7.0);
     this.kvSupply(p.x - Math.SQRT1_2 * 26.3, p.z - Math.SQRT1_2 * 26.3, base + 7.0);
@@ -5762,10 +5850,13 @@ export class World {
         this.kvBox("steel", fx + Math.cos(yaw) * i * 0.95, gy + 17.4, fz - Math.sin(yaw) * i * 0.95, 0.6, 0.55, 0.2, 0xd8d3c3, yaw, false);
       }
     }
-    // exterior apron + turnstile barriers at the four tunnels
+    // exterior apron + turnstile barriers at the four tunnels: flank rows
+    // (tangent offset ±2.9, len 2.2) leave the full 3.6 m tunnel mouth clear
     for (const c of canyons) {
-      const bx = p.x + c.dx * 34.5, bz = p.z + c.dz * 34.5;
-      this.sandbags(bx, bz, c.dz !== 0, 4);
+      const tx = -c.dz, tz = c.dx; // tunnel tangent
+      for (const sgn of [-1, 1]) {
+        this.sandbags(p.x + c.dx * 34.5 + tx * sgn * 2.9, p.z + c.dz * 34.5 + tz * sgn * 2.9, c.dz !== 0, 2.2);
+      }
     }
   }
 
@@ -6452,6 +6543,9 @@ export class World {
 
     /* POI yard clutter: ring-placed into verified-free ground */
     for (const poi of this.pois) {
+      // STADIUM is a sealed bowl (tiers/pitch/canyons): the ring scatter would
+      // drop dumpsters into the under-stair voids and seating — skip it there
+      if (poi.name === "STADIUM") continue;
       const prng = mulberry32((((poi.x * 1000) | 0) * 31 + ((poi.z * 1000) | 0) * 7919) >>> 0);
       const yardOk = (x: number, z: number, r: number) => {
         if (this.getHeight(x, z) < WATER_Y + 0.25) return false;

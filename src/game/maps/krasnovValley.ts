@@ -57,8 +57,9 @@ export const KRASNOV_ROAD_LINES: [number, number][][] = [
   [[-330, -40], [-388, -40]],
   // quarry spur off the ring's north-east leg
   [[330, -330], [348, -356]],
-  // stadium spur north from the east-west avenue
-  [[250, 38], [225, -60], [210, -138]],
+  // stadium spur north from the east-west avenue (ends at the south apron,
+  // clear of the tunnel mouth — the ribbon must not run through the bowl)
+  [[250, 38], [225, -60], [210, -112]],
   // riverfront villas spur off the north-south avenue
   [[-47, 150], [-70, 150]],
   // broadcast hill access track
@@ -317,7 +318,7 @@ export const KRASNOV_VEHICLE_SPOTS: KrasnovSpot[] = [
   { kind: "suv", x: -150, z: -428, yaw: 1.57 }, // Hydro Dam crest (west end)
   { kind: "suv", x: -352, z: -320, yaw: 0.8 }, // Garrison motor pool
   { kind: "suv", x: 338, z: -348, yaw: 0.5 }, // Quarry pit rim
-  { kind: "suv", x: 198, z: -132, yaw: 0 }, // Stadium west gate
+  { kind: "suv", x: 172, z: -150, yaw: 0 }, // Stadium west gate apron (outside the shell)
   { kind: "suv", x: -64, z: 158, yaw: 1.57 }, // Riverfront Villas lane
   { kind: "suv", x: -158, z: 314, yaw: 1.57 }, // Storage Yard gate
   { kind: "atv", x: -18, z: 42, yaw: 0 }, // Central Plaza south lawn
