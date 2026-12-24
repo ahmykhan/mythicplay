@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { Theme } from "./config";
 import {
   box, merge, paint,
@@ -14,6 +15,7 @@ import { TAU, clamp, damp, fbm, hash2, lerp, mulberry32, pick, smoothstep } from
 import { mapDef, type MapDef, type MapId } from "./mapDef";
 import { krasnovRawHeight, riverInfo, RIVER_SAMPLES, KRASNOV_ROAD_LINES, type BridgeDef } from "./maps/krasnovValley";
 import { ChunkCuller, InstancedPropRegistry, SpatialGrid, disposeObject, type ChunkTier } from "./spatialWorld";
+import { createBatchJob, logPerfAudit, tickInteriorChunks, type BatchJob, type BatchResult } from "./worldBatcher";
 import { Elevator, type ElevatorOpts } from "./elevators";
 
 // Per-map dimensions: the World constructor rewrites these from its MapDef
@@ -28,6 +30,14 @@ export let PLAY_RADIUS = 255;
 export let WATER_Y = -1.35;
 let MASK = HALF * 2;
 export const SHOWCASE = { x: -14, z: -30 };
+
+/** One schedulable chunk of the map build (async loader yields between steps). */
+export interface WorldBuildStep {
+  label: string;
+  /** relative share of total build weight, for loading progress */
+  weight: number;
+  run: () => void;
+}
 
 export type Collider =
   | { t: "box"; minX: number; maxX: number; minY: number; maxY: number; minZ: number; maxZ: number; bullet?: boolean }
@@ -122,7 +132,7 @@ const doorMat = new THREE.MeshLambertMaterial({ vertexColors: true });
 const mullionMat = new THREE.MeshStandardMaterial({ color: 0x2c2c30, roughness: 0.55, metalness: 0.35 });
 const scorchGeo = new THREE.PlaneGeometry(0.14, 0.14);
 const scorchMat = new THREE.MeshBasicMaterial({
-  map: undefined, color: 0x100c08, transparent: true, opacity: 0.85, depthWrite: false,
+  color: 0x100c08, transparent: true, opacity: 0.85, depthWrite: false,
   polygonOffset: true, polygonOffsetFactor: -2,
 });
 const doorGeoCache = new Map<string, THREE.BufferGeometry>();
@@ -200,14 +210,17 @@ export interface GlassPane {
   thick: number;
   /** intact → cracked (spiderweb, still blocks at 85%) → broken (jagged teeth rim only) */
   stage: GlassStage;
-  mat: THREE.MeshBasicMaterial;
-  mesh: THREE.Mesh;
-  /** mullion cross welded to the pane; shatters away with the glass */
-  cross: THREE.Mesh;
+  /** skylight panes tilt flat around X; 0 = vertical window pane */
+  rx: number;
+  /** 180 m cell key ("cx|cz") selecting which glass pools own this pane */
+  cell: string;
+  /** local slot inside its cell's glass pools */
+  slot: number;
 }
 
 /** tinted fog colour deep inside the gas (kept readable to ~15m by the near/far squeeze) */
 const GAS_FOG_COLOR = new THREE.Color(0x6d7a22);
+const glassTmpM = new THREE.Matrix4();
 
 export interface Poi {
   name: string;
@@ -375,6 +388,19 @@ export class World {
   readonly half: number;
   /** 2-tier chunk visibility: exterior to 550 m, interior detail to 110 m (Krasnov) */
   readonly chunkCuller = new ChunkCuller();
+  private batches: BatchResult = { interior: [], exterior: [], merged: 0 };
+  /** async-build state: the constructor either runs every step at once
+   *  (audits/tests) or stops after metadata and lets the engine drive
+   *  stepBuild() slices from the rAF loop (boot + map switches). */
+  private built = false;
+  private heightsDone = false;
+  private sceneRef: THREE.Scene | null = null;
+  private buildCache: WorldBuildStep[] | null = null;
+  private buildIdx = 0;
+  private buildDoneWeight = 0;
+  private buildWeightTotal = 1;
+  private batchJob: BatchJob | null = null;
+  private frameNo = 0;
   /** repeated-prop instancing (containers, guardrail posts, lane dashes) */
   readonly propRegistry = new InstancedPropRegistry();
   /** Explosive red fuel barrels (world-space centres; index = networked barrel id). */
@@ -396,6 +422,9 @@ export class World {
   /** bridge deck-top heights keyed "x,z" — the road-ribbon builder lifts onto decks */
   private readonly bridgeDecks = new Map<string, number>();
   readonly colliders: Collider[] = [];
+  /** Live-mutated colliders (door leaves, elevator cabs): kept out of the static
+   *  merged set and its census, but inserted into the same spatial grid. */
+  readonly dynColliders: Collider[] = [];
   /** traversal anchors (ascenders/ziplines/balloons) built after the POI structures */
   zips: ZipAnchor[] = [];
   /** live balloon HP/redeploy state, indexed by balloon ordinal (host-owned, mirrored to clients) */
@@ -409,10 +438,25 @@ export class World {
   readonly stairNodes: { x: number; y: number; z: number }[] = [];
   private grid!: SpatialGrid<Collider>;
   private gridReady = false;
+  private indexedStatic = 0;
+  private indexedDyn = 0;
+
+  /** Insert not-yet-indexed colliders into the spatial grid (build-time scatter
+   *  checks like isBlocked then query neighbours instead of scanning every
+   *  collider). finalizeColliders() re-indexes from scratch after merging. */
+  private indexCollidersSoFar() {
+    for (let i = this.indexedStatic; i < this.colliders.length; i++) this.grid.insert(this.colliders[i]);
+    for (let i = this.indexedDyn; i < this.dynColliders.length; i++) this.grid.insert(this.dynColliders[i]);
+    this.indexedStatic = this.colliders.length;
+    this.indexedDyn = this.dynColliders.length;
+    this.gridReady = true;
+  }
   private readonly querySet = new Set<Collider>();
   readonly pois: Poi[];
   /** rail loop spline + smoothed grades (built by train.ts during construction) */
-  readonly railPath: RailPath;
+  railPath!: RailPath;
+  /** true once railPath exists (async builds: set by the rail step) */
+  railReady = false;
   /** live moving-consist sim consulted by raycastHit (set by the engine) */
   trainSimRef: TrainSim | null = null;
   /** road×rail level crossings at grade (s = arc index along the loop) */
@@ -425,11 +469,17 @@ export class World {
   private readonly railBuckets = new Map<number, number[]>();
   readonly lootSpots: THREE.Vector3[] = [];
   readonly lootCrates: LootCrateSpot[] = [];
-  readonly mapCanvas: HTMLCanvasElement;
+  mapCanvas!: HTMLCanvasElement;
   private readonly heights: Float32Array;
   private readonly mask: Uint8Array;
   private readonly buckets = new Map<string, THREE.BufferGeometry[]>();
   private readonly glassGeo = new THREE.PlaneGeometry(1, 1);
+  private glassCellPools = new Map<string, {
+    intact: THREE.InstancedMesh;
+    cracks: THREE.InstancedMesh[];
+    teeth: THREE.InstancedMesh;
+    cross: THREE.InstancedMesh[];
+  }>();
   private readonly glassIntactTex = Tex.glassIntactTexture();
   private readonly glassTeethTex = Tex.glassTeethTexture();
   private readonly glassCrackTexs: THREE.Texture[] = [
@@ -479,7 +529,7 @@ export class World {
   /** active smoke clouds: they block line of sight */
   readonly smokes: { x: number; y: number; z: number; r: number; until: number }[] = [];
 
-  constructor(scene: THREE.Scene, mapId: MapId = "sector04") {
+  constructor(scene: THREE.Scene, mapId: MapId = "sector04", opts: { deferred?: boolean } = {}) {
     this.mapId = mapId;
     this.def = mapDef(mapId);
     // rewrite the module dimensions for this map BEFORE any allocation/build
@@ -506,38 +556,139 @@ export class World {
       this.mapId === "krasnov_valley"
         ? this.def.pois!.map((p) => ({ ...p }))
         : POI_DEFS.map((p) => ({ ...p, h: p.h ?? clamp(baseHeight(p.x, p.z), 0.4, 1.8) }));
-    this.buildHeights();
-    // rail corridor first: build the path against natural terrain, then grade
-    // the heightfield flush under the ballast (see gradeRailCorridor) BEFORE
-    // the terrain mesh, structures or vegetation sample any height
-    const stCtrl = this.def.railStationCtrl;
-    const stAnchor: [number, number] =
-      stCtrl !== undefined ? this.def.railCtrl![stCtrl] : [STATION_POS.x, STATION_POS.z];
-    this.railPath = new RailPath(
-      (x, z) => this.getHeight(x, z),
-      this.getHeight(stAnchor[0], stAnchor[1]) + 0.42,
-      this.def.railCtrl,
-      this.def.railStationCtrl,
-    );
-    this.buildRailIndex();
-    this.gradeRailCorridor();
-    this.buildCrossings();
-    this.buildTerrain();
-    this.buildStructures();
-    buildRailWorld(this, this.railPath);
-    this.zips = buildZiplines(this);
-    this.flushStructures();
-    this.buildVegetation();
-    this.buildMask();
-    this.buildGrass();
-    this.buildBackdrop();
-    this.buildLights();
-    this.buildSmoke();
-    this.buildDust();
-    this.finalizeColliders();
-    this.mapCanvas = this.buildMap();
-    scene.add(this.group);
+    this.sceneRef = scene;
     scene.fog = this.fog;
+    if (opts.deferred) {
+      // metadata only (POIs, fog, grid): getHeight() falls back to the
+      // analytic field until the height bands land. The engine drives the
+      // remaining steps with stepBuild() slices so boot never blocks.
+      this.buildSteps();
+      return;
+    }
+    this.stepBuild(Infinity);
+  }
+
+  /** True once every build step (incl. the static batch) has run and the
+   *  group is attached to the scene. Gameplay systems must wait for this. */
+  isBuilt(): boolean {
+    return this.built;
+  }
+
+  private static readonly BATCH_WEIGHT = 500;
+
+  /** The full build as an ordered step list (shared by sync + async paths). */
+  private buildSteps(): WorldBuildStep[] {
+    if (this.buildCache) return this.buildCache;
+    const steps: WorldBuildStep[] = [];
+    // heightfield bands first: the rail path grades against the full field,
+    // and terrain/structures/vegetation all sample it afterwards
+    const rows = N + 1;
+    const bands = 10;
+    for (let b = 0; b < bands; b++) {
+      const j0 = Math.floor((b * rows) / bands);
+      const j1 = Math.floor(((b + 1) * rows) / bands);
+      steps.push({ label: "SURVEYING TERRAIN", weight: 40, run: () => this.buildHeightsRange(j0, j1) });
+    }
+    steps.push({
+      label: "GRADING THE RAIL LOOP",
+      weight: 120,
+      run: () => {
+        const stCtrl = this.def.railStationCtrl;
+        const stAnchor: [number, number] =
+          stCtrl !== undefined ? this.def.railCtrl![stCtrl] : [STATION_POS.x, STATION_POS.z];
+        this.railPath = new RailPath(
+          (x, z) => this.getHeight(x, z),
+          this.getHeight(stAnchor[0], stAnchor[1]) + 0.42,
+          this.def.railCtrl,
+          this.def.railStationCtrl,
+        );
+        this.buildRailIndex();
+        this.gradeRailCorridor();
+        this.buildCrossings();
+        this.railReady = true;
+      },
+    });
+    steps.push({ label: "RAISING THE ISLAND", weight: 180, run: () => this.buildTerrain() });
+    steps.push(...this.structureSteps());
+    steps.push({
+      label: "LAYING TRACK & ZIPLINES",
+      weight: 200,
+      run: () => {
+        buildRailWorld(this, this.railPath);
+        this.zips = buildZiplines(this);
+        this.indexCollidersSoFar();
+      },
+    });
+    steps.push(...this.flushSteps());
+    for (const vs of this.vegetationSteps()) {
+      steps.push({ label: vs.label, weight: vs.weight, run: vs.run });
+    }
+    steps.push({ label: "SCATTERING GROUND COVER", weight: 120, run: () => { this.buildMask(); this.buildGrass(); } });
+    steps.push({ label: "RAISING SKY & LIGHTS", weight: 120, run: () => { this.buildBackdrop(); this.buildLights(); } });
+    steps.push({ label: "KINDLING SIGNAL FIRES", weight: 60, run: () => { this.buildSmoke(); this.buildDust(); } });
+    steps.push({ label: "LOCKING COLLIDERS", weight: 120, run: () => this.finalizeColliders() });
+    steps.push({ label: "GLAZING WINDOWS", weight: 160, run: () => this.buildGlassInstances() });
+    {
+      const S = HALF * 2;
+      const stepPx = this.mapId === "krasnov_valley" ? 3 : 2;
+      const mapBands = 24;
+      for (let b = 0; b < mapBands; b++) {
+        const v0 = Math.floor((Math.floor((b * S) / mapBands) / stepPx)) * stepPx;
+        const v1 = b === mapBands - 1 ? S : Math.floor((Math.floor(((b + 1) * S) / mapBands) / stepPx)) * stepPx;
+        steps.push({
+          label: "PAINTING THE STRATEGIC MAP",
+          weight: 32,
+          run: () => { this.mapBandV0 = v0; this.mapBandV1 = v1; this.mapCanvas = this.buildMap(); },
+        });
+      }
+    }
+    this.buildWeightTotal = steps.reduce((a, st) => a + st.weight, 0) + World.BATCH_WEIGHT;
+    this.buildCache = steps;
+    return steps;
+  }
+
+  /**
+   * Run build steps until `budgetMs` elapses (steps are atomic; the batch
+   * phase is sliced internally). Returns true when the world is complete.
+   * `onProgress` receives the current step label + weighted fraction.
+   */
+  stepBuild(budgetMs: number, onProgress?: (label: string, fraction: number) => void): boolean {
+    if (this.built) return true;
+    const steps = this.buildSteps();
+    const t0 = performance.now();
+    while (this.buildIdx < steps.length) {
+      const step = steps[this.buildIdx];
+      onProgress?.(step.label, this.buildDoneWeight / this.buildWeightTotal);
+      step.run();
+      this.buildDoneWeight += step.weight;
+      this.buildIdx++;
+      this.indexCollidersSoFar();
+      if (performance.now() - t0 > budgetMs) {
+        const next = steps[this.buildIdx];
+        onProgress?.(next ? next.label : "MERGING STATIC GEOMETRY", this.buildDoneWeight / this.buildWeightTotal);
+        return false;
+      }
+    }
+    this.batchJob ??= createBatchJob(this.group);
+    const remaining = Math.max(0, budgetMs - (performance.now() - t0));
+    const done = this.batchJob.step(remaining);
+    onProgress?.(
+      "MERGING STATIC GEOMETRY",
+      Math.min(1, (this.buildDoneWeight + World.BATCH_WEIGHT * this.batchJob.fraction()) / this.buildWeightTotal),
+    );
+    if (!done) return false;
+    this.batches = this.batchJob.result;
+    this.finishBuild();
+    return true;
+  }
+
+  private finishBuild() {
+    if (this.built) return;
+    this.trimShadowCasters();
+    logPerfAudit(this.group);
+    this.sceneRef?.add(this.group);
+    if (this.sceneRef) this.sceneRef.fog = this.fog;
+    this.built = true;
   }
 
   /**
@@ -553,6 +704,7 @@ export class World {
     this.chunkCuller.clear();
     this.grid.clear();
     this.colliders.length = 0;
+    this.dynColliders.length = 0;
   }
 
   /* ------------------------------------------------------------------ terrain */
@@ -607,12 +759,14 @@ export class World {
     return lerp(h, -4.5, smoothstep(PLAY_RADIUS + 16, HALF - 6, r0));
   }
 
-  private buildHeights() {
-    for (let j = 0; j <= N; j++) {
+  /** Heightfield fill for rows [j0, j1) — split into band steps for async builds. */
+  private buildHeightsRange(j0: number, j1: number) {
+    for (let j = j0; j < j1; j++) {
       for (let i = 0; i <= N; i++) {
         this.heights[j * (N + 1) + i] = this.rawHeight(-HALF + i * CELL, -HALF + j * CELL);
       }
     }
+    if (j1 === N + 1) this.heightsDone = true; // last band (or full-range call) landed
   }
 
   /**
@@ -744,6 +898,9 @@ export class World {
 
   /** Exact height of the rendered terrain mesh at (x, z). */
   getHeight(x: number, z: number) {
+    // async builds: until the height bands land, sample the analytic field
+    // directly (menu/showcase placement only; builders run after the bands)
+    if (!this.heightsDone) return this.rawHeight(x, z);
     const gx = clamp((x + HALF) / CELL, 0, N - 0.001);
     const gz = clamp((z + HALF) / CELL, 0, N - 0.001);
     const i = gx | 0;
@@ -806,36 +963,36 @@ export class World {
   }
 
   private buildTerrain() {
-    const count = (N + 1) * (N + 1);
+    // mesh resolution is visual only; getHeight() samples the full analytic
+    // heightfield, so lowering this never changes gameplay underfoot
+    const M = this.mapId === "sector04" ? 128 : 160;
+    const step = (HALF * 2) / M;
+    const count = (M + 1) * (M + 1);
     const pos = new Float32Array(count * 3);
     const col = new Float32Array(count * 3);
     const uv = new Float32Array(count * 2);
     const c = new THREE.Color();
-    for (let j = 0; j <= N; j++) {
-      for (let i = 0; i <= N; i++) {
-        const k = j * (N + 1) + i;
-        const x = -HALF + i * CELL;
-        const z = -HALF + j * CELL;
-        const h = this.heights[k];
+    for (let j = 0; j <= M; j++) {
+      for (let i = 0; i <= M; i++) {
+        const k = j * (M + 1) + i;
+        const x = -HALF + i * step;
+        const z = -HALF + j * step;
+        const h = this.getHeight(x, z);
         pos.set([x, h, z], k * 3);
         uv.set([x / 7, z / 7], k * 2);
-        const i0 = Math.max(0, i - 1);
-        const i1 = Math.min(N, i + 1);
-        const j0 = Math.max(0, j - 1);
-        const j1 = Math.min(N, j + 1);
         const slope = Math.hypot(
-          (this.heights[j * (N + 1) + i1] - this.heights[j * (N + 1) + i0]) / ((i1 - i0) * CELL),
-          (this.heights[j1 * (N + 1) + i] - this.heights[j0 * (N + 1) + i]) / ((j1 - j0) * CELL),
+          (this.getHeight(x + step, z) - this.getHeight(x - step, z)) / (step * 2),
+          (this.getHeight(x, z + step) - this.getHeight(x, z - step)) / (step * 2),
         );
         this.groundColor(x, z, h, c, slope).multiplyScalar(0.92 + hash2(i, j) * 0.18);
         col.set([c.r, c.g, c.b], k * 3);
       }
     }
     const index: number[] = [];
-    for (let j = 0; j < N; j++) {
-      for (let i = 0; i < N; i++) {
-        const a = j * (N + 1) + i;
-        const d = a + N + 1;
+    for (let j = 0; j < M; j++) {
+      for (let i = 0; i < M; i++) {
+        const a = j * (M + 1) + i;
+        const d = a + M + 1;
         index.push(a, d, a + 1, a + 1, d, d + 1);
       }
     }
@@ -847,6 +1004,7 @@ export class World {
     geo.computeVertexNormals();
     const mesh = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ vertexColors: true, map: Tex.groundTexture() }));
     mesh.receiveShadow = true;
+    mesh.userData.noBatch = true;
     this.group.add(mesh);
   }
 
@@ -953,8 +1111,9 @@ export class World {
     for (let i = 0; i < n; i++) {
       const top = yBottom + stepH * (i + 1);
       const off = sign * tread * (i + 0.5);
-      if (along === "x") this.block(mat, x + off, top - stepH / 2, z, tread + 0.02, stepH, width, color);
-      else this.block(mat, x, top - stepH / 2, z + off, width, stepH, tread + 0.02, color);
+      // treads are visual only: the single ramp collider below covers feet and bullets
+      if (along === "x") this.block(mat, x + off, top - stepH / 2, z, tread + 0.02, stepH, width, color, false);
+      else this.block(mat, x, top - stepH / 2, z + off, width, stepH, tread + 0.02, color, false);
     }
     const endX = along === "x" ? x + sign * run : x;
     const endZ = along === "z" ? z + sign * run : z;
@@ -981,27 +1140,26 @@ export class World {
     this.stairNodes.push({ x, y: yBottom, z }, { x: endX, y: yTop, z: endZ });
   }
 
+  private stencilMatCache: THREE.MeshLambertMaterial | null = null;
+  private highwayMatCache: THREE.MeshLambertMaterial | null = null;
+
+  /** Painted stencil plate: shared atlas material + UVs remapped into the text cell. */
+  private stencilPlate(w: number, h: number, text: string): THREE.Mesh {
+    const geo = new THREE.PlaneGeometry(w, h);
+    const [u0, v0, u1, v1] = Tex.stencilAtlasUV(text);
+    const uv = geo.getAttribute("uv");
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, u0 + uv.getX(i) * (u1 - u0), v0 + uv.getY(i) * (v1 - v0));
+    if (!this.stencilMatCache) {
+      this.stencilMatCache = new THREE.MeshLambertMaterial({ map: Tex.stencilAtlasTexture(), alphaTest: 0.08 });
+    }
+    return new THREE.Mesh(geo, this.stencilMatCache);
+  }
+
   /** Register a window pane: translucent plane in the opening, tracked for breakage. */
   private addGlass(cx: number, cy: number, cz: number, w: number, h: number, along: "x" | "z", thick = 0.3) {
-    // per-pane material so stages can swap textures independently
-    const mat = new THREE.MeshBasicMaterial({ map: this.glassIntactTex, color: 0xbfd9e2, transparent: true, opacity: 0.28, side: THREE.DoubleSide, depthWrite: false });
-    const mesh = new THREE.Mesh(this.glassGeo, mat);
-    mesh.position.set(cx, cy, cz);
-    mesh.scale.set(w, h, 1);
-    if (along === "z") mesh.rotation.y = Math.PI / 2;
-    mesh.renderOrder = 3;
-    this.group.add(mesh);
-    // mullion cross welded to the pane so it breaks with the glass instead of
-    // floating in the opening (geometry in unit-plane space; the pane's
-    // scale stretches it to the real opening size)
-    const crossParts = [box(0.07 / w, 1, 0.06, 0x2c2c30, [0, 0, 0]), box(1, 0.06 / h, 0.06, 0x2c2c30, [0, 0, 0])];
-    if (w > 2.0) {
-      // long panoramic panes are divided by extra thin steel mullions
-      crossParts.push(box(0.055 / w, 1, 0.06, 0x2c2c30, [-0.25, 0, 0]), box(0.055 / w, 1, 0.06, 0x2c2c30, [0.25, 0, 0]));
-    }
-    const cross = new THREE.Mesh(merge(crossParts), mullionMat);
-    mesh.add(cross);
-    this.glass.push({ x: cx, y: cy, z: cz, w, h, axis: along, thick, stage: "intact", mat, mesh, cross });
+    // rendering is handled by shared InstancedMesh pools (buildGlassInstances);
+    // this only registers the breakable record
+    this.glass.push({ x: cx, y: cy, z: cz, w, h, axis: along, thick, stage: "intact", rx: 0, cell: `${Math.floor(cx / 180)}|${Math.floor(cz / 180)}`, slot: -1 });
   }
 
   /**
@@ -1022,7 +1180,9 @@ export class World {
     // Solid pieces via elementary x-columns: split the run at every opening
     // edge, then fill each column's y-complement. Correct for stacked
     // openings (two floors on one wall) and x-overlapping openings, where
-    // naive sill/header spans would fill the neighbouring opening.
+    // naive sill/header spans would fill the neighbouring opening. Pillar
+    // columns are full-height, so mergeColliders fuses identical per-floor
+    // stacks in towers into single tall boxes.
     const edges = new Set<number>([-length / 2, length / 2]);
     for (const o of ops) {
       edges.add(clamp(o.at - o.w / 2, -length / 2, length / 2));
@@ -1093,6 +1253,7 @@ export class World {
     const hx = o.along === "x" ? o.ocx + hedge : o.ocx;
     const hz = o.along === "x" ? o.ocz : o.ocz + hedge;
     const group = new THREE.Group();
+    group.userData.dynamic = true;
     group.position.set(hx, o.y0, hz);
     group.rotation.y = baseYaw;
     const mesh = new THREE.Mesh(doorSlabGeometry(o.steel, false, leafW, leafH), doorMat);
@@ -1106,7 +1267,7 @@ export class World {
     const collider: Extract<Collider, { t: "box" }> = o.along === "x"
       ? { t: "box", minX: o.ocx + o.a0 + 0.03, maxX: o.ocx + o.a1 - 0.03, minY: o.y0 - 0.2, maxY: o.y0 + leafH + 0.25, minZ: o.ocz - half, maxZ: o.ocz + half, bullet: false }
       : { t: "box", minX: o.ocx - half, maxX: o.ocx + half, minY: o.y0 - 0.2, maxY: o.y0 + leafH + 0.25, minZ: o.ocz + o.a0 + 0.03, maxZ: o.ocz + o.a1 - 0.03, bullet: false };
-    this.colliders.push(collider);
+    this.dynColliders.push(collider);
     const maxHp = o.steel ? DOOR_STEEL_HP : DOOR_WOOD_HP;
     this.doors.push({
       x: o.ocx, z: o.ocz, open: false, amount: 0, angle, inAngle: angle,
@@ -1550,10 +1711,7 @@ export class World {
     }
     // painted street number beside the door
     const num = 3 + (Math.abs(((cx * 31 + cz * 17) | 0)) % 87);
-    const plate = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.62, 0.34),
-      new THREE.MeshLambertMaterial({ map: Tex.stencilTexture(String(num)), transparent: true, alphaTest: 0.08 }),
-    );
+    const plate = this.stencilPlate(0.62, 0.34, String(num));
     plate.position.set(doorCx + (doorAlongX ? 1.85 : 0) + outX * 0.19, base + 1.82, doorCz + (doorAlongX ? 0 : 1.85) + outZ * 0.19);
     plate.rotation.y = Math.atan2(outX, outZ);
     this.group.add(plate);
@@ -1904,10 +2062,7 @@ export class World {
     for (const sx of [-1, 1]) for (const sz of [-1, 1])
       this.drainpipe(cx + sx * (W / 2 + 0.24), cz + sz * (D / 2 + 0.24), base + 0.15, roofTop - 0.45);
     {
-      const plate = new THREE.Mesh(
-        new THREE.PlaneGeometry(0.9, 0.5),
-        new THREE.MeshLambertMaterial({ map: Tex.stencilTexture("A1"), transparent: true, alphaTest: 0.08 }),
-      );
+      const plate = this.stencilPlate(0.9, 0.5, "A1");
       plate.position.set(cx + 2.6, fy(0) + 1.85, cz - D / 2 - 0.2);
       plate.rotation.y = Math.PI;
       this.group.add(plate);
@@ -2053,10 +2208,7 @@ export class World {
       }
       // painted floor number beside the stairwell door
       {
-        const plate = new THREE.Mesh(
-          new THREE.PlaneGeometry(0.62, 0.34),
-          new THREE.MeshLambertMaterial({ map: Tex.stencilTexture(`0${i + 1}`), transparent: true, alphaTest: 0.08 }),
-        );
+        const plate = this.stencilPlate(0.62, 0.34, `0${i + 1}`);
         plate.position.set(cx + partX + 0.16, yB + 1.78, cz + 1.35);
         plate.rotation.y = Math.PI / 2;
         this.group.add(plate);
@@ -2877,10 +3029,7 @@ export class World {
     shutter(cx, cz + D / 2, 1);
     // painted bay numbers on the south face
     for (const [bx, label] of [[cx - W * 0.27 + 3.6, "B1"], [cx + W * 0.27 - 3.6, "B2"]] as const) {
-      const plate = new THREE.Mesh(
-        new THREE.PlaneGeometry(0.9, 0.5),
-        new THREE.MeshLambertMaterial({ map: Tex.stencilTexture(label), transparent: true, alphaTest: 0.08 }),
-      );
+      const plate = this.stencilPlate(0.9, 0.5, label);
       plate.position.set(bx, floor + 2.3, cz - D / 2 - 0.17);
       plate.rotation.y = Math.PI;
       this.group.add(plate);
@@ -3137,44 +3286,70 @@ export class World {
     stairEnd(x1, -1);
   }
 
-  private buildStructures() {
+  /**
+   * Structure build split into per-POI steps so the async map loader can
+   * yield between buildings (loading overlay progress). The synchronous
+   * path (audits) runs the identical sequence via stepBuild(Infinity).
+   */
+  private structureSteps(): WorldBuildStep[] {
+    const poi = (name: string) => this.pois.find((pp) => pp.name === name)!;
+    const step = (label: string, run: () => void, weight = 300): WorldBuildStep => ({
+      label,
+      weight,
+      run: () => { run(); this.indexCollidersSoFar(); },
+    });
     if (this.mapId === "krasnov_valley") {
-      this.buildKrasnovStructures();
-      return;
+      return [
+        step("SURVEYING KRASNOV VALLEY", () => {
+          this.propRegistry.registerType("container", new THREE.BoxGeometry(6.06, 2.59, 2.44), new THREE.MeshLambertMaterial({ color: 0xffffff }));
+          this.propRegistry.registerType("guardPost", new THREE.BoxGeometry(0.18, 0.75, 0.18), new THREE.MeshLambertMaterial({ color: 0x848c92 }));
+          this.propRegistry.registerType("dash", new THREE.BoxGeometry(0.34, 0.06, 2.6), new THREE.MeshLambertMaterial({ color: 0xdcd8cc }));
+        }, 30),
+        ...this.dressingTypeSteps(),
+        step("BUILDING HYDRO DAM", () => this.kvDam(poi("HYDRO DAM")), 200),
+        step("BUILDING GARRISON BASE", () => this.kvGarrison(poi("GARRISON BASE")), 550),
+        step("BUILDING QUARRY", () => this.kvQuarry(poi("QUARRY")), 150),
+        step("BUILDING AIRFIELD", () => this.kvAirfield(poi("AIRFIELD")), 320),
+        step("BUILDING MEGA DEPOT", () => this.kvDepot(poi("MEGA DEPOT")), 300),
+        ...this.kvPlazaSteps(poi("CENTRAL PLAZA")),
+        step("BUILDING BROADCAST HILL", () => this.kvBroadcast(poi("BROADCAST HILL")), 160),
+        step("BUILDING STADIUM", () => this.kvStadium(poi("STADIUM")), 160),
+        step("BUILDING STORAGE YARD", () => this.kvStorage(poi("STORAGE YARD")), 500),
+        step("BUILDING GRAND STATION", () => this.kvStationPoi(poi("GRAND STATION")), 450),
+        step("BUILDING CARGO PORT", () => this.kvPort(poi("CARGO PORT")), 320),
+        step("BUILDING RIVERFRONT VILLAS", () => this.kvVillas(poi("RIVERFRONT VILLAS")), 850),
+        step("RAISING BRIDGES", () => {
+          this.curChunk = "";
+          this.curTier = "exterior";
+          for (const b of this.def.vehicleBridges!) this.kvBridge(b, false);
+          for (const b of this.def.pedBridges!) this.kvBridge(b, true);
+        }, 250),
+        step("LAYING HIGHWAYS", () => this.kvRibbons(), 150),
+        step("SCATTERING COVER", () => this.kvScatter(), 120),
+        step("DRESSING STREETS", () => this.dressStreets(), 250),
+        step("DRESSING NATURE", () => this.dressNature(), 200),
+        step("FINALIZING POIS", () => {
+          this.propRegistry.build(this.group);
+          this.mergeColliders();
+          console.info(
+            `[krasnov] POI buildings=${this.kvBuildingCount} supplyCrates=${this.supplyN} elevators=${this.elevators.length} colliders=${this.colliders.length}`,
+          );
+        }, 60),
+      ];
     }
-    // NOTE: detailed POI architecture lands in the POI-builder pass; this pass
-    // seeds cover/loot at the new 600m layout so the island is playable at scale.
-    const poi = (name: string) => this.pois.find((p) => p.name === name)!;
-    this.registerDressingTypes();
-
-    const ridge = poi("OVERLOOK RIDGE");
-    this.buildRidge(ridge);
-
-    const iron = poi("IRONWORKS");
-    this.buildIronworks(iron);
-
-    const acad = poi("THE ACADEMY");
-    this.buildSchool(acad);
-
-    const down = poi("DOWNTOWN");
-    this.buildDowntown(down);
-
-    const ruins = poi("THE RUINS");
-    this.buildRuins(ruins);
-
-    const fuel = poi("FUEL STOP");
-    this.buildFuelStop(fuel);
-    this.buildBridges();
-
-    const farm = poi("OLD FARM");
-    this.buildFarm(farm);
-
-    const villas = poi("EAST VILLAS");
-    this.buildVillas(villas);
-
-    const cross = poi("CROSSROADS");
-    this.buildCrossroads(cross);
-
+    const s04: WorldBuildStep[] = [
+      ...this.dressingTypeSteps(),
+      step("BUILDING OVERLOOK RIDGE", () => this.buildRidge(poi("OVERLOOK RIDGE")), 180),
+      step("BUILDING IRONWORKS", () => this.buildIronworks(poi("IRONWORKS")), 320),
+      step("BUILDING THE ACADEMY", () => this.buildSchool(poi("THE ACADEMY")), 320),
+      step("BUILDING DOWNTOWN", () => this.buildDowntown(poi("DOWNTOWN")), 500),
+      step("BUILDING THE RUINS", () => this.buildRuins(poi("THE RUINS")), 300),
+      step("BUILDING FUEL STOP", () => this.buildFuelStop(poi("FUEL STOP")), 200),
+      step("RAISING BRIDGES", () => this.buildBridges(), 120),
+      step("BUILDING OLD FARM", () => this.buildFarm(poi("OLD FARM")), 220),
+      step("BUILDING EAST VILLAS", () => this.buildVillas(poi("EAST VILLAS")), 240),
+      step("BUILDING CROSSROADS", () => this.buildCrossroads(poi("CROSSROADS")), 200),
+      step("SCATTERING COVER", () => {
     // scattered cover across the island (kept off the canal cutting)
     const rng = mulberry32(4711);
     for (let i = 0; i < 16; i++) {
@@ -3189,15 +3364,17 @@ export class World {
       else if (roll < 0.7) this.sandbags(x, z, rng() > 0.5, 3 + rng() * 1.4);
       else this.crate(x, z);
     }
-    this.buildRoadsideCover();
-    this.buildWaterfall();
-    this.buildChainlinkPerimeter();
-    this.buildBusStops();
-    this.buildCheckpoints();
-    // shared environmental dressing (instanced street furniture + nature)
-    this.dressStreets();
-    this.dressNature();
-    this.propRegistry.build(this.group);
+      }, 120),
+      step("BUILDING ROADSIDE COVER", () => this.buildRoadsideCover(), 150),
+      step("CARVING WATERFALL", () => this.buildWaterfall(), 120),
+      step("STRINGING CHAINLINK", () => this.buildChainlinkPerimeter(), 150),
+      step("PLACING BUS STOPS", () => this.buildBusStops(), 120),
+      step("RAISING CHECKPOINTS", () => this.buildCheckpoints(), 150),
+      step("DRESSING STREETS", () => this.dressStreets(), 220),
+      step("DRESSING NATURE", () => this.dressNature(), 180),
+      step("FINALIZING POIS", () => this.propRegistry.build(this.group), 50),
+    ];
+    return s04;
   }
 
   /**
@@ -3631,8 +3808,8 @@ export class World {
     });
   }
 
-  private flushStructures() {
-    const maps: Record<string, THREE.Texture> = {
+  private flushMaps(): Record<string, THREE.Texture> {
+    return {
       plaster: Tex.plasterTexture(),
       brick: Tex.brickTexture(),
       roof: Tex.roofTexture(),
@@ -3646,18 +3823,47 @@ export class World {
       rock: Tex.rockTexture(),
       rust: Tex.rustTexture(),
     };
-    for (const [key, list] of this.buckets) {
-      const [name, chunk, tier] = key.split("|");
-      const mesh = new THREE.Mesh(merge(list), new THREE.MeshLambertMaterial({ vertexColors: true, map: maps[name] }));
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      this.group.add(mesh);
-      if (this.mapId === "krasnov_valley" && chunk) {
-        const c = this.pois.find((pp) => pp.name === chunk);
-        if (c) this.chunkCuller.register(mesh, (tier as ChunkTier) ?? "exterior", c.x, c.z, c.r + 30);
+  }
+
+  private flushOneBucket(key: string, list: THREE.BufferGeometry[], maps: Record<string, THREE.Texture>) {
+    const [name, chunk, tier] = key.split("|");
+    const mesh = new THREE.Mesh(
+      merge(list),
+      new THREE.MeshLambertMaterial({ vertexColors: true, ...(maps[name] ? { map: maps[name] } : {}) }),
+    );
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    mesh.userData.tier = tier ?? "exterior";
+    this.group.add(mesh);
+    if (this.mapId === "krasnov_valley" && chunk) {
+      const c = this.pois.find((pp) => pp.name === chunk);
+      if (c) {
+        mesh.userData.chunked = true; // POI-culler-owned: the static batcher must leave it alone
+        this.chunkCuller.register(mesh, (tier as ChunkTier) ?? "exterior", c.x, c.z, c.r + 30);
       }
     }
-    this.buckets.clear();
+  }
+
+  /** Flush steps: bucket merges grouped so no single frame merges them all.
+   *  Bucket entries are read at RUN time (the step list is generated before
+   *  any structures exist on deferred builds). */
+  private flushSteps(): WorldBuildStep[] {
+    const groups = 10;
+    const steps: WorldBuildStep[] = [];
+    for (let g = 0; g < groups; g++) {
+      steps.push({
+        label: "SEALING STRUCTURES",
+        weight: 20,
+        run: () => {
+          const entries = [...this.buckets.entries()];
+          const per = Math.max(1, Math.ceil(entries.length / groups));
+          const maps = this.flushMaps();
+          for (const [key, list] of entries.slice(g * per, (g + 1) * per)) this.flushOneBucket(key, list, maps);
+          if (g === groups - 1) this.buckets.clear();
+        },
+      });
+    }
+    return steps;
   }
 
   /* -------------------------------------------------- Krasnov Valley build */
@@ -3769,10 +3975,7 @@ export class World {
       this.block("steel", dx0 + (alongX ? 1.55 : ox * 1.55), fy0 + 1.35, dz0 + (alongX ? oz * 1.55 : 1.55), 0.11, 2.7, 0.11, 0x59616a, false);
       this.block("metal", dx0 + ox * 0.28, fy0 + 2.6, dz0 + oz * 0.28, alongX ? 0.8 : 0.16, 0.18, alongX ? 0.16 : 0.8, 0x2e3236, false);
       this.block("metal", dx0 + ox * 0.42, fy0 + 2.48, dz0 + oz * 0.42, alongX ? 0.62 : 0.1, 0.1, alongX ? 0.1 : 0.62, 0xd8d3b8, false);
-      const plate = new THREE.Mesh(
-        new THREE.PlaneGeometry(1.3, 0.65),
-        new THREE.MeshLambertMaterial({ map: Tex.stencilTexture(["01", "02", "A4", "H-3", "B-12", "07", "C-2", "19"][this.kvStencilN++ % 8]), transparent: true, alphaTest: 0.08 }),
-      );
+      const plate = this.stencilPlate(1.3, 0.65, ["01", "02", "A4", "H-3", "B-12", "07", "C-2", "19"][this.kvStencilN++ % 8]);
       plate.position.set(dx0 + (alongX ? 2.1 : ox * 0.2), fy0 + 1.55, dz0 + (alongX ? oz * 0.2 : 2.1));
       plate.rotation.y = doorSide === "S" ? 0 : doorSide === "N" ? Math.PI : doorSide === "E" ? Math.PI / 2 : -Math.PI / 2;
       this.group.add(plate);
@@ -4832,7 +5035,7 @@ export class World {
       const pw = h.x1 - h.x0, pd = h.z1 - h.z0;
       this.addGlass(mx, topY + 0.42, mz, pw, pd, "x", 0.25);
       const pane = this.glass[this.glass.length - 1];
-      pane.mesh.rotation.x = -Math.PI / 2;
+      pane.rx = -Math.PI / 2;
       // curb rim around the opening
       this.block("metal", mx, topY + 0.18, mz - pd / 2 - 0.15, pw + 0.6, 0.36, 0.3, 0x707b84, false);
       this.block("metal", mx, topY + 0.18, mz + pd / 2 + 0.15, pw + 0.6, 0.36, 0.3, 0x707b84, false);
@@ -4962,7 +5165,7 @@ export class World {
     this.addGlass(cx, topY + 0.3, cz, 10, 6, "x", 0.25);
     {
       const pane = this.glass[this.glass.length - 1];
-      pane.mesh.rotation.x = -Math.PI / 2;
+      pane.rx = -Math.PI / 2;
     }
     this.ladder(cx - 13.2, cz + 4, f0 - 0.2, topY, -1, 0);
     this.kvSupply(cx - 6, cz + 9.6);
@@ -5032,106 +5235,18 @@ export class World {
   }
 
   /* -------------------------------------------------------- CENTRAL PLAZA -- */
-  private kvPlaza(p: { x: number; z: number }) {
-    this.curChunk = "CENTRAL PLAZA";
+  /**
+   * Central Plaza as sub-steps (fountain, each tower, skywalks/roofs, block
+   * rings) so the async loader yields between the three elevator towers
+   * instead of one ~0.5 s builder call. Shared locals are hoisted; segment
+   * order (and every rng draw) matches the original monolith.
+   */
+  private kvPlazaSteps(p: { x: number; z: number }): WorldBuildStep[] {
     const base = this.getHeight(p.x, p.z);
-    // circular plaza slab + tiered fountain (basin, mid bowl, crown bowl)
-    const plazaGeo = new THREE.CylinderGeometry(17, 17, 0.25, 26);
-    plazaGeo.translate(p.x, base + 0.12, p.z);
-    this.add("concrete", paint(plazaGeo, 0xa8a294));
-    this.colliders.push({ t: "cyl", x: p.x, z: p.z, r: 17, minY: base - 0.2, maxY: base + 0.25 });
-    const basin = new THREE.CylinderGeometry(7, 7.5, 1.1, 20);
-    basin.translate(p.x, base + 0.8, p.z);
-    this.add("concrete", paint(basin, 0x8f8b82));
-    this.colliders.push({ t: "cyl", x: p.x, z: p.z, r: 7.3, minY: base, maxY: base + 1.35 });
-    const water = new THREE.Mesh(new THREE.CircleGeometry(6.6, 20), new THREE.MeshLambertMaterial({ color: 0x3a7ca5 }));
-    water.rotation.x = -Math.PI / 2;
-    water.position.set(p.x, base + 1.18, p.z);
-    this.group.add(water);
-    const pillar = new THREE.CylinderGeometry(0.7, 1.0, 3.4, 10);
-    pillar.translate(p.x, base + 2.5, p.z);
-    this.add("concrete", paint(pillar, 0x9a958a));
-    const bowl = new THREE.CylinderGeometry(2.2, 1.2, 0.6, 14);
-    bowl.translate(p.x, base + 4.3, p.z);
-    this.add("concrete", paint(bowl, 0x8f8b82));
-    const stem2 = new THREE.CylinderGeometry(0.35, 0.5, 1.4, 8);
-    stem2.translate(p.x, base + 5.2, p.z);
-    this.add("concrete", paint(stem2, 0x9a958a));
-    const bowl2 = new THREE.CylinderGeometry(1.1, 0.6, 0.45, 12);
-    bowl2.translate(p.x, base + 6.0, p.z);
-    this.add("concrete", paint(bowl2, 0x8f8b82));
-    const water2 = new THREE.Mesh(new THREE.CircleGeometry(1.9, 14), new THREE.MeshLambertMaterial({ color: 0x4a8ab5 }));
-    water2.rotation.x = -Math.PI / 2;
-    water2.position.set(p.x, base + 4.55, p.z);
-    this.group.add(water2);
-    for (let i = 0; i < 8; i++) {
-      const a = (i / 8) * Math.PI * 2;
-      this.kvBox("wood", p.x + Math.cos(a) * 11, base + 0.5, p.z + Math.sin(a) * 11, 2.4, 0.5, 0.6, 0x6e5136, -a);
-    }
-    for (let i = 0; i < 6; i++) {
-      const a = (i / 6) * Math.PI * 2 + 0.3;
-      const lx = p.x + Math.cos(a) * 15.5, lz = p.z + Math.sin(a) * 15.5;
-      this.block("metal", lx, base + 2.3, lz, 0.18, 4.4, 0.18, 0x4a5058, false);
-      this.block("steel", lx, base + 4.55, lz, 0.55, 0.2, 0.55, 0xd8d3c3, false);
-    }
-    // three elevator towers along the north edge (8/7/8 floors)
     const towerZ = p.z - 36;
     const T1 = { x: p.x - 34, z: towerZ, fl: 8 };
     const T2 = { x: p.x - 2, z: towerZ, fl: 7 };
     const T3 = { x: p.x + 30, z: towerZ, fl: 8 };
-    this.kvTower(T1.x, T1.z, 22, 18, T1.fl, "plaster", 0xc9bfa8, "N", { side: "E", floor: 3 });
-    this.kvTower(T2.x, T2.z, 22, 18, T2.fl, "brick", 0xa87a5e, "N", { side: "W", floor: 3 });
-    this.kvTower(T3.x, T3.z, 22, 18, T3.fl, "plaster", 0xbdb096, "N", { side: "W", floor: 3 });
-    // skywalk bridges at floor 4 (index 3): stepped decks + glass sides
-    const skywalk = (ax: number, bx: number, zc: number) => {
-      const aBase = this.getHeight(ax, towerZ) + 0.15 + 3 * 3.4;
-      const bBase = this.getHeight(bx, towerZ) + 0.15 + 3 * 3.4;
-      const x0 = ax + 11, x1 = bx - 11;
-      const steps = 6;
-      for (let i = 0; i < steps; i++) {
-        const t = (i + 0.5) / steps;
-        const top = lerp(aBase, bBase, t);
-        this.block("concrete", lerp(x0, x1, t), top - 0.12, zc, (x1 - x0) / steps + 0.05, 0.24, 2.3, 0x9a958a);
-      }
-      const midY = (aBase + bBase) / 2;
-      this.addGlass((x0 + x1) / 2, midY + 1.15, zc - 1.1, x1 - x0, 1.5, "x", 0.12);
-      this.addGlass((x0 + x1) / 2, midY + 1.15, zc + 1.1, x1 - x0, 1.5, "x", 0.12);
-      this.block("steel", (x0 + x1) / 2, midY + 2.6, zc, x1 - x0, 0.18, 2.5, 0x707b84, false);
-      this.beam((x0 + x1) / 2, midY - 0.3, zc, (x0 + x1) / 2, midY - 4.5, zc, 0.3, "steel", 0x565e64);
-    };
-    skywalk(T1.x, T2.x, towerZ);
-    skywalk(T2.x, T3.x, towerZ + 4.5);
-    // helipad on T2 roof + penthouse lounge on T1 roof
-    {
-      const rb = this.getHeight(T2.x, T2.z) + 0.15 + T2.fl * 3.4;
-      const pad = new THREE.CylinderGeometry(5, 5, 0.1, 20);
-      pad.translate(T2.x, rb + 0.05, T2.z);
-      this.add("concrete", paint(pad, 0x6e6a62));
-      const hmark = new THREE.Mesh(
-        new THREE.PlaneGeometry(3.4, 3.4),
-        new THREE.MeshLambertMaterial({ map: Tex.stencilTexture("H"), transparent: true, alphaTest: 0.08 }),
-      );
-      hmark.rotation.x = -Math.PI / 2;
-      hmark.position.set(T2.x, rb + 0.12, T2.z);
-      this.group.add(hmark);
-      this.kvSupply(T2.x + 6.5, T2.z + 5, rb);
-    }
-    {
-      const rb = this.getHeight(T1.x, T1.z) + 0.15 + T1.fl * 3.4;
-      const px = T1.x - 6, pz = T1.z + 4;
-      this.block("plaster", px - 2.8, rb + 0.4, pz, 0.25, 0.8, 5.6, 0xc9bfa8);
-      this.block("plaster", px + 2.8, rb + 0.4, pz, 0.25, 0.8, 5.6, 0xc9bfa8);
-      this.block("plaster", px, rb + 0.4, pz - 2.8, 5.6, 0.8, 0.25, 0xc9bfa8);
-      this.block("plaster", px - 1.8, rb + 0.4, pz + 2.8, 2.0, 0.8, 0.25, 0xc9bfa8);
-      this.block("plaster", px + 1.8, rb + 0.4, pz + 2.8, 2.0, 0.8, 0.25, 0xc9bfa8);
-      this.addGlass(px, rb + 1.7, pz - 2.8, 5.6, 1.8, "x", 0.15);
-      this.addGlass(px - 2.8, rb + 1.7, pz, 5.6, 1.8, "z", 0.15);
-      this.addGlass(px + 2.8, rb + 1.7, pz, 5.6, 1.8, "z", 0.15);
-      this.addGlass(px, rb + 1.7, pz + 2.8, 5.6, 1.8, "x", 0.15);
-      this.slab(px, pz, rb + 2.65, 6.2, 6.2, "roof", 0x6e6a62);
-      this.kvSupply(px + 1.2, pz - 1.2, rb);
-    }
-    // six packed mid-rise blocks ringing the plaza
     const blocks: [number, number, number, number, number, string, Side][] = [
       [p.x - 32, p.z + 30, 22, 16, 4, "plaster", "S"],
       [p.x + 2, p.z + 38, 24, 16, 3, "brick", "S"],
@@ -5140,22 +5255,159 @@ export class World {
       [p.x - 44, p.z - 6, 18, 20, 4, "brick", "S"],
       [p.x - 18, p.z + 44, 20, 14, 3, "plaster", "S"],
     ];
-    for (const [bx, bz, W, D, fl, mat, fac] of blocks) {
-      this.kvPad(bx, bz, W, D);
-      this.kvApart(bx, bz, W, D, fl, mat, 0xc4b498, fac);
-      this.kvSupply(bx - W / 2 + 3, bz + D / 2 + 1.1);
-    }
-    // tower supply caches at street level beside the facades
-    for (const T of [T1, T2, T3]) {
-      this.kvSupply(T.x - 6, T.z + 10.2);
-      this.kvSupply(T.x + 7, T.z + 10.2);
-    }
-    // market stalls along the south edge
-    for (let i = 0; i < 5; i++) {
-      this.shed(p.x - 16 + i * 8, p.z + 21, 4.6, 3.2, "N", "wood", 0x8a6f4d, 0x9a4a38);
-    }
-    this.lootCrate(p.x - 24, p.z + 14);
-    this.lootCrate(p.x + 26, p.z - 16);
+    return [
+      {
+        label: "BUILDING CENTRAL PLAZA",
+        weight: 60,
+        run: () => {
+      this.curChunk = "CENTRAL PLAZA";
+      // circular plaza slab + tiered fountain (basin, mid bowl, crown bowl)
+      const plazaGeo = new THREE.CylinderGeometry(17, 17, 0.25, 26);
+      plazaGeo.translate(p.x, base + 0.12, p.z);
+      this.add("concrete", paint(plazaGeo, 0xa8a294));
+      this.colliders.push({ t: "cyl", x: p.x, z: p.z, r: 17, minY: base - 0.2, maxY: base + 0.25 });
+      const basin = new THREE.CylinderGeometry(7, 7.5, 1.1, 20);
+      basin.translate(p.x, base + 0.8, p.z);
+      this.add("concrete", paint(basin, 0x8f8b82));
+      this.colliders.push({ t: "cyl", x: p.x, z: p.z, r: 7.3, minY: base, maxY: base + 1.35 });
+      const water = new THREE.Mesh(new THREE.CircleGeometry(6.6, 20), new THREE.MeshLambertMaterial({ color: 0x3a7ca5 }));
+      water.rotation.x = -Math.PI / 2;
+      water.position.set(p.x, base + 1.18, p.z);
+      this.group.add(water);
+      const pillar = new THREE.CylinderGeometry(0.7, 1.0, 3.4, 10);
+      pillar.translate(p.x, base + 2.5, p.z);
+      this.add("concrete", paint(pillar, 0x9a958a));
+      const bowl = new THREE.CylinderGeometry(2.2, 1.2, 0.6, 14);
+      bowl.translate(p.x, base + 4.3, p.z);
+      this.add("concrete", paint(bowl, 0x8f8b82));
+      const stem2 = new THREE.CylinderGeometry(0.35, 0.5, 1.4, 8);
+      stem2.translate(p.x, base + 5.2, p.z);
+      this.add("concrete", paint(stem2, 0x9a958a));
+      const bowl2 = new THREE.CylinderGeometry(1.1, 0.6, 0.45, 12);
+      bowl2.translate(p.x, base + 6.0, p.z);
+      this.add("concrete", paint(bowl2, 0x8f8b82));
+      const water2 = new THREE.Mesh(new THREE.CircleGeometry(1.9, 14), new THREE.MeshLambertMaterial({ color: 0x4a8ab5 }));
+      water2.rotation.x = -Math.PI / 2;
+      water2.position.set(p.x, base + 4.55, p.z);
+      this.group.add(water2);
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2;
+        this.kvBox("wood", p.x + Math.cos(a) * 11, base + 0.5, p.z + Math.sin(a) * 11, 2.4, 0.5, 0.6, 0x6e5136, -a);
+      }
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2 + 0.3;
+        const lx = p.x + Math.cos(a) * 15.5, lz = p.z + Math.sin(a) * 15.5;
+        this.block("metal", lx, base + 2.3, lz, 0.18, 4.4, 0.18, 0x4a5058, false);
+        this.block("steel", lx, base + 4.55, lz, 0.55, 0.2, 0.55, 0xd8d3c3, false);
+      }
+        },
+      },
+      {
+        label: "BUILDING CENTRAL PLAZA",
+        weight: 230,
+        run: () => {
+      this.kvTower(T1.x, T1.z, 22, 18, T1.fl, "plaster", 0xc9bfa8, "N", { side: "E", floor: 3 });
+        },
+      },
+      {
+        label: "BUILDING CENTRAL PLAZA",
+        weight: 210,
+        run: () => {
+      this.kvTower(T2.x, T2.z, 22, 18, T2.fl, "brick", 0xa87a5e, "N", { side: "W", floor: 3 });
+        },
+      },
+      {
+        label: "BUILDING CENTRAL PLAZA",
+        weight: 230,
+        run: () => {
+      this.kvTower(T3.x, T3.z, 22, 18, T3.fl, "plaster", 0xbdb096, "N", { side: "W", floor: 3 });
+        },
+      },
+      {
+        label: "BUILDING CENTRAL PLAZA",
+        weight: 130,
+        run: () => {
+      const skywalk = (ax: number, bx: number, zc: number) => {
+        const aBase = this.getHeight(ax, towerZ) + 0.15 + 3 * 3.4;
+        const bBase = this.getHeight(bx, towerZ) + 0.15 + 3 * 3.4;
+        const x0 = ax + 11, x1 = bx - 11;
+        const steps = 6;
+        for (let i = 0; i < steps; i++) {
+          const t = (i + 0.5) / steps;
+          const top = lerp(aBase, bBase, t);
+          this.block("concrete", lerp(x0, x1, t), top - 0.12, zc, (x1 - x0) / steps + 0.05, 0.24, 2.3, 0x9a958a);
+        }
+        const midY = (aBase + bBase) / 2;
+        this.addGlass((x0 + x1) / 2, midY + 1.15, zc - 1.1, x1 - x0, 1.5, "x", 0.12);
+        this.addGlass((x0 + x1) / 2, midY + 1.15, zc + 1.1, x1 - x0, 1.5, "x", 0.12);
+        this.block("steel", (x0 + x1) / 2, midY + 2.6, zc, x1 - x0, 0.18, 2.5, 0x707b84, false);
+        this.beam((x0 + x1) / 2, midY - 0.3, zc, (x0 + x1) / 2, midY - 4.5, zc, 0.3, "steel", 0x565e64);
+      };
+      skywalk(T1.x, T2.x, towerZ);
+      skywalk(T2.x, T3.x, towerZ + 4.5);
+      // helipad on T2 roof + penthouse lounge on T1 roof
+      {
+        const rb = this.getHeight(T2.x, T2.z) + 0.15 + T2.fl * 3.4;
+        const pad = new THREE.CylinderGeometry(5, 5, 0.1, 20);
+        pad.translate(T2.x, rb + 0.05, T2.z);
+        this.add("concrete", paint(pad, 0x6e6a62));
+        const hmark = this.stencilPlate(3.4, 3.4, "H");
+        hmark.rotation.x = -Math.PI / 2;
+        hmark.position.set(T2.x, rb + 0.12, T2.z);
+        this.group.add(hmark);
+        this.kvSupply(T2.x + 6.5, T2.z + 5, rb);
+      }
+      {
+        const rb = this.getHeight(T1.x, T1.z) + 0.15 + T1.fl * 3.4;
+        const px = T1.x - 6, pz = T1.z + 4;
+        this.block("plaster", px - 2.8, rb + 0.4, pz, 0.25, 0.8, 5.6, 0xc9bfa8);
+        this.block("plaster", px + 2.8, rb + 0.4, pz, 0.25, 0.8, 5.6, 0xc9bfa8);
+        this.block("plaster", px, rb + 0.4, pz - 2.8, 5.6, 0.8, 0.25, 0xc9bfa8);
+        this.block("plaster", px - 1.8, rb + 0.4, pz + 2.8, 2.0, 0.8, 0.25, 0xc9bfa8);
+        this.block("plaster", px + 1.8, rb + 0.4, pz + 2.8, 2.0, 0.8, 0.25, 0xc9bfa8);
+        this.addGlass(px, rb + 1.7, pz - 2.8, 5.6, 1.8, "x", 0.15);
+        this.addGlass(px - 2.8, rb + 1.7, pz, 5.6, 1.8, "z", 0.15);
+        this.addGlass(px + 2.8, rb + 1.7, pz, 5.6, 1.8, "z", 0.15);
+        this.addGlass(px, rb + 1.7, pz + 2.8, 5.6, 1.8, "x", 0.15);
+        this.slab(px, pz, rb + 2.65, 6.2, 6.2, "roof", 0x6e6a62);
+        this.kvSupply(px + 1.2, pz - 1.2, rb);
+      }
+        },
+      },
+      {
+        label: "BUILDING CENTRAL PLAZA",
+        weight: 110,
+        run: () => {
+      for (const [bx, bz, W, D, fl, mat, fac] of blocks.slice(0, 3)) {
+        this.kvPad(bx, bz, W, D);
+        this.kvApart(bx, bz, W, D, fl, mat, 0xc4b498, fac);
+        this.kvSupply(bx - W / 2 + 3, bz + D / 2 + 1.1);
+      }
+        },
+      },
+      {
+        label: "BUILDING CENTRAL PLAZA",
+        weight: 110,
+        run: () => {
+      for (const [bx, bz, W, D, fl, mat, fac] of blocks.slice(3)) {
+        this.kvPad(bx, bz, W, D);
+        this.kvApart(bx, bz, W, D, fl, mat, 0xc4b498, fac);
+        this.kvSupply(bx - W / 2 + 3, bz + D / 2 + 1.1);
+      }
+      // tower supply caches at street level beside the facades
+      for (const T of [T1, T2, T3]) {
+        this.kvSupply(T.x - 6, T.z + 10.2);
+        this.kvSupply(T.x + 7, T.z + 10.2);
+      }
+      // market stalls along the south edge
+      for (let i = 0; i < 5; i++) {
+        this.shed(p.x - 16 + i * 8, p.z + 21, 4.6, 3.2, "N", "wood", 0x8a6f4d, 0x9a4a38);
+      }
+      this.lootCrate(p.x - 24, p.z + 14);
+      this.lootCrate(p.x + 26, p.z - 16);
+        },
+      },
+    ];
   }
 
   /* -------------------------------------------------------------- STADIUM -- */
@@ -5724,39 +5976,67 @@ export class World {
    */
 
   /** Register every dressing prop type once (both maps share the assets). */
-  private registerDressingTypes() {
-    if (this.propRegistry.hasType("wreckSedan")) return;
+  private dressingRegsDone = false;
+
+  /** Dressing prop registrations as thunks, chunked into build steps so the
+   *  ~28 geometry builders don't land in one frame. */
+  private dressingTypeRegs(): (() => void)[] {
     const vc = () => new THREE.MeshLambertMaterial({ vertexColors: true });
     const reg = (name: string, geo: THREE.BufferGeometry, mat?: THREE.Material) =>
       this.propRegistry.registerType(name, geo, mat ?? vc());
-    reg("wreckSedan", wreckSedanGeo());
-    reg("wreckTruck", wreckTruckGeo());
-    reg("wreckVan", wreckVanGeo());
-    reg("forklift", forkliftGeo());
-    reg("dumpster", dumpsterGeo());
-    reg("pallet", palletGeo());
-    reg("spool", spoolGeo());
-    reg("transformer", transformerGeo());
-    reg("streetlight", streetlightGeo());
-    reg("powerPole", powerPoleGeo());
-    reg("trafficLight", trafficLightGeo());
-    reg("hydrant", hydrantGeo());
-    reg("cone", coneGeo());
-    reg("hvac", hvacGeo());
-    reg("duct", ductGeo());
-    reg("waterTank", waterTankGeo());
-    reg("dish", dishGeo());
-    reg("sandbag", sandbagGeo());
-    reg("jersey", jerseyGeo());
-    reg("boomGate", boomGateGeo());
-    reg("drainpipe", drainpipeGeo());
-    reg("birch", birchGeo());
-    reg("bush", bushGeo());
-    reg("rock", rockGeo());
-    reg("tuft", tuftGeo(), new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }));
-    reg("barrelRed", barrelGeo(), new THREE.MeshLambertMaterial({ color: 0xffffff }));
-    reg("barrelBlue", barrelGeo(), new THREE.MeshLambertMaterial({ color: 0xffffff }));
-    reg("barrelRust", barrelGeo(), new THREE.MeshLambertMaterial({ color: 0xffffff }));
+    return [
+      () => reg("wreckSedan", wreckSedanGeo()),
+      () => reg("wreckTruck", wreckTruckGeo()),
+      () => reg("wreckVan", wreckVanGeo()),
+      () => reg("forklift", forkliftGeo()),
+      () => reg("dumpster", dumpsterGeo()),
+      () => reg("pallet", palletGeo()),
+      () => reg("spool", spoolGeo()),
+      () => reg("transformer", transformerGeo()),
+      () => reg("streetlight", streetlightGeo()),
+      () => reg("powerPole", powerPoleGeo()),
+      () => reg("trafficLight", trafficLightGeo()),
+      () => reg("hydrant", hydrantGeo()),
+      () => reg("cone", coneGeo()),
+      () => reg("hvac", hvacGeo()),
+      () => reg("duct", ductGeo()),
+      () => reg("waterTank", waterTankGeo()),
+      () => reg("dish", dishGeo()),
+      () => reg("sandbag", sandbagGeo()),
+      () => reg("jersey", jerseyGeo()),
+      () => reg("boomGate", boomGateGeo()),
+      () => reg("drainpipe", drainpipeGeo()),
+      () => reg("birch", birchGeo()),
+      () => reg("bush", bushGeo()),
+      () => reg("rock", rockGeo()),
+      () => reg("tuft", tuftGeo(), new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide })),
+      () => reg("barrelRed", barrelGeo(), new THREE.MeshLambertMaterial({ color: 0xffffff })),
+      () => reg("barrelBlue", barrelGeo(), new THREE.MeshLambertMaterial({ color: 0xffffff })),
+      () => reg("barrelRust", barrelGeo(), new THREE.MeshLambertMaterial({ color: 0xffffff })),
+    ];
+  }
+
+  private dressingTypeSteps(): WorldBuildStep[] {
+    if (this.dressingRegsDone || this.propRegistry.hasType("wreckSedan")) {
+      this.dressingRegsDone = true;
+      return [];
+    }
+    const regs = this.dressingTypeRegs();
+    const per = 7;
+    const steps: WorldBuildStep[] = [];
+    for (let i = 0; i < regs.length; i += per) {
+      const slice = regs.slice(i, i + per);
+      const last = i + per >= regs.length;
+      steps.push({
+        label: "CATALOGUING PROPS",
+        weight: 18,
+        run: () => {
+          for (const fn of slice) fn();
+          if (last) this.dressingRegsDone = true;
+        },
+      });
+    }
+    return steps;
   }
 
   /** Place one instanced dressing prop; returns its instance index. */
@@ -5865,6 +6145,7 @@ export class World {
    * boards, checkpoint boom gates and extra chain-link perimeters.
    */
   private dressStreets() {
+    this.indexCollidersSoFar();
     const rng = mulberry32(9027);
     const cableGeos: THREE.BufferGeometry[] = [];
     for (const [ax, az, bx, bz] of ROADS) {
@@ -6168,10 +6449,14 @@ export class World {
       const px2 = x + rx * 1.5 * sgn, pz2 = z + rz * 1.5 * sgn;
       this.block("steel", px2, gy + 1.6, pz2, 0.12, 3.2, 0.12, 0x59616a);
     }
-    const board = new THREE.Mesh(
-      new THREE.PlaneGeometry(3.7, 1.05),
-      new THREE.MeshLambertMaterial({ map: Tex.highwaySignTexture(text) }),
-    );
+    const boardGeo = new THREE.PlaneGeometry(3.7, 1.05);
+    {
+      const [u0, v0, u1, v1] = Tex.highwayAtlasUV(text);
+      const uv = boardGeo.getAttribute("uv");
+      for (let i = 0; i < uv.count; i++) uv.setXY(i, u0 + uv.getX(i) * (u1 - u0), v0 + uv.getY(i) * (v1 - v0));
+    }
+    if (!this.highwayMatCache) this.highwayMatCache = new THREE.MeshLambertMaterial({ map: Tex.highwayAtlasTexture() });
+    const board = new THREE.Mesh(boardGeo, this.highwayMatCache);
     board.position.set(x, gy + 3.0, z);
     board.rotation.y = yaw;
     this.group.add(board);
@@ -6191,6 +6476,7 @@ export class World {
    * clear of roads, the runway, rail and POI pads.
    */
   private dressNature() {
+    this.indexCollidersSoFar();
     const rng = mulberry32(777);
     const clear = (x: number, z: number, roadMin: number, blockR: number) => {
       const gy = this.getHeight(x, z);
@@ -6621,42 +6907,10 @@ export class World {
   }
 
   /** Orchestrates the 12 Krasnov POI builders, then global infrastructure. */
-  private buildKrasnovStructures() {
-    this.propRegistry.registerType("container", new THREE.BoxGeometry(6.06, 2.59, 2.44), new THREE.MeshLambertMaterial({ color: 0xffffff }));
-    this.propRegistry.registerType("guardPost", new THREE.BoxGeometry(0.18, 0.75, 0.18), new THREE.MeshLambertMaterial({ color: 0x848c92 }));
-    this.propRegistry.registerType("dash", new THREE.BoxGeometry(0.34, 0.06, 2.6), new THREE.MeshLambertMaterial({ color: 0xdcd8cc }));
-    this.registerDressingTypes();
-    const poi = (name: string) => this.pois.find((pp) => pp.name === name)!;
-    this.kvDam(poi("HYDRO DAM"));
-    this.kvGarrison(poi("GARRISON BASE"));
-    this.kvQuarry(poi("QUARRY"));
-    this.kvAirfield(poi("AIRFIELD"));
-    this.kvDepot(poi("MEGA DEPOT"));
-    this.kvPlaza(poi("CENTRAL PLAZA"));
-    this.kvBroadcast(poi("BROADCAST HILL"));
-    this.kvStadium(poi("STADIUM"));
-    this.kvStorage(poi("STORAGE YARD"));
-    this.kvStationPoi(poi("GRAND STATION"));
-    this.kvPort(poi("CARGO PORT"));
-    this.kvVillas(poi("RIVERFRONT VILLAS"));
-    // global-chunk infrastructure (never culled): bridges, highways, scatter
-    this.curChunk = "";
-    this.curTier = "exterior";
-    for (const b of this.def.vehicleBridges!) this.kvBridge(b, false);
-    for (const b of this.def.pedBridges!) this.kvBridge(b, true);
-    this.kvRibbons();
-    this.kvScatter();
-    this.dressStreets();
-    this.dressNature();
-    this.propRegistry.build(this.group);
-    console.info(
-      `[krasnov] POI buildings=${this.kvBuildingCount} supplyCrates=${this.supplyN} elevators=${this.elevators.length} colliders=${this.colliders.length}`,
-    );
-  }
-
   /* --------------------------------------------------------------- vegetation */
 
-  private buildVegetation() {
+  private vegetationSteps(): WorldBuildStep[] {
+    this.indexCollidersSoFar();
     const rng = mulberry32(90210);
     const occupied: [number, number][] = [];
     const clearOfShowcase = (x: number, z: number) => Math.hypot(x - SHOWCASE.x, z - SHOWCASE.z) > 11;
@@ -6733,7 +6987,6 @@ export class World {
       )}`;
     };
     const dummy = new THREE.Object3D();
-    const tint = new THREE.Color();
 
     const instance = (
       geo: THREE.BufferGeometry,
@@ -6742,20 +6995,35 @@ export class World {
       setup: (p: ReturnType<typeof scatter>[number]) => void,
       shadows = true,
     ) => {
-      const mesh = new THREE.InstancedMesh(geo, mat, list.length);
-      list.forEach((p, i) => {
+      // split into 180 m cells so each InstancedMesh frustum-culls on its own
+      const cells = new Map<string, { m: THREE.Matrix4[]; c: THREE.Color[] }>();
+      list.forEach((p) => {
         dummy.position.set(p.x, p.y, p.z);
         dummy.rotation.set(0, p.r, 0);
         dummy.scale.setScalar(1);
         setup(p);
         dummy.updateMatrix();
-        mesh.setMatrixAt(i, dummy.matrix);
-        tint.setScalar(0.82 + p.k * 0.36);
-        mesh.setColorAt(i, tint);
+        const key = `${Math.floor(p.x / 180)}|${Math.floor(p.z / 180)}`;
+        let cell = cells.get(key);
+        if (!cell) {
+          cell = { m: [], c: [] };
+          cells.set(key, cell);
+        }
+        cell.m.push(dummy.matrix.clone());
+        cell.c.push(new THREE.Color().setScalar(0.82 + p.k * 0.36));
       });
-      mesh.castShadow = shadows;
-      mesh.receiveShadow = true;
-      this.group.add(mesh);
+      for (const cell of cells.values()) {
+        const mesh = new THREE.InstancedMesh(geo, mat, cell.m.length);
+        cell.m.forEach((mm, i) => {
+          mesh.setMatrixAt(i, mm);
+          mesh.setColorAt(i, cell.c[i]);
+        });
+        mesh.castShadow = shadows;
+        mesh.receiveShadow = true;
+        mesh.frustumCulled = true;
+        mesh.computeBoundingSphere();
+        this.group.add(mesh);
+      }
     };
 
     const addTrees = (geo: THREE.BufferGeometry, list: ReturnType<typeof scatter>) => {
@@ -6767,9 +7035,22 @@ export class World {
         this.treeDots.push([p.x, p.z]);
       });
     };
-    addTrees(pine, scatter(620, treeSpot));
-    addTrees(oak, scatter(220, treeSpot));
+    // Planting is halved per species (scatter once, instance twice) so no
+    // single step places thousands of trees.
+    let pineList: ReturnType<typeof scatter> | null = null;
+    let oakList: ReturnType<typeof scatter> | null = null;
+    const halfOf = (l: ReturnType<typeof scatter>) => Math.ceil(l.length / 2);
+    const vegSteps: WorldBuildStep[] = [
+      { label: "PLANTING PINES", weight: 280, run: () => { pineList = scatter(620, treeSpot); addTrees(pine, pineList.slice(0, halfOf(pineList))); this.indexCollidersSoFar(); } },
+      { label: "PLANTING PINES", weight: 240, run: () => { addTrees(pine, pineList!.slice(halfOf(pineList!))); this.indexCollidersSoFar(); } },
+      { label: "PLANTING OAKS", weight: 140, run: () => { oakList = scatter(220, treeSpot); addTrees(oak, oakList.slice(0, halfOf(oakList))); this.indexCollidersSoFar(); } },
+      { label: "PLANTING OAKS", weight: 120, run: () => { addTrees(oak, oakList!.slice(halfOf(oakList!))); this.indexCollidersSoFar(); } },
+    ];
 
+    vegSteps.push({
+      label: "SCATTERING ROCKS",
+      weight: 160,
+      run: () => {
     // rocks
     const rockGeo = new THREE.IcosahedronGeometry(1, 1);
     const rp = rockGeo.attributes.position;
@@ -6786,6 +7067,12 @@ export class World {
       if (s > 0.75) this.colliders.push({ t: "cyl", x: p.x, z: p.z, r: s * 0.86, minY: p.y - 1, maxY: p.y + s * 0.88 });
     });
 
+      },
+    });
+    vegSteps.push({
+      label: "GROWING UNDERBRUSH",
+      weight: 160,
+      run: () => {
     // bushes (concealment only)
     const bush = merge([
       blob(0.6, 0, 0.35, 0, 0x466b27),
@@ -6795,6 +7082,9 @@ export class World {
     ]);
     const bushes = scatter(800, (x, z) => roadDistance(x, z) > 2.6 && Math.hypot(x - SHOWCASE.x, z - SHOWCASE.z) > 6 && this.railClear(x, z, 7.5) && !this.isBlocked(x, z, 1));
     instance(bush, leafMat, bushes, (p) => dummy.scale.setScalar(0.65 + p.s * 0.7), false);
+      },
+    });
+    return vegSteps;
   }
 
   private fillMask(x0: number, x1: number, z0: number, z1: number) {
@@ -6887,11 +7177,12 @@ export class World {
 
   private buildBackdrop() {
     const water = new THREE.Mesh(
-      new THREE.PlaneGeometry(1800, 1800),
+      new THREE.PlaneGeometry(1100, 1100),
       new THREE.MeshLambertMaterial({ color: 0x2f6d8a, transparent: true, opacity: 0.93 }),
     );
     water.rotation.x = -Math.PI / 2;
     water.position.y = WATER_Y;
+    water.userData.noBatch = true;
     this.water = water;
     this.group.add(water);
 
@@ -6947,7 +7238,8 @@ export class World {
           #include <colorspace_fragment>
         }`,
     });
-    this.sky = new THREE.Mesh(new THREE.SphereGeometry(1600, 32, 16), skyMat);
+    this.sky = new THREE.Mesh(new THREE.SphereGeometry(460, 24, 12), skyMat);
+    this.sky.userData.noBatch = true;
     this.sky.renderOrder = -10;
     this.sky.frustumCulled = false;
     this.group.add(this.sky);
@@ -6993,10 +7285,10 @@ export class World {
 
   private buildLights() {
     this.sun.castShadow = true;
-    this.sun.shadow.mapSize.set(2048, 2048);
+    this.sun.shadow.mapSize.set(1024, 1024);
     const cam = this.sun.shadow.camera;
-    cam.left = cam.bottom = -46;
-    cam.right = cam.top = 46;
+    cam.left = cam.bottom = -45;
+    cam.right = cam.top = 45;
     cam.near = 1;
     cam.far = 170;
     this.sun.shadow.bias = -0.0004;
@@ -7012,8 +7304,9 @@ export class World {
     this.skyUniforms.sunDir.value.copy(this.sunDir);
     this.fog.color.setHex(t.fog);
     this.fogColorBase.setHex(t.fog);
-    this.fogNear = t.fogNear;
-    this.fogFar = t.fogFar;
+    this.fogNear = Math.min(t.fogNear, this.def.fogFar - 40);
+    // fog must end at camera.far - 20; presets may ask for more on legacy maps
+    this.fogFar = Math.min(t.fogFar, this.def.fogFar);
     this.sun.color.setHex(t.sunColor);
     this.sun.intensity = t.sunIntensity;
     this.hemi.color.setHex(t.hemiSky);
@@ -7026,22 +7319,40 @@ export class World {
   setQuality(q: "high" | "medium" | "low") {
     this.grassRadius = q === "high" ? 29 : q === "medium" ? 22 : 17;
     this.grassKey = "";
-    this.sun.castShadow = q !== "low"; // low tier: shadows fully off
-    const size = q === "high" ? 2048 : 1024;
-    if (this.sun.shadow.mapSize.x !== size) {
-      this.sun.shadow.mapSize.set(size, size);
+    // shadows render on the high tier only (1024 map, tight player-following box);
+    // low/medium skip the shadow pass entirely
+    this.sun.castShadow = q === "high";
+    if (this.sun.shadow.mapSize.x !== 1024) {
+      this.sun.shadow.mapSize.set(1024, 1024);
       this.sun.shadow.map?.dispose();
       this.sun.shadow.map = null;
     }
   }
 
+  /**
+   * Shadow casters are restricted to major exterior shells (the merged POI
+   * chunks / Sector 04 buckets). Terrain, roads, rails, interiors, foliage,
+   * props, glass and decals never cast — they only receive.
+   */
+  private trimShadowCasters() {
+    this.group.traverse((o) => {
+      if ((o instanceof THREE.Mesh || o instanceof THREE.InstancedMesh) && o.castShadow) {
+        if (o.userData.tier !== "exterior") o.castShadow = false;
+      }
+    });
+  }
+
   update(rawDt: number, focus: THREE.Vector3, camera: THREE.Vector3) {
+    if (!this.built) return; // still building (async load): nothing to animate yet
+    this.frameNo++;
     const dt = Math.min(rawDt, 0.05);
     this.time += dt;
-    const sx = Math.round(focus.x);
-    const sz = Math.round(focus.z);
-    this.sun.target.position.set(sx, 0, sz);
-    this.sun.position.set(sx + this.sunDir.x * 70, this.sunDir.y * 70, sz + this.sunDir.z * 70);
+    if (this.frameNo % 2 === 0) {
+      const sx = Math.round(focus.x);
+      const sz = Math.round(focus.z);
+      this.sun.target.position.set(sx, 0, sz);
+      this.sun.position.set(sx + this.sunDir.x * 70, this.sunDir.y * 70, sz + this.sunDir.z * 70);
+    }
     this.sky.position.copy(camera);
     // thinner haze from the air so the island is visible from the plane
     const lift = Math.max(0, camera.y - 12);
@@ -7068,6 +7379,7 @@ export class World {
     }
     this.water.position.y = WATER_Y + Math.sin(this.time * 0.9) * 0.05;
     if (this.mapId === "krasnov_valley") this.chunkCuller.update(camera.x, camera.z);
+    if (this.frameNo % 10 === 0 && this.batches.interior.length) tickInteriorChunks(this.batches.interior, camera.x, camera.y, camera.z);
     for (const sc of this.extraScrollTexs) sc.tex.offset.y = -((this.time * sc.speed) % 1);
     for (const el of this.elevators) el.update(dt);
     if (this.blinkers.length) {
@@ -7562,23 +7874,95 @@ export class World {
     return this.glassCrackTexs[idx];
   }
 
-  private applyPaneStage(pane: GlassPane, stage: GlassStage, crackTex?: THREE.Texture) {
-    const m = pane.mat;
-    if (stage === "intact") {
-      m.map = this.glassIntactTex;
-      m.color.setHex(0xbfd9e2);
-      m.opacity = 0.28;
-    } else if (stage === "cracked") {
-      m.map = crackTex ?? this.glassCrackTexs[0];
-      m.color.setHex(0xffffff);
-      m.opacity = 0.95;
+  /** World matrix of one pane (also drives its mullion cross instance). */
+  private paneMatrix(pane: GlassPane, out: THREE.Matrix4) {
+    const e = new THREE.Euler(pane.rx, pane.axis === "z" ? Math.PI / 2 : 0, 0);
+    const q = new THREE.Quaternion().setFromEuler(e);
+    return out.compose(new THREE.Vector3(pane.x, pane.y, pane.z), q, new THREE.Vector3(pane.w, pane.h, 1));
+  }
+
+  private setPanePool(pool: THREE.InstancedMesh, pane: GlassPane, on: boolean) {
+    if (on) {
+      this.paneMatrix(pane, glassTmpM);
     } else {
-      m.map = this.glassTeethTex;
-      m.color.setHex(0xffffff);
-      m.opacity = 0.95;
+      glassTmpM.makeScale(0, 0, 0);
     }
-    pane.mesh.visible = true; // the broken stage keeps its jagged teeth rim in the frame
-    pane.cross.visible = stage !== "broken"; // the mullion cross shatters away with the glass
+    pool.setMatrixAt(pane.slot, glassTmpM);
+    pool.instanceMatrix.needsUpdate = true;
+  }
+
+  private applyPaneStage(pane: GlassPane, stage: GlassStage, crackTex?: THREE.Texture) {
+    const pools = this.glassCellPools.get(pane.cell);
+    if (!pools || pane.slot < 0) return; // pools built at map finalize
+    this.setPanePool(pools.intact, pane, stage === "intact");
+    const crackIdx = crackTex ? this.glassCrackTexs.indexOf(crackTex) : 0;
+    pools.cracks.forEach((pool, i) => this.setPanePool(pool, pane, stage === "cracked" && crackIdx === i));
+    this.setPanePool(pools.teeth, pane, stage === "broken");
+    // the mullion cross shatters away with the glass
+    this.setPanePool(pools.cross[pane.w > 2.0 ? 1 : 0], pane, stage !== "broken");
+  }
+
+  /**
+   * Replace ~2,200 individual pane meshes with nine InstancedMesh pools:
+   * intact, six crack variants, broken teeth rim, and two mullion crosses.
+   * Each pane owns one slot per pool; inactive slots are scale-zero.
+   */
+  private buildGlassInstances() {
+    const byCell = new Map<string, GlassPane[]>();
+    for (const pane of this.glass) {
+      const list = byCell.get(pane.cell) ?? [];
+      pane.slot = list.length;
+      list.push(pane);
+      byCell.set(pane.cell, list);
+    }
+    if (!byCell.size) return;
+    const zero = new THREE.Matrix4().makeScale(0, 0, 0);
+    const glassMat = (map: THREE.Texture, color: number, opacity: number) =>
+      new THREE.MeshBasicMaterial({ map, color, transparent: true, opacity, side: THREE.DoubleSide, depthWrite: false });
+    const crossGeo = (wide: boolean) => {
+      const parts: THREE.BufferGeometry[] = [new THREE.BoxGeometry(0.05, 1, 0.06), new THREE.BoxGeometry(1, 0.045, 0.06)];
+      if (wide) {
+        const l = new THREE.BoxGeometry(0.045, 1, 0.06); l.translate(-0.25, 0, 0); parts.push(l);
+        const r = new THREE.BoxGeometry(0.045, 1, 0.06); r.translate(0.25, 0, 0); parts.push(r);
+      }
+      return mergeGeometries(parts, false)!;
+    };
+    const crossNormalGeo = crossGeo(false);
+    const crossWideGeo = crossGeo(true);
+    // one material set shared by every cell pool
+    const intactMat = glassMat(this.glassIntactTex, 0xbfd9e2, 0.28);
+    const crackMats = this.glassCrackTexs.map((t) => glassMat(t, 0xffffff, 0.95));
+    const teethMat = glassMat(this.glassTeethTex, 0xffffff, 0.95);
+    for (const [cell, panes] of byCell) {
+      const n = panes.length;
+      const mkPool = (geo: THREE.BufferGeometry, mat: THREE.Material, order = 3) => {
+        const pool = new THREE.InstancedMesh(geo, mat, n);
+        pool.renderOrder = order;
+        for (let i = 0; i < n; i++) pool.setMatrixAt(i, zero);
+        pool.instanceMatrix.needsUpdate = true;
+        pool.frustumCulled = true;
+        this.group.add(pool);
+        return pool;
+      };
+      const pools = {
+        intact: mkPool(this.glassGeo, intactMat),
+        cracks: crackMats.map((m) => mkPool(this.glassGeo, m)),
+        teeth: mkPool(this.glassGeo, teethMat),
+        cross: [mkPool(crossNormalGeo, mullionMat, 0), mkPool(crossWideGeo, mullionMat, 0)],
+      };
+      // bound each pool to its cell so frustum culling works per chunk
+      const min = new THREE.Vector3(Infinity, Infinity, Infinity);
+      const max = new THREE.Vector3(-Infinity, -Infinity, -Infinity);
+      for (const pane of panes) {
+        min.min(new THREE.Vector3(pane.x, pane.y, pane.z));
+        max.max(new THREE.Vector3(pane.x, pane.y, pane.z));
+      }
+      const sphere = new THREE.Sphere(new THREE.Vector3().addVectors(min, max).multiplyScalar(0.5), min.distanceTo(max) / 2 + 4);
+      for (const pool of [pools.intact, pools.teeth, ...pools.cracks, ...pools.cross]) pool.boundingSphere = sphere;
+      // InstancedMesh frustum culling reads geometry bounds unless a mesh-level sphere is set
+      this.glassCellPools.set(cell, pools);
+    }
+    for (const pane of this.glass) this.applyPaneStage(pane, pane.stage);
   }
 
   /**
@@ -7696,6 +8080,7 @@ export class World {
 
   /** Restore every pane and shut every door (called when a match starts). */
   resetDynamics() {
+    if (!this.built) return; // async build still running: nothing dynamic exists yet
     for (const pane of this.glass) {
       pane.stage = "intact";
       this.applyPaneStage(pane, "intact");
@@ -7726,10 +8111,69 @@ export class World {
   }
 
   /** Bucket every collider into the spatial hash grid. Call once after building. */
+  /**
+   * Exact-union AABB merge: face-adjacent boxes with identical ranges on the
+   * other two axes fuse into one collider (same occupied volume, so movement
+   * and bullet tests are unchanged). Live-mutated colliders (door leaves,
+   * elevator cabs) are excluded by identity. Runs at finalize and once at
+   * the end of the Krasnov POI pass so the census log reflects merged counts.
+   */
+  mergeColliders() {
+    const live = new Set<Collider>();
+    for (const d of this.doors) live.add(d.collider);
+    for (const e of this.elevators) live.add(e.collider);
+    const boxes = this.colliders.filter((c) => c.t === "box" && !live.has(c)) as Extract<Collider, { t: "box" }>[];
+    const rest = this.colliders.filter((c) => c.t !== "box" || live.has(c));
+    const TOL = 0.02;
+    const q = (v: number) => Math.round(v / TOL) * TOL;
+    let merged: Extract<Collider, { t: "box" }>[] = boxes;
+    for (let iter = 0; iter < 10; iter++) {
+      let changed = false;
+      for (const axis of ["x", "z", "y"] as const) {
+        const lo = axis === "x" ? "minX" : axis === "z" ? "minZ" : "minY";
+        const hi = axis === "x" ? "maxX" : axis === "z" ? "maxZ" : "maxY";
+        const others = (["minX", "maxX", "minY", "maxY", "minZ", "maxZ"] as const).filter((k) => k !== lo && k !== hi);
+        const groups = new Map<string, Extract<Collider, { t: "box" }>[]>();
+        for (const b of merged) {
+          const k = `${axis}|${b.bullet ? 1 : 0}|${others.map((o) => q(b[o]).toFixed(2)).join("|")}`;
+          const g = groups.get(k) ?? [];
+          g.push(b);
+          groups.set(k, g);
+        }
+        const used = new Set<Extract<Collider, { t: "box" }>>();
+        const out: Extract<Collider, { t: "box" }>[] = [];
+        for (const g of groups.values()) {
+          if (g.length < 2) continue;
+          g.sort((a, b) => a[lo] - b[lo]);
+          let cur: Extract<Collider, { t: "box" }> | null = null;
+          for (const b of g) {
+            used.add(b);
+            if (cur && b[lo] - cur[hi] <= TOL && b[hi] > cur[lo]) {
+              if (b[hi] > cur[hi]) cur = { ...cur, [hi]: b[hi] } as Extract<Collider, { t: "box" }>;
+              changed = true;
+            } else {
+              if (cur) out.push(cur);
+              cur = b;
+            }
+          }
+          if (cur) out.push(cur);
+        }
+        if (used.size) merged = [...merged.filter((b) => !used.has(b)), ...out];
+      }
+      if (!changed) break;
+    }
+    this.colliders.length = 0;
+    this.colliders.push(...rest, ...merged);
+  }
+
   finalizeColliders() {
+    this.mergeColliders();
     this.grid.clear();
     for (const c of this.colliders) this.grid.insert(c);
+    for (const c of this.dynColliders) this.grid.insert(c);
     this.gridReady = true;
+    this.indexedStatic = this.colliders.length;
+    this.indexedDyn = this.dynColliders.length;
   }
 
   /** Colliders overlapping an XZ rectangle (broadphase; narrow checks still apply). */
@@ -7738,6 +8182,7 @@ export class World {
     out.clear();
     if (!this.gridReady) {
       for (const c of this.colliders) out.add(c);
+      for (const c of this.dynColliders) out.add(c);
       return out;
     }
     this.grid.queryRect(x0, z0, x1, z1, out);
@@ -8033,24 +8478,62 @@ export class World {
    */
   /** Krasnov tactical map: elevation-shaded terrain with the river canal,
    *  ring highway + avenues, rail loop, bridges and the 12 POI labels baked in. */
-  private buildKrasnovMapCanvas(): HTMLCanvasElement {
+  /** In-progress strategic-map raster (banded so the async build can yield). */
+  private mapState: {
+    canvas: HTMLCanvasElement;
+    g: CanvasRenderingContext2D;
+    img: ImageData;
+    stepPx: number;
+    color: THREE.Color;
+  } | null = null;
+  private mapBandV0 = 0;
+  private mapBandV1 = 0;
+
+  private buildMap(): HTMLCanvasElement {
     const S = HALF * 2;
-    const STEP = 3;
-    const canvas = document.createElement("canvas");
-    canvas.width = canvas.height = S;
-    const g = canvas.getContext("2d")!;
-    const img = g.createImageData(S, S);
-    const c = new THREE.Color();
-    for (let v = 0; v < S; v += STEP) {
-      for (let u = 0; u < S; u += STEP) {
+    if (!this.mapState) {
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = S;
+      const g = canvas.getContext("2d")!;
+      this.mapState = {
+        canvas,
+        g,
+        img: g.createImageData(S, S),
+        stepPx: this.mapId === "krasnov_valley" ? 3 : 2,
+        color: new THREE.Color(),
+      };
+    }
+    const full = this.mapBandV0 === 0 && this.mapBandV1 === 0;
+    const v0 = full ? 0 : this.mapBandV0;
+    const v1 = full ? S : this.mapBandV1;
+    this.rasterMapBand(v0, v1);
+    if (!full && v1 < S) return this.mapState.canvas;
+    const { canvas, g, img } = this.mapState;
+    this.mapState = null;
+    this.mapBandV0 = 0;
+    this.mapBandV1 = 0;
+    g.putImageData(img, 0, 0);
+    if (this.mapId === "krasnov_valley") this.finishKrasnovMap(g);
+    else this.finishSectorMap(g);
+    return canvas;
+  }
+
+  private rasterMapBand(v0: number, v1: number) {
+    const st = this.mapState!;
+    const S = HALF * 2;
+    const { img, stepPx, color: c } = st;
+    const krasnov = this.mapId === "krasnov_valley";
+    for (let v = v0; v < v1; v += stepPx) {
+      for (let u = 0; u < S; u += stepPx) {
         const x = HALF - u - 1;
         const z = HALF - v - 1;
         const h = this.getHeight(x, z);
         if (h < WATER_Y) c.setHex(0x2b5f7a).multiplyScalar(clamp(1 + (h - WATER_Y) * 0.05, 0.55, 1));
-        else this.groundColor(x, z, h, c).multiplyScalar(clamp(1 + (h - this.getHeight(x + 3, z + 3)) * 0.22, 0.68, 1.38));
+        else if (krasnov) this.groundColor(x, z, h, c).multiplyScalar(clamp(1 + (h - this.getHeight(x + 3, z + 3)) * 0.22, 0.68, 1.38));
+        else this.groundColor(x, z, h, c).multiplyScalar(clamp(1 + (h - this.getHeight(x + 1.5, z + 1.5)) * 0.3, 0.7, 1.35));
         const hex = c.getHex();
-        for (let dv = 0; dv < STEP; dv++) {
-          for (let du = 0; du < STEP; du++) {
+        for (let dv = 0; dv < stepPx; dv++) {
+          for (let du = 0; du < stepPx; du++) {
             const k = ((v + dv) * S + u + du) * 4;
             img.data[k] = (hex >> 16) & 255;
             img.data[k + 1] = (hex >> 8) & 255;
@@ -8060,7 +8543,73 @@ export class World {
         }
       }
     }
-    g.putImageData(img, 0, 0);
+  }
+
+  private finishSectorMap(g: CanvasRenderingContext2D) {
+    const S = HALF * 2;
+    const px = (wx: number) => HALF - wx;
+    const pz = (wz: number) => HALF - wz;
+    // canal line, then roads over the top (bridges cross it)
+    g.strokeStyle = "rgba(140,136,128,0.9)";
+    g.lineWidth = 9;
+    g.beginPath();
+    g.moveTo(px(CANAL_X), 0);
+    g.lineTo(px(CANAL_X), S);
+    g.stroke();
+    g.strokeStyle = "rgba(158,132,94,0.85)";
+    g.lineWidth = 4;
+    g.beginPath();
+    for (const [ax, az, bx, bz] of ROADS) {
+      g.moveTo(px(ax), pz(az));
+      g.lineTo(px(bx), pz(bz));
+    }
+    g.stroke();
+    // rail loop: crisp dark-grey line over the roads
+    g.strokeStyle = "#33333a";
+    g.lineWidth = 3;
+    g.beginPath();
+    railMapPoints(this.railPath, 3).forEach((p, i) => {
+      if (i === 0) g.moveTo(px(p.x), pz(p.z));
+      else g.lineTo(px(p.x), pz(p.z));
+    });
+    g.closePath();
+    g.stroke();
+    g.fillStyle = "rgba(30,62,28,0.75)";
+    for (const [x, z] of this.treeDots) {
+      g.beginPath();
+      g.arc(px(x), pz(z), 1.6, 0, TAU);
+      g.fill();
+    }
+    g.lineWidth = 1;
+    for (const f of this.footprints) {
+      g.fillStyle = f.house ? "#ddd3bf" : `#${new THREE.Color(f.color).getHexString()}`;
+      const u = px(f.x + f.w / 2);
+      const v = pz(f.z + f.d / 2);
+      g.fillRect(u, v, f.w, f.d);
+      g.strokeStyle = "rgba(20,20,20,0.8)";
+      g.strokeRect(u, v, f.w, f.d);
+    }
+    // POI centre dots (labels are drawn by the HUD in big-map mode)
+    for (const p of this.pois) {
+      g.beginPath();
+      g.arc(px(p.x), pz(p.z), 3, 0, TAU);
+      g.fillStyle = "#fff";
+      g.fill();
+      g.strokeStyle = "#111";
+      g.stroke();
+    }
+    g.strokeStyle = "rgba(255,255,255,0.13)";
+    for (let k = 0; k <= S; k += 100) {
+      g.beginPath();
+      g.moveTo(k, 0);
+      g.lineTo(k, S);
+      g.moveTo(0, k);
+      g.lineTo(S, k);
+      g.stroke();
+    }
+  }
+
+  private finishKrasnovMap(g: CanvasRenderingContext2D) {
     const px = (wx: number) => HALF - wx;
     const pz = (wz: number) => HALF - wz;
     // reservoir north of the dam wall, then the winding river canal to the port
@@ -8132,95 +8681,5 @@ export class World {
       g.fillStyle = "#ffffff";
       g.fillText(p.name, X, Y - 12);
     }
-    return canvas;
-  }
-
-  private buildMap() {
-    if (this.mapId === "krasnov_valley") return this.buildKrasnovMapCanvas();
-    const S = HALF * 2;
-    const canvas = document.createElement("canvas");
-    canvas.width = canvas.height = S;
-    const g = canvas.getContext("2d")!;
-    const img = g.createImageData(S, S);
-    const c = new THREE.Color();
-    for (let v = 0; v < S; v += 2) {
-      for (let u = 0; u < S; u += 2) {
-        const x = HALF - u - 1;
-        const z = HALF - v - 1;
-        const h = this.getHeight(x, z);
-        if (h < WATER_Y) c.setHex(0x2b5f7a).multiplyScalar(clamp(1 + (h - WATER_Y) * 0.05, 0.55, 1));
-        else this.groundColor(x, z, h, c).multiplyScalar(clamp(1 + (h - this.getHeight(x + 1.5, z + 1.5)) * 0.3, 0.7, 1.35));
-        const hex = c.getHex();
-        for (const [du, dv] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
-          const k = ((v + dv) * S + u + du) * 4;
-          img.data[k] = (hex >> 16) & 255;
-          img.data[k + 1] = (hex >> 8) & 255;
-          img.data[k + 2] = hex & 255;
-          img.data[k + 3] = 255;
-        }
-      }
-    }
-    g.putImageData(img, 0, 0);
-    const px = (wx: number) => HALF - wx;
-    const pz = (wz: number) => HALF - wz;
-    // canal line, then roads over the top (bridges cross it)
-    g.strokeStyle = "rgba(140,136,128,0.9)";
-    g.lineWidth = 9;
-    g.beginPath();
-    g.moveTo(px(CANAL_X), 0);
-    g.lineTo(px(CANAL_X), S);
-    g.stroke();
-    g.strokeStyle = "rgba(158,132,94,0.85)";
-    g.lineWidth = 4;
-    g.beginPath();
-    for (const [ax, az, bx, bz] of ROADS) {
-      g.moveTo(px(ax), pz(az));
-      g.lineTo(px(bx), pz(bz));
-    }
-    g.stroke();
-    // rail loop: crisp dark-grey line over the roads
-    g.strokeStyle = "#33333a";
-    g.lineWidth = 3;
-    g.beginPath();
-    railMapPoints(this.railPath, 3).forEach((p, i) => {
-      if (i === 0) g.moveTo(px(p.x), pz(p.z));
-      else g.lineTo(px(p.x), pz(p.z));
-    });
-    g.closePath();
-    g.stroke();
-    g.fillStyle = "rgba(30,62,28,0.75)";
-    for (const [x, z] of this.treeDots) {
-      g.beginPath();
-      g.arc(px(x), pz(z), 1.6, 0, TAU);
-      g.fill();
-    }
-    g.lineWidth = 1;
-    for (const f of this.footprints) {
-      g.fillStyle = f.house ? "#ddd3bf" : `#${new THREE.Color(f.color).getHexString()}`;
-      const u = px(f.x + f.w / 2);
-      const v = pz(f.z + f.d / 2);
-      g.fillRect(u, v, f.w, f.d);
-      g.strokeStyle = "rgba(20,20,20,0.8)";
-      g.strokeRect(u, v, f.w, f.d);
-    }
-    // POI centre dots (labels are drawn by the HUD in big-map mode)
-    for (const p of this.pois) {
-      g.beginPath();
-      g.arc(px(p.x), pz(p.z), 3, 0, TAU);
-      g.fillStyle = "#fff";
-      g.fill();
-      g.strokeStyle = "#111";
-      g.stroke();
-    }
-    g.strokeStyle = "rgba(255,255,255,0.13)";
-    for (let k = 0; k <= S; k += 100) {
-      g.beginPath();
-      g.moveTo(k, 0);
-      g.lineTo(k, S);
-      g.moveTo(0, k);
-      g.lineTo(S, k);
-      g.stroke();
-    }
-    return canvas;
   }
 }

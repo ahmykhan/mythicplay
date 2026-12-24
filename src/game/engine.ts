@@ -87,15 +87,9 @@ function loadSettings(fallback: Settings): Settings {
   }
 }
 
-/** Default tier: high on desktop-class hardware, medium on weak/mobile devices. */
+/** New sessions default to medium: full-quality pixels are capped at 1.5x on high. */
 function defaultGraphicsQuality(): "high" | "medium" | "low" {
-  try {
-    const cores = navigator.hardwareConcurrency || 8;
-    const mobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
-    return cores <= 4 || mobile ? "medium" : "high";
-  } catch {
-    return "high";
-  }
+  return "medium";
 }
 
 const freshStats = () => ({ kills: 0, headshots: 0, shots: 0, hits: 0, time: 0, streak: 0, lastKill: -10, damage: 0, breaks: 0, platesUsed: 0 });
@@ -129,7 +123,16 @@ export class Game {
   private readonly knives: Knives;
   private vehicles: Vehicle[];
   private vehicleSpots: typeof VEHICLE_SPOTS = VEHICLE_SPOTS;
-  private trainRig: TrainRig;
+  private trainRig: TrainRig | null = null;
+  /** world the current train rig was built for (null until its rail step lands) */
+  private trainRigWorld: World | null = null;
+  /** world whose systems (pickups/vehicles/zone) finishWorldAttach has wired */
+  private worldAttachedWorld: World | null = null;
+  /** phase restored when the current async map load finishes */
+  private loadingReturnPhase: Phase = "menu";
+  private mapLoadPromise: Promise<void> | null = null;
+  private pendingMapResolve: (() => void) | null = null;
+  private launching = false;
   private readonly trainFrameTmp: RailFrame = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 };
   private tmpV: THREE.Vector3 | null = null;
   private readonly trainBuyPt = { x: 0, y: 0, z: 0 };
@@ -259,7 +262,7 @@ export class Game {
     const profile = this.accounts.restore();
     this.store = createStore<HudState>({
       phase: profile ? "menu" : "auth", touch, settings, profile, persistent: this.accounts.persistent,
-      online: "off", busy: false, roomCode: "", lobby: [], myId: 0, lobbyMode: "ffa", botCount: 10, mapId: "sector04", ping: 0,
+      online: "off", busy: false, loadingLabel: "", loadingFrac: 0, roomCode: "", lobby: [], myId: 0, lobbyMode: "ffa", botCount: 10, mapId: "sector04", ping: 0,
       voiceOn: false, voiceError: null, voiceChannel: "all", voiceTalking: false, voicePeers: [],
       friends: [], friendsBusy: false, friendInvite: null, joinCode: roomCodeFromUrl(),
       mode: "campaign", level: 1, themeName: "", score: 0, kills: 0, alive: 0, teamsAlive: 0, health: 100, armor: 0, armorAbs: 0, plateFlash: 0, uavActive: false, stimActive: false, stims: 0, uavCharges: 0, cash: 0, gasMask: 0, hasSelfRevive: false, counterActive: false, strikeHeld: 0, streak: null, binocState: "none", banner: null, radarJammed: false, droneActive: false, loadoutPicker: false, nearLoadoutCrate: false, strikeCd: 0, binoc: false, binocDist: 0, contractKind: "", contractT: 0, contractBars: 0, contractProg: -1, buyNear: -1, advancedUav: false, uavStack: 0, trophies: 1, perk1: "", perk2: "", perk3: "", fieldKind: "silent", fieldFrac: 1, silentT: 0, scannerBat: 1, nearCrate: false, scannerUp: false, buyOpen: false, buyStation: "", duos: false, redeployReady: false, respawnIn: -1, stamina: 1, armorBreakAt: 0, inGas: false, helmet: false,
@@ -279,15 +282,18 @@ export class Game {
     this.renderer.domElement.className = "block h-full w-full touch-none outline-none";
     container.appendChild(this.renderer.domElement);
 
-    this.world = new World(this.scene);
+    // Deferred: the constructor only sets metadata; the rAF pump time-slices
+    // the real build (stepBuild) so the boot click/paint never freezes.
+    this.world = new World(this.scene, "sector04", { deferred: true });
+    this.camera.far = 380;
+    this.camera.updateProjectionMatrix();
     this.effects = new Effects(this.scene, (x, z) => this.world.getHeight(x, z));
     this.thermal = new ThermalPass(this.renderer, this.scene, this.camera, this.effects);
     this.zone = new Zone(this.scene);
     this.zone.setPois(this.world.pois);
     this.pickups = new Pickups(this.scene, this.world, this.effects);
-    this.trainRig = new TrainRig(this.world.railPath, this.scene);
-    this.world.trainSimRef = this.trainRig.sim; // bullet/knife/grenade raycasts vs the moving consist
-    this.pickups.addTrainCrate();
+    // TrainRig + train crate attach later, once the rail step lands
+    // (attachTrainRig / finishWorldAttach in the build pump).
     this.grenades = new Grenades(this.scene, this.world, this.effects, (kind, pos, owner) => this.onBoom(kind, pos, owner), (pos) => {
       const d = pos.distanceTo(this.camera.position);
       this.audio.glass(clamp(1 - d / 70, 0.08, 1), this.panTo(pos.x, pos.z));
@@ -372,7 +378,7 @@ export class Game {
     this.uplink = createUplinkTerminal();
     this.uplink.group.visible = false;
     this.scene.add(this.uplink.group);
-    this.vehicles = VEHICLE_SPOTS.map((sp) => spawnVehicle(this.scene, this.world, sp.kind, sp.x, sp.z, sp.yaw));
+    this.vehicles = []; // spawned by finishWorldAttach once the boot build lands
     this.planeMesh.visible = false;
     this.scene.add(this.hero.root, this.planeMesh, this.camera);
 
@@ -400,6 +406,8 @@ export class Game {
       /* workers blocked */
     }
 
+    this.loadingReturnPhase = profile ? "menu" : "auth";
+    this.store.set({ phase: "loading", loadingLabel: "SURVEYING SECTOR 04", loadingFrac: 0 });
     this.showcase();
     this.raf = requestAnimationFrame(this.frame);
     if (profile) {
@@ -440,12 +448,26 @@ export class Game {
     this.camera.updateProjectionMatrix();
   }
 
+  private shadowEnabled: boolean | null = null;
+
   private applyQuality() {
     const gq = this.store.get().settings.graphicsQuality;
-    const cap = gq === "high" ? 2 : gq === "medium" ? 1.5 : 1;
+    const cap = gq === "high" ? 1.5 : 1;
     this.pixelRatio = Math.min(window.devicePixelRatio || 1, cap);
     this.renderer.setPixelRatio(this.pixelRatio);
     this.world.setQuality(gq);
+    // shadow pass exists on high only; toggling requires a material refresh
+    const wantShadow = gq === "high";
+    if (this.shadowEnabled !== wantShadow) {
+      this.shadowEnabled = wantShadow;
+      this.renderer.shadowMap.enabled = wantShadow;
+      const mats = new Set<THREE.Material>();
+      this.scene.traverse((o) => {
+        const m = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+        if (m) for (const x of Array.isArray(m) ? m : [m]) mats.add(x);
+      });
+      mats.forEach((m) => (m.needsUpdate = true));
+    }
     this.effects.density = gq === "high" ? 1 : gq === "medium" ? 0.65 : 0.4;
     this.resize();
   }
@@ -809,18 +831,18 @@ export class Game {
   startCampaign(level: number) {
     this.closeNet();
     this.runScore = 0;
-    this.launch(this.buildSetup("campaign", level, [{ id: 0, name: this.playerName(), perks: [...this.loadout.perks], field: this.loadout.field }], 0));
+    void this.launch(() => this.buildSetup("campaign", level, [{ id: 0, name: this.playerName(), perks: [...this.loadout.perks], field: this.loadout.field }], 0), "sector04");
   }
 
   nextLevel() {
     if (this.setup?.mode !== "campaign") return;
     this.runScore = this.score;
-    this.launch(this.buildSetup("campaign", this.level + 1, [{ id: 0, name: this.playerName(), perks: [...this.loadout.perks], field: this.loadout.field }], 0));
+    void this.launch(() => this.buildSetup("campaign", this.level + 1, [{ id: 0, name: this.playerName(), perks: [...this.loadout.perks], field: this.loadout.field }], 0), "sector04");
   }
 
   retry() {
     if (this.setup?.mode !== "campaign") return;
-    this.launch(this.buildSetup("campaign", this.level, [{ id: 0, name: this.playerName(), perks: [...this.loadout.perks], field: this.loadout.field }], 0));
+    void this.launch(() => this.buildSetup("campaign", this.level, [{ id: 0, name: this.playerName(), perks: [...this.loadout.perks], field: this.loadout.field }], 0), "sector04");
   }
 
   private playerName() {
@@ -868,44 +890,127 @@ export class Game {
   }
 
   /**
-   * Load the requested map if it is not the active one. Disposes the old
-   * world's GPU geometries/materials plus the train rig and vehicle meshes,
-   * then rebuilds every world-bound system (train, pickups, grenades/knives
-   * world refs, zone phases/POIs, vehicles) on the new map. Runs at the top
-   * of launch(), before clearMatch(), so a match never touches a stale world.
+   * Load the requested map if it is not the active one. The old world, train
+   * rig and vehicle meshes are disposed first, then the new map builds in
+   * time-sliced steps driven by pumpWorldBuild() (loading overlay shown);
+   * the returned promise resolves once every world-bound system (train,
+   * pickups, grenades/knives world refs, zone phases/POIs, vehicles) has
+   * been rebuilt on the new map. Awaited at the top of launch(), before
+   * clearMatch(), so a match never touches a stale world.
    */
-  private ensureMap(mapId: MapId) {
-    if (this.world.mapId === mapId) return;
-    const def = mapDef(mapId);
+  private ensureMapAsync(mapId: MapId): Promise<void> {
+    if (this.world.mapId === mapId) {
+      if (this.world.isBuilt()) {
+        this.finishWorldAttach();
+        return Promise.resolve();
+      }
+      if (!this.mapLoadPromise) {
+        if (this.store.get().phase !== "loading") this.loadingReturnPhase = this.store.get().phase;
+        this.store.set({ phase: "loading", loadingLabel: "SURVEYING", loadingFrac: 0 });
+        this.mapLoadPromise = new Promise<void>((res) => { this.pendingMapResolve = res; });
+      }
+      return this.mapLoadPromise;
+    }
     for (const v of this.vehicles) {
       this.scene.remove(v.mesh);
       this.disposeGroup(v.mesh);
     }
     this.vehicles = [];
-    for (const g of this.trainRig.groups) {
-      this.scene.remove(g);
-      this.disposeGroup(g);
+    if (this.trainRig) {
+      for (const g of this.trainRig.groups) {
+        this.scene.remove(g);
+        this.disposeGroup(g);
+      }
+      this.trainRig = null;
+      this.trainRigWorld = null;
     }
     this.world.dispose(this.scene);
-    this.world = new World(this.scene, mapId);
-    this.trainRig = new TrainRig(this.world.railPath, this.scene);
-    this.world.trainSimRef = this.trainRig.sim;
-    (this.grenades as unknown as { world: World }).world = this.world;
-    (this.knives as unknown as { world: World }).world = this.world;
-    this.pickups.rebuild(this.world, def.buyStations ?? BUY_STATIONS);
-    this.pickups.addTrainCrate();
-    this.zone.setPhases(def.zonePhases);
+    this.world = new World(this.scene, mapId, { deferred: true });
+    this.worldAttachedWorld = null;
     this.zone.setPois(this.world.pois);
-    this.vehicleSpots = (def.vehicleSpots ?? VEHICLE_SPOTS) as typeof VEHICLE_SPOTS;
-    this.vehicles = this.vehicleSpots.map((sp) => spawnVehicle(this.scene, this.world, sp.kind, sp.x, sp.z, sp.yaw));
-    this.store.set({ mapId });
+    if (this.store.get().phase !== "loading") this.loadingReturnPhase = this.store.get().phase;
+    this.store.set({
+      phase: "loading",
+      loadingLabel: mapId === "krasnov_valley" ? "SURVEYING KRASNOV VALLEY" : "SURVEYING SECTOR 04",
+      loadingFrac: 0,
+    });
+    this.mapLoadPromise = new Promise<void>((res) => { this.pendingMapResolve = res; });
+    return this.mapLoadPromise;
   }
 
-  private launch(setup: MatchSetup) {
-    this.ensureMap(isMapId(setup.mapId) ? setup.mapId : this.world.mapId);
+  /** Build the TrainRig the moment the active world's rail step has landed. */
+  private attachTrainRig() {
+    const w = this.world;
+    if (!w.railReady || this.trainRigWorld === w) return;
+    if (this.trainRig) {
+      for (const g of this.trainRig.groups) {
+        this.scene.remove(g);
+        this.disposeGroup(g);
+      }
+    }
+    this.trainRig = new TrainRig(w.railPath, this.scene);
+    this.trainRigWorld = w;
+    w.trainSimRef = this.trainRig.sim; // bullet/knife/grenade raycasts vs the moving consist
+  }
+
+  /** Wire every world-bound system onto the freshly built map (idempotent). */
+  private finishWorldAttach() {
+    const w = this.world;
+    if (!w.isBuilt()) return;
+    this.attachTrainRig();
+    (this.grenades as unknown as { world: World }).world = w;
+    (this.knives as unknown as { world: World }).world = w;
+    if (this.worldAttachedWorld === w) return;
+    this.worldAttachedWorld = w;
+    const def = mapDef(w.mapId);
+    this.pickups.rebuild(w, def.buyStations ?? BUY_STATIONS);
+    this.pickups.addTrainCrate();
+    this.zone.setPhases(def.zonePhases);
+    this.zone.setPois(w.pois);
+    this.vehicleSpots = (def.vehicleSpots ?? VEHICLE_SPOTS) as typeof VEHICLE_SPOTS;
+    for (const v of this.vehicles) {
+      this.scene.remove(v.mesh);
+      this.disposeGroup(v.mesh);
+    }
+    this.vehicles = this.vehicleSpots.map((sp) => spawnVehicle(this.scene, w, sp.kind, sp.x, sp.z, sp.yaw));
+    this.camera.far = w.mapId === "krasnov_valley" ? 440 : 380;
+    this.camera.updateProjectionMatrix();
+    this.store.set({ mapId: w.mapId });
+  }
+
+  /** Time-slice the active map build (~12 ms/frame) from the rAF loop. */
+  private pumpWorldBuild() {
+    const w = this.world;
+    if (w.isBuilt()) return;
+    let label = "";
+    let frac = -1;
+    const done = w.stepBuild(12, (l, f) => { label = l; frac = f; });
+    this.attachTrainRig();
+    if (frac >= 0 && this.store.get().phase === "loading") {
+      this.store.set({ loadingLabel: label, loadingFrac: frac });
+    }
+    if (done) {
+      this.finishWorldAttach();
+      const res = this.pendingMapResolve;
+      this.pendingMapResolve = null;
+      this.mapLoadPromise = null;
+      if (this.store.get().phase === "loading") {
+        this.store.set({ phase: this.loadingReturnPhase, loadingLabel: "", loadingFrac: 0 });
+      }
+      this.showcase();
+      res?.();
+    }
+  }
+
+  private async launch(makeSetup: () => MatchSetup, mapId: MapId) {
+    if (this.launching) return;
+    this.launching = true;
+    try {
+    await this.ensureMapAsync(mapId);
     this.audio.unlock();
     // voice teams come from the setup; sync again once this.setup is assigned below
     this.clearMatch();
+    const setup = makeSetup();
     this.setup = setup;
     this.syncVoiceRoster(); // now with real match teams
     this.level = setup.level;
@@ -944,7 +1049,7 @@ export class Game {
         vehicles: this.vehicles, actors: this.actors, knives: this.knives, grenades: this.grenades, crateAt: (x, y, z) => this.crateAtPoint(x, y, z), req: (r) => this.request(r), marker: (kind) => this.mark(kind),
         dmg: (pos, amount, head) => this.dmgNums.push({ pos: pos.clone(), text: String(Math.round(amount)), head, t: this.mt }),
         door: (i, loud, ajar) => this.toggleDoor(i, loud, ajar),
-        pickups: this.pickups, train: this.trainRig,
+        pickups: this.pickups, train: this.trainRig ?? undefined,
         aerialSpectate: () =>
           this.setup?.surge && this.respawnDeadline > 0 && this.local && !this.local.me.alive
             ? this.zone.current
@@ -986,6 +1091,9 @@ export class Game {
     this.announce(title, sub, "info");
     this.audio.plane();
     this.pushHud();
+    } finally {
+      this.launching = false;
+    }
   }
 
   /* ---------------------------------------------------------------- rooms */
@@ -1122,7 +1230,7 @@ export class Game {
   hostStart() {
     const { lobbyMode, botCount } = this.store.get();
     if (!this.host || this.lobby.length + botCount < 2) return;
-    this.launch(this.buildSetup(lobbyMode, 1, this.lobby, botCount));
+    void this.launch(() => this.buildSetup(lobbyMode, 1, this.lobby, botCount), this.store.get().mapId);
   }
 
   /** Host: bring the whole room back to the lobby. */
@@ -1196,7 +1304,7 @@ export class Game {
         this.syncVoiceRoster();
         break;
       case "start":
-        this.launch(msg.setup);
+        void this.launch(() => msg.setup, isMapId(msg.setup.mapId) ? msg.setup.mapId : this.world.mapId);
         break;
       case "tolobby":
         this.leaveScreen("lobby");
@@ -1227,7 +1335,7 @@ export class Game {
         snap.cd = d;
       }
     });
-    if (s.ts) this.trainRig.sim.setFromSnap(s.ts[0], s.ts[1], s.ts[2] === 1);
+    if (s.ts) this.trainRig?.sim.setFromSnap(s.ts[0], s.ts[1], s.ts[2] === 1);
     const z = s.z;
     this.zone.setRemote(z[0], z[1], z[2], z[3], z[4], z[5], z[6] === 1, z[7] === 1, z[8]);
     s.d.forEach((flag, i) => {
@@ -1313,6 +1421,7 @@ export class Game {
    *  legendary crate along, and run the rolling chug bed within 120 m. */
   private updateTrainVisual(dt: number) {
     const rig = this.trainRig;
+    if (!rig) return;
     rig.pose(dt);
     if (this.pickups.trainCrateId >= 0) {
       const f = rig.frame(1, this.trainFrameTmp);
@@ -1462,7 +1571,7 @@ export class Game {
     if (!me || !me.alive || me.downed || me.air !== GROUND || me.veh >= 0) return -1;
     // mobile buy station in the moving boxcar: sentinel index stations.length
     if (only < 0 || only === this.pickups.stations.length) {
-      this.trainRig.carPoint(BUY_LOCAL.car, BUY_LOCAL.x, BUY_LOCAL.y + 0.5, BUY_LOCAL.z, this.trainBuyPt);
+      this.trainRig?.carPoint(BUY_LOCAL.car, BUY_LOCAL.x, BUY_LOCAL.y + 0.5, BUY_LOCAL.z, this.trainBuyPt);
       if (Math.hypot(this.trainBuyPt.x - me.pos.x, this.trainBuyPt.z - me.pos.z) < Math.max(maxR, 3.2) &&
         Math.abs(me.pos.y - this.trainBuyPt.y) < 3.5) return this.pickups.stations.length;
     }
@@ -2568,6 +2677,7 @@ export class Game {
 
   private frame = (now: number) => {
     this.raf = requestAnimationFrame(this.frame);
+    this.pumpWorldBuild();
     const dt = this.advance(now);
     const t0 = performance.now();
     this.pickups.setMarkersVisible((this.local?.adsK ?? 0) <= 0.25);
@@ -2649,6 +2759,7 @@ export class Game {
     } else if (cur?.friends.length && (phase === "menu" || phase === "lobby") && Date.now() - this.friendRefreshAt > 30_000) {
       void this.refreshFriends();
     }
+    if (this.store.get().phase === "loading") { this.input.endFrame(); return; }
     if (!this.setup) this.updateMenu(dt);
     else if (this.store.get().phase !== "paused") this.updateMatch(dt);
     this.input.endFrame();
@@ -2764,11 +2875,11 @@ export class Game {
     // client/menu: predict the consist locally (host state overwrites via snapshots / copy below)
     // host: advance the consist STRICTLY FIRST (before player/bot/vehicle
     // updates and the camera) so riders inherit the exact per-tick car delta
-    if (!this.match) this.trainRig.sim.update(dt);
+    if (!this.match) this.trainRig?.sim.update(dt);
     else this.match.advanceTrain(dt, this.mt);
     local?.update(dt, frame);
     this.match?.update(dt, this.mt);
-    if (this.match) this.trainRig.sim.copyFrom(this.match.train);
+    if (this.match) this.trainRig?.sim.copyFrom(this.match.train);
     this.updateTrainVisual(dt);
     this.updateWaterAudio();
     {
@@ -3114,7 +3225,7 @@ export class Game {
       vehicles: this.vehicles.filter((v) => v.driverId < 0).map((v) => v.pos),
       path: airborne || this.mt < jumpWindow(this.setup!.path)[1] + 10 ? this.setup!.path : null,
       plane: this.mt < jumpWindow(this.setup!.path)[1] + 10 ? { x: this.planePos.x, z: this.planePos.z, yaw: flightYaw(this.setup!.path) } : undefined,
-      train: (() => { const f = this.trainRig.frame(0, this.trainFrameTmp); return { x: f.x, z: f.z, yaw: f.yaw }; })(),
+      train: (() => { const f = this.trainRig?.frame(0, this.trainFrameTmp) ?? this.trainFrameTmp; return { x: f.x, z: f.z, yaw: f.yaw }; })(),
       pois: this.world.pois,
       footprints: this.world.buildingFootprints(),
       crates: this.pickups.crates.filter((c) => !c.open).map((c) => ({ x: c.x, z: c.z, gold: c.gold, open: c.open })),

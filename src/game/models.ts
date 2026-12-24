@@ -951,10 +951,41 @@ export interface BuiltOptic {
   screenMesh?: THREE.Mesh;
 }
 
+const opticCache = new Map<string, BuiltOptic>();
+
+/** Optic builds are cached per (weapon, optic, style, dot color); callers get a clone. */
 export function buildOptic(id: WeaponId, optic: OpticId, reticleStyle = 0, dotColor = "255,64,40"): BuiltOptic {
+  const key = `${id}|${optic}|${reticleStyle}|${dotColor}`;
+  const hit = opticCache.get(key);
+  if (hit) {
+    const group = hit.group.clone(true);
+    // all driven parts must resolve inside the returned clone's hierarchy
+    const out: BuiltOptic = {
+      group,
+      sightAnchor: (group.getObjectByName("sightAnchor") ?? hit.sightAnchor.clone()) as THREE.Object3D,
+    };
+    const alt = group.getObjectByName("altAnchor");
+    if (alt) out.altAnchor = alt;
+    const pivot = group.getObjectByName("flipPivot");
+    if (pivot) out.flipPivot = pivot as THREE.Group;
+    const hi = group.getObjectByName("hiReticle");
+    if (hi) out.hiReticle = hi as THREE.Mesh;
+    const lo = group.getObjectByName("loReticle");
+    if (lo) out.loReticle = lo as THREE.Mesh;
+    const screen = group.getObjectByName("screenMesh");
+    if (screen) out.screenMesh = screen as THREE.Mesh;
+    return out;
+  }
+  const built = buildOpticUncached(id, optic, reticleStyle, dotColor);
+  opticCache.set(key, built);
+  return built;
+}
+
+function buildOpticUncached(id: WeaponId, optic: OpticId, reticleStyle = 0, dotColor = "255,64,40"): BuiltOptic {
   const group = new THREE.Group();
   const sight = GUN_SIGHTS[id];
   const sightAnchor = new THREE.Object3D();
+  sightAnchor.name = "sightAnchor";
   if (optic === "iron") {
     sightAnchor.position.set(sight.iron[0], sight.iron[1], sight.iron[2]);
     group.add(sightAnchor);
@@ -981,7 +1012,7 @@ export function buildOptic(id: WeaponId, optic: OpticId, reticleStyle = 0, dotCo
     return m;
   };
   const addTube = (r: number, len: number, x: number, y: number, z: number, parent: THREE.Object3D = group) => {
-    const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r * 0.96, len, 20, 1, true), darkMat);
+    const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r * 0.96, len, 12, 1, true), darkMat);
     m.rotation.x = Math.PI / 2;
     m.position.set(x, y, z);
     parent.add(m);
@@ -1058,10 +1089,12 @@ export function buildOptic(id: WeaponId, optic: OpticId, reticleStyle = 0, dotCo
       addLens(t.r * 0.95, -t.len * 0.18, 0xa8d4ff, 0.08);
       const lo = addReticle(retKind, t.r * 1.9, -t.len * 0.08);
       if (optic === "flip") {
+        lo.name = "loReticle";
         out.loReticle = lo;
         const pivot = new THREE.Group();
         pivot.position.set(-0.052, cy, t.len / 2 + 0.012); // screen-right rear hinge (gun -X)
         group.add(pivot);
+        pivot.name = "flipPivot";
         out.flipPivot = pivot;
         const magTube = addTube(0.021, 0.07, 0.052, 0, 0.035, pivot);
         magTube.position.set(0.052, 0, 0.035);
@@ -1081,6 +1114,7 @@ export function buildOptic(id: WeaponId, optic: OpticId, reticleStyle = 0, dotCo
         hi.renderOrder = 6;
         hi.visible = false;
         pivot.add(hi);
+        hi.name = "hiReticle";
         out.hiReticle = hi;
       }
       break;
@@ -1126,6 +1160,7 @@ export function buildOptic(id: WeaponId, optic: OpticId, reticleStyle = 0, dotCo
         const alt = new THREE.Object3D();
         alt.position.set(mx + 0.007, my, mz);
         group.add(alt);
+        alt.name = "altAnchor";
         out.altAnchor = alt;
       }
       break;
@@ -1140,6 +1175,7 @@ export function buildOptic(id: WeaponId, optic: OpticId, reticleStyle = 0, dotCo
       screen.position.set(0, cy, 0.029);
       screen.renderOrder = 5;
       group.add(screen);
+      screen.name = "screenMesh";
       out.screenMesh = screen;
       addBox(0.02, 0.01, 0.03, rimMat, 0.02, cy + 0.031, 0); // top control pod
       addTurret(0.031, cy, 0, 0, Math.PI / 2, 0.009);

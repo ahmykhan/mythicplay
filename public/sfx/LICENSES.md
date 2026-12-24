@@ -99,7 +99,7 @@ used; all 108 slots are original bakes.
 - `reload_mag_out` — Original Procedural Acoustic Bake
 - `scanner_ping` — Original Procedural Acoustic Bake
 - `scanner_sweep` — Original Procedural Acoustic Bake
-- `self_revive_loop` — Original Procedural Acoustic Bake
+- `self_revive_loop` (loop) — Original Procedural Acoustic Bake
 - `shell_drop` — Original Procedural Acoustic Bake
 - `silent_step_on` — Original Procedural Acoustic Bake
 - `skydive_wind_loop` (loop) — Original Procedural Acoustic Bake

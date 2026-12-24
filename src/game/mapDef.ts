@@ -80,7 +80,7 @@ export const SECTOR04_DEF: MapDef = {
   waterY: -1.35,
   fogColor: 0xbbccdd,
   fogNear: 170,
-  fogFar: 230,
+  fogFar: 360,
   flight: { speed: 40, altitude: 128, island: 255, span: 335 },
   zonePhases: [
     { wait: 90, shrink: 45, r: 175 },
@@ -98,11 +98,11 @@ export const KRASNOV_DEF: MapDef = {
   half: 600,
   cell: 4,
   playRadius: 540,
-  gridCell: 40,
+  gridCell: 24,
   waterY: -1.35,
   fogColor: 0xb4c4d4,
   fogNear: 200,
-  fogFar: 540,
+  fogFar: 440,
   // longer plane corridor at higher altitude for the big map
   flight: { speed: 46, altitude: 185, island: 540, span: 660 },
   zonePhases: [

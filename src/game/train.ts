@@ -1122,7 +1122,7 @@ export class TrainRig {
 
 const TRAK_MATS = { gravel: 0x6e675c, sleeper: 0x4c3a26, rail: 0x9aa2a8, railDark: 0x565e64 };
 
-function trackVisuals(world: World, frames: RailFrame[], loop: boolean, every = 0.85) {
+function trackVisuals(world: World, frames: RailFrame[], loop: boolean, every = 2) {
   const bedParts: ReturnType<typeof tbox>[] = [];
   const slpParts: ReturnType<typeof tbox>[] = [];
   const railParts: ReturnType<typeof tbox>[] = [];
@@ -1242,7 +1242,7 @@ export function buildRailWorld(world: World, path: RailPath): RailPath {
     path.frameAt(i, fr);
     frames.push({ ...fr });
   }
-  trackVisuals(world, frames, true, 1);
+  trackVisuals(world, frames, true, 2);
 
   // ---- trestle posts where the smoothed bed rides above the ground (non-bridge) ----
   const inSpan = (s: number) => path.bridgeSpans.some((sp) => s >= sp.s0 - 3 && s <= sp.s1 + 3);

@@ -3,7 +3,24 @@ import * as THREE from "three";
 type Draw = (g: CanvasRenderingContext2D, s: number) => void;
 
 /** All textures are painted procedurally so the game ships as a single file. */
-function make(size: number, draw: Draw, repeat = true) {
+
+/** CanvasTexture singleton per painter + size + repeat: repeated calls no longer allocate (and leak) textures. */
+const texCache = new Map<string, THREE.CanvasTexture[]>();
+
+/**
+ * CanvasTexture singleton per painter + size + repeat. Painters are keyed by
+ * source text (factories pass a fresh closure per call); painters that close
+ * over per-call values must pass an explicit `keyOverride`.
+ */
+function make(size: number, draw: Draw, repeat = true, keyOverride?: string) {
+  const cacheKey = keyOverride ?? draw.toString();
+  let hits = texCache.get(cacheKey);
+  if (!hits) {
+    hits = [];
+    texCache.set(cacheKey, hits);
+  }
+  const found = hits.find((t) => t.image.width === size && t.userData.rep === repeat);
+  if (found) return found;
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = size;
   draw(canvas.getContext("2d")!, size);
@@ -11,6 +28,8 @@ function make(size: number, draw: Draw, repeat = true) {
   tex.colorSpace = THREE.SRGBColorSpace;
   if (repeat) tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
   tex.anisotropy = 4;
+  tex.userData.rep = repeat;
+  hits.push(tex);
   return tex;
 }
 
@@ -519,7 +538,7 @@ export const glassIntactTexture = () =>
  * rings centered at the hit UV (deterministic per seed). Used as the pane map
  * while a cracked pane still blocks bullets at reduced strength.
  */
-export const glassCrackTexture = (impactU = 0.5, impactV = 0.5, seed = 1337) =>
+const glassCrackTextureRaw = (impactU = 0.5, impactV = 0.5, seed = 1337) =>
   make(
     512,
     (g, s) => {
@@ -591,7 +610,21 @@ export const glassCrackTexture = (impactU = 0.5, impactV = 0.5, seed = 1337) =>
       g.fill();
     },
     false,
+    `crack|${impactU}|${impactV}|${seed}`,
   );
+
+const glassCrackCache = new Map<string, THREE.CanvasTexture>();
+/** Crack textures are keyed by impact point + seed; identical cracks share one texture. */
+export function glassCrackTexture(impactU = 0.5, impactV = 0.5, seed = 1337): THREE.CanvasTexture {
+  const key = `${impactU.toFixed(3)}|${impactV.toFixed(3)}|${seed}`;
+  let tex = glassCrackCache.get(key);
+  if (!tex) {
+    if (glassCrackCache.size > 64) glassCrackCache.clear();
+    tex = glassCrackTextureRaw(impactU, impactV, seed);
+    glassCrackCache.set(key, tex);
+  }
+  return tex;
+}
 
 /** Stage-2 shattered rim: transparent middle, jagged triangular teeth clinging to every edge. */
 export const glassTeethTexture = () =>
@@ -719,6 +752,145 @@ export function stencilTexture(text: string, fg = "rgba(28,26,24,0.88)") {
   tex.anisotropy = 4;
   stencilCache.set(key, tex);
   return tex;
+}
+
+/* ---------------------------------------------------------- stencil atlas */
+
+/**
+ * Every stencil plate on both maps samples ONE atlas texture; the geometry
+ * UVs are remapped into the text's cell. Dozens of per-text CanvasTextures
+ * (and per-sign materials) collapse to a single texture + material.
+ * Atlas: 2048x2048, cells of 256x128 (8 x 16 = 128 texts).
+ */
+const ATLAS_W = 2048;
+const ATLAS_H = 2048;
+const CELL_W = 256;
+const CELL_H = 128;
+const ATLAS_COLS = ATLAS_W / CELL_W;
+let atlasCanvas: HTMLCanvasElement | null = null;
+let atlasTex: THREE.CanvasTexture | null = null;
+let atlasUsed = 0;
+const atlasCells = new Map<string, number>();
+
+function drawStencilCell(g: CanvasRenderingContext2D, ox: number, oy: number, text: string, fg: string) {
+  g.save();
+  g.beginPath();
+  g.rect(ox, oy, CELL_W, CELL_H);
+  g.clip();
+  g.font = "900 84px 'Arial Black', Arial, sans-serif";
+  g.textAlign = "center";
+  g.textBaseline = "middle";
+  g.fillStyle = fg;
+  g.fillText(text, ox + CELL_W / 2, oy + 68);
+  g.globalCompositeOperation = "destination-out";
+  for (let i = 0; i < 260; i++) {
+    g.fillStyle = `rgba(0,0,0,${0.25 + Math.random() * 0.6})`;
+    g.fillRect(ox + Math.random() * CELL_W, oy + Math.random() * CELL_H, 1 + Math.random() * 3, 1 + Math.random() * 2);
+  }
+  g.globalCompositeOperation = "source-over";
+  g.restore();
+}
+
+/** UV rect [u0, v0, u1, v1] (v measured from the bottom) for one stencil text. */
+export function stencilAtlasUV(text: string, fg = "rgba(28,26,24,0.88)"): [number, number, number, number] {
+  const key = `${text}|${fg}`;
+  let cell = atlasCells.get(key);
+  if (cell === undefined) {
+    if (!atlasCanvas) {
+      atlasCanvas = document.createElement("canvas");
+      atlasCanvas.width = ATLAS_W;
+      atlasCanvas.height = ATLAS_H;
+      atlasTex = new THREE.CanvasTexture(atlasCanvas);
+      atlasTex.colorSpace = THREE.SRGBColorSpace;
+      atlasTex.anisotropy = 4;
+    }
+    cell = atlasUsed++;
+    atlasCells.set(key, cell);
+    const ox = (cell % ATLAS_COLS) * CELL_W;
+    const oy = Math.floor(cell / ATLAS_COLS) * CELL_H;
+    const g = atlasCanvas.getContext("2d")!;
+    if (oy < ATLAS_H) drawStencilCell(g, ox, oy, text, fg);
+    if (atlasTex) atlasTex.needsUpdate = true;
+  }
+  const ox = (cell % ATLAS_COLS) * CELL_W;
+  const oy = Math.floor(cell / ATLAS_COLS) * CELL_H;
+  const u0 = ox / ATLAS_W;
+  const u1 = (ox + CELL_W) / ATLAS_W;
+  const v1 = 1 - oy / ATLAS_H;
+  const v0 = v1 - CELL_H / ATLAS_H;
+  return [u0, v0, u1, v1];
+}
+
+/* --------------------------------------------------------- highway atlas */
+
+/** Highway boards share one 2048x1152 atlas (512x144 cells, 4 x 8 = 32 texts). */
+const HW_W = 2048, HW_H = 1152, HW_CW = 512, HW_CH = 144, HW_COLS = 4;
+let hwCanvas: HTMLCanvasElement | null = null;
+let hwTex: THREE.CanvasTexture | null = null;
+let hwUsed = 0;
+const hwCells = new Map<string, number>();
+
+function drawHighwayCell(g: CanvasRenderingContext2D, ox: number, oy: number, text: string) {
+  g.save();
+  g.beginPath();
+  g.rect(ox, oy, HW_CW, HW_CH);
+  g.clip();
+  g.fillStyle = "#16603a";
+  g.fillRect(ox, oy, HW_CW, HW_CH);
+  g.strokeStyle = "rgba(240,244,240,0.92)";
+  g.lineWidth = 7;
+  g.strokeRect(ox + 9, oy + 9, HW_CW - 18, HW_CH - 18);
+  g.font = "900 52px Arial, sans-serif";
+  g.textAlign = "center";
+  g.textBaseline = "middle";
+  g.fillStyle = "rgba(244,248,244,0.96)";
+  g.fillText(text, ox + 256, oy + 76, 470);
+  for (let i = 0; i < 240; i++) {
+    g.fillStyle = `rgba(20,26,20,${0.05 + Math.random() * 0.16})`;
+    g.fillRect(ox + Math.random() * HW_CW, oy + Math.random() * HW_CH, 1 + Math.random() * 3, 1 + Math.random() * 9);
+  }
+  g.globalCompositeOperation = "destination-out";
+  for (let i = 0; i < 70; i++) {
+    g.fillStyle = `rgba(0,0,0,${0.2 + Math.random() * 0.5})`;
+    g.fillRect(ox + Math.random() * HW_CW, oy + Math.random() * HW_CH, 1 + Math.random() * 3, 1 + Math.random() * 2);
+  }
+  g.globalCompositeOperation = "source-over";
+  g.restore();
+}
+
+/** UV rect [u0, v0, u1, v1] for one highway board text. */
+export function highwayAtlasUV(text: string): [number, number, number, number] {
+  let cell = hwCells.get(text);
+  if (cell === undefined) {
+    if (!hwCanvas) {
+      hwCanvas = document.createElement("canvas");
+      hwCanvas.width = HW_W;
+      hwCanvas.height = HW_H;
+      hwTex = new THREE.CanvasTexture(hwCanvas);
+      hwTex.colorSpace = THREE.SRGBColorSpace;
+      hwTex.anisotropy = 4;
+    }
+    cell = hwUsed++;
+    hwCells.set(text, cell);
+    const ox = (cell % HW_COLS) * HW_CW;
+    const oy = Math.floor(cell / HW_COLS) * HW_CH;
+    if (oy < HW_H) drawHighwayCell(hwCanvas.getContext("2d")!, ox, oy, text);
+    if (hwTex) hwTex.needsUpdate = true;
+  }
+  const ox = (cell % HW_COLS) * HW_CW;
+  const oy = Math.floor(cell / HW_COLS) * HW_CH;
+  const v1 = 1 - oy / HW_H;
+  return [ox / HW_W, v1 - HW_CH / HW_H, (ox + HW_CW) / HW_W, v1];
+}
+
+export function highwayAtlasTexture(): THREE.CanvasTexture {
+  highwayAtlasUV("");
+  return hwTex!;
+}
+
+export function stencilAtlasTexture(): THREE.CanvasTexture {
+  stencilAtlasUV(""); // ensure the atlas exists
+  return atlasTex!;
 }
 
 export const puffTexture = () =>
@@ -853,6 +1025,7 @@ export function reticleTexture(kind: string, style = 0, color = "255,64,40"): TH
       }
     },
     false,
+    key,
   );
   reticleCache.set(key, tex);
   return tex;
