@@ -5032,7 +5032,8 @@ export class LocalPlayer {
     // anchor (front-post tip / lens centre, gun space) is driven dead-centre
     // at the optic's eye relief — every weapon/optic computed from its anchor,
     // no shared hardcoded ADS pose. (viewGun is rotY(PI) + scale 0.68, so the
-    // anchor lands at P + 0.68*(-ax, ay, -az); solve P for (0, 0, -eyeRelief).)
+    // anchor's view offset is 0.68*(-ax, ay, -az); the root pose cancels that
+    // offset — rotated by the cant roll — and pushes Z to -eyeRelief.)
     const adsDef = this.optic;
     void adsDef;
     const axNow = this.hasAltAnchor ? lerp(this.adsAnchor.x, this.adsAnchorAlt.x, this.cantK) : this.adsAnchor.x;
@@ -5041,8 +5042,13 @@ export class LocalPlayer {
     const cantRoll = -this.cantK * (Math.PI / 4);
     const vxP = -0.68 * axNow, vyP = 0.68 * ayNow;
     const cosR = Math.cos(cantRoll), sinR = Math.sin(cantRoll);
-    const adsX = vxP * cosR - vyP * sinR;
-    const adsY = vxP * sinR + vyP * cosR;
+    // anchor offset through the view rotation is R(cant)·(vxP, vyP), so the
+    // root pose must place it at the origin: P = -R(cant)·(vxP, vyP). (Signs
+    // were flipped until 2026-12-24: the sight landed at +2·offset — above
+    // centre and, for tall mounts, through the camera — hence the black
+    // housing mass on screen. audited by scripts/audit-scope.ts.)
+    const adsX = -(vxP * cosR - vyP * sinR);
+    const adsY = -(vxP * sinR + vyP * cosR);
     const adsZ = 0.68 * azNow - this.eyeNow();
     let px = lerp(0.17, adsX, ads);
     let py = lerp(-0.1, adsY, ads);
