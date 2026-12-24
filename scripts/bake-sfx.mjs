@@ -1215,11 +1215,75 @@ const RENDERERS = {
     tick(o, r, { at: 0.015, f: 3900, q: 2.5, dur: 0.03, g: 0.5 });
     thud(o, r, { at: 0.005, f: 320, dur: 0.06, g: 0.4 });
   }),
-  stim_inject: () => oneShot("stim_inject", 0.45, (o, r) => {
-    const w = white(r, secs(0.42));
-    seg(o, env(hp(w, 3800), { attack: 0.02, tau: 0.13 }), 0, 0.5);
-    tick(o, r, { at: 0.03, f: 1500, q: 2, dur: 0.03, g: 0.5 });
-    thud(o, r, { at: 0.06, f: 240, dur: 0.08, g: 0.3 });
+  stim_inject: () => oneShot("stim_inject", 0.38, (o, r) => {
+    const w = white(r, secs(0.36));
+    seg(o, env(hp(w, 3800), { attack: 0.012, tau: 0.11 }), 0, 0.55); // pressurized snap-hiss
+    tick(o, r, { at: 0.02, f: 1500, q: 2, dur: 0.03, g: 0.55 });       // plunger latch click
+    thud(o, r, { at: 0.05, f: 240, dur: 0.08, g: 0.32 });              // heartbeat kick
+    seg(o, sineConst(64, 0.12, { tau: 0.05 }), 0.09, 0.3);             // second soft thump
+  }),
+  pin_pull: () => oneShot("pin_pull", 0.18, (o, r) => {
+    tick(o, r, { at: 0.0, f: 4200, q: 3.2, dur: 0.035, g: 0.55 });     // ring pull break
+    seg(o, sineConst(5100, 0.06, { tau: 0.02 }), 0.004, 0.3);          // steel ring ping
+    tick(o, r, { at: 0.028, f: 3100, q: 2.6, dur: 0.03, g: 0.5 });     // spoon spring snap
+    seg(o, sineConst(2600, 0.09, { tau: 0.035 }), 0.032, 0.26);        // spoon twang
+    const w = white(r, secs(0.06));
+    seg(o, env(hp(w, 5000), { attack: 0.001, tau: 0.02 }), 0.03, 0.22);
+  }),
+  grenade_bounce: () => oneShot("grenade_bounce", 0.14, (o, r) => {
+    tick(o, r, { at: 0.0, f: 2900, q: 2.8, dur: 0.03, g: 0.6 });       // hard shell clink
+    seg(o, sineConst(3400, 0.05, { tau: 0.016 }), 0.001, 0.32);        // tink partial
+    seg(o, sineConst(1950, 0.08, { tau: 0.03 }), 0.003, 0.22);         // hollow body ring
+    thud(o, r, { at: 0.0, f: 380, dur: 0.045, g: 0.3 });               // concrete bed thock
+  }),
+  sticky_beep: () => oneShot("sticky_beep", 0.14, (o, r) => {
+    seg(o, sineConst(2350, 0.055, { tau: 0.03 }), 0.005, 0.5);      // piezo chirp body
+    seg(o, sineConst(4700, 0.05, { tau: 0.02 }), 0.005, 0.22);         // piezo harmonic sting
+    const w = white(r, secs(0.03));
+    seg(o, env(hp(w, 6000), { attack: 0.001, tau: 0.012 }), 0.004, 0.25);
+  }),
+  drill_burrow: () => oneShot("drill_burrow", 1.4, (o, r) => {
+    const w = white(r, secs(1.35));
+    const grind = bp(w, 900, 1.1);
+    seg(o, env(grind, { attack: 0.05, tau: 0.5 }), 0, 0.55);           // concrete grind bed
+    for (let k = 0; k < 26; k++) {
+      const at = 0.04 + k * 0.052 + (r() - 0.5) * 0.012;
+      const f = 1300 + k * 55 + (r() - 0.5) * 220;                     // rising bit whine
+      tick(o, r, { at, f, q: 4.5, dur: 0.03, g: 0.22 });
+    }
+    seg(o, sineConst(1180, 1.1, { tau: 0.55 }), 0.08, 0.1);            // motor whine fundamental
+    const w2 = white(r, secs(0.3));
+    seg(o, env(lp(w2, 500), { attack: 0.02, tau: 0.2 }), 0, 0.3);      // dust rumble
+    for (let k = 0; k < 9; k++) grains(o, r, { at: 0.06 + k * 0.15, count: 3, fMin: 1800, fMax: 4200, dur: 0.06, g: 0.2, q: 2 });
+  }),
+  thermite_burn_loop: () => {
+    const r = mulberry(hashStr("thermite_burn_loop"));
+    const dur = 1.6;
+    const xf = 0.3;
+    const N = secs(dur + xf);
+    const out = new Float32Array(N);
+    const w = white(r, N);
+    seg(out, env(hp(w, 2600), { attack: 0.05, tau: 2 }), 0, 0.5);      // fierce chemical hiss
+    const w2 = white(r, N);
+    seg(out, env(bp(w2, 5200, 0.9), { attack: 0.05, tau: 2 }), 0, 0.5);
+    for (let k = 0; k < 240; k++) {                                     // magnesium crackle pops
+      const at = r() * dur;
+      const f = 2800 + r() * 3800;
+      tick(out, r, { at, f, q: 3, dur: 0.012 + r() * 0.02, g: 0.12 + r() * 0.22 });
+    }
+    seg(out, sineConst(320, 0.5, { tau: 0.6 }), 0.1, 0.05);
+    return normalize(loopXfade(out, dur, xf), -7);
+  },
+  pulse_scan: () => oneShot("pulse_scan", 0.55, (o, r) => {
+    const chirp = new Float32Array(secs(0.4));
+    for (let i = 0; i < chirp.length; i++) {
+      const t = i / SR;
+      const f = 240 + 1500 * (t / 0.38);
+      chirp[i] = Math.sin(2 * Math.PI * f * t) * Math.exp(-t * 3.2);
+    }
+    seg(o, chirp, 0, 0.5);                                             // deep sonar sweep up
+    seg(o, sineConst(1560, 0.14, { tau: 0.05 }), 0.3, 0.3);            // digital lock chime
+    seg(o, sineConst(2340, 0.12, { tau: 0.045 }), 0.34, 0.2);
   }),
   suv_idle: () => engineLoop("suv_idle", { pps: 35, formantF: 320, formantG: 0.5, puffHz: 650, jitter: 0.03 }),
   suv_rev: () => engineLoop("suv_rev", { pps: 120, formantF: 430, formantG: 0.45, puffHz: 900, jitter: 0.02 }),
@@ -1549,7 +1613,7 @@ self_revive_loop: () => selfReviveLoop("self_revive_loop"),
   }),
 };
 
-const LOOPS = new Set(["suv_idle", "suv_rev", "atv_loop", "tire_skid", "tire_flat_loop", "low_hp_breath_loop", "fire_loop", "crate_hum", "plane_interior_loop", "plane_exterior_loop", "skydive_wind_loop", "chute_flutter_loop", "zip_motor_loop", "drone_hum_loop", "train_chug_loop", "waterfall_loop", "fountain_loop", "crossing_bell_loop"]);
+const LOOPS = new Set(["suv_idle", "suv_rev", "atv_loop", "tire_skid", "tire_flat_loop", "low_hp_breath_loop", "fire_loop", "crate_hum", "plane_interior_loop", "plane_exterior_loop", "skydive_wind_loop", "chute_flutter_loop", "zip_motor_loop", "drone_hum_loop", "train_chug_loop", "waterfall_loop", "fountain_loop", "crossing_bell_loop", "thermite_burn_loop"]);
 const SLOTS = Object.keys(RENDERERS).sort();
 
 /* ------------------------------------------------------------------ output */

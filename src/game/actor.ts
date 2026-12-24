@@ -88,6 +88,12 @@ export class Actor {
   suppressed = false;
   /** bot perception: flashbang blind-until match time (0 = unaffected) */
   blindedUntil = 0;
+  /** concussion slow + sens damp (bot/match clock on host, client clock on guests) */
+  stunUntil = 0;
+  /** tear-gas exposure (match clock on host, client clock on guests) */
+  gasUntil = 0;
+  /** Pulse Scan reveal expiry (render clock of the viewing client) */
+  revealedUntil = 0;
   /** world-space push direction of the killing blow (corpse collapse axis) */
   deathDirX = 0;
   deathDirZ = 1;

@@ -270,7 +270,7 @@ export class Game {
       voiceOn: false, voiceError: null, voiceChannel: "all", voiceTalking: false, voicePeers: [],
       friends: [], friendsBusy: false, friendInvite: null, joinCode: roomCodeFromUrl(),
       mode: "campaign", level: 1, themeName: "", score: 0, kills: 0, alive: 0, teamsAlive: 0, health: 100, armor: 0, armorAbs: 0, plateFlash: 0, uavActive: false, stimActive: false, stims: 0, uavCharges: 0, cash: 0, gasMask: 0, hasSelfRevive: false, counterActive: false, strikeHeld: 0, streak: null, binocState: "none", banner: null, radarJammed: false, droneActive: false, loadoutPicker: false, nearLoadoutCrate: false, strikeCd: 0, binoc: false, binocDist: 0, contractKind: "", contractT: 0, contractBars: 0, contractProg: -1, buyNear: -1, advancedUav: false, uavStack: 0, trophies: 1, perk1: "", perk2: "", perk3: "", fieldKind: "silent", fieldFrac: 1, silentT: 0, scannerBat: 1, nearCrate: false, scannerUp: false, buyOpen: false, buyStation: "", duos: false, redeployReady: false, respawnIn: -1, stamina: 1, armorBreakAt: 0, inGas: false, helmet: false,
-      medkits: 0, frags: 0, smokes: 0, molotovs: 0, flashes: 0, knives: 0, knifeInv: 0, flash: 0, infilStage: 0, inPlane: 0, fallSpeed: 0, airDive: 0, lethal: "frag", tactical: "smoke", weapon: "rifle", arsenal: [], reload: -1, heal: -1, scoped: false, optic: "micro", scopeK: 0, scopeSwayX: 0, scopeSwayY: 0, scopeShadowX: 0, scopeShadowY: 0, opticAlt: false, thermalOn: false, thermalPal: 0, breathState: 0, breathLeft: 0, rangeDist: -1, rangeLock: -1, dropK: 0, aimK: 0,
+      medkits: 0, knives: 0, knifeInv: 0, flash: 0, infilStage: 0, inPlane: 0, fallSpeed: 0, airDive: 0, lethal: "frag", tactical: "smoke", weapon: "rifle", arsenal: [], reload: -1, heal: -1, scoped: false, optic: "micro", scopeK: 0, scopeSwayX: 0, scopeSwayY: 0, scopeShadowX: 0, scopeShadowY: 0, opticAlt: false, thermalOn: false, thermalPal: 0, breathState: 0, breathLeft: 0, rangeDist: -1, rangeLock: -1, dropK: 0, cookK: 0, throwBack: false, threats: [], stimFlash: 0, gasVision: 0, lethalN: 0, tacticalN: 0, aimK: 0,
       aiming: false, stance: 0, lean: 0, air: GROUND, altitude: 0, canJump: false, chuteReady: false, vehicle: null, vehiclePrompt: null, speed: 0,
       sliding: false, sprintLock: false, buyPrompt: false,
       doorPrompt: null, cratePrompt: null, trainPrompt: null, zipPrompt: null, groundWep: null, loadout: this.loadout, stateName: "idle",
@@ -301,6 +301,36 @@ export class Game {
     });
     this.grenades.setTrophyHook((kind, pos, owner) => this.tryTrophyIntercept(kind, pos, owner));
     this.grenades.setPodHook((_kind, pos, owner) => this.tryPodIntercept(pos, owner, "nade"));
+    this.grenades.setHooks({
+      onBounce: (pos, hard) => {
+        const d = pos.distanceTo(this.camera.position);
+        const vol = clamp(1 - d / 42, 0, 1) * (hard ? 0.9 : 0.5);
+        if (vol > 0.03) this.audio.bounceClink(vol, this.panTo(pos.x, pos.z));
+      },
+      onBeep: (pos, _owner, urgent) => {
+        const d = pos.distanceTo(this.camera.position);
+        this.audio.stickyBeep(clamp(1 - d / 55, 0.05, 1) * (0.5 + urgent * 0.5), this.panTo(pos.x, pos.z));
+      },
+      onStick: (kind, pos, _owner) => {
+        if (kind === "drill") {
+          const d = pos.distanceTo(this.camera.position);
+          this.audio.drillBurrow(clamp(1 - d / 60, 0.08, 1), this.panTo(pos.x, pos.z));
+        }
+      },
+      onBonk: (victim, pos, owner) => {
+        if (!this.client) this.match?.bonk(victim, owner, pos);
+        else if (this.local && victim === this.local.me.id) this.local.shake = Math.max(this.local.shake, 0.3);
+      },
+      onTrigger: (pos, _owner) => {
+        const d = pos.distanceTo(this.camera.position);
+        this.audio.mineTrigger(clamp(1 - d / 50, 0.1, 1), this.panTo(pos.x, pos.z));
+      },
+      onC4Warn: (pos, _owner) => {
+        const d = pos.distanceTo(this.camera.position);
+        this.audio.c4Beep(clamp(1 - d / 70, 0.1, 1), this.panTo(pos.x, pos.z));
+      },
+    });
+    this.grenades.bindProviders(() => this.actors, () => this.vehicles);
     this.knives = new Knives(this.scene, this.world, this.effects, this.actors, () => this.local?.me.id ?? -1, {
       onGlass: (pos) => {
         const d = pos.distanceTo(this.camera.position);
@@ -908,7 +938,7 @@ export class Game {
       me,
       {
         input: this.input, world: this.world, effects: this.effects, audio: this.audio, camera: this.camera,
-        vehicles: this.vehicles, actors: this.actors, knives: this.knives, crateAt: (x, y, z) => this.crateAtPoint(x, y, z), req: (r) => this.request(r), marker: (kind) => this.mark(kind),
+        vehicles: this.vehicles, actors: this.actors, knives: this.knives, grenades: this.grenades, crateAt: (x, y, z) => this.crateAtPoint(x, y, z), req: (r) => this.request(r), marker: (kind) => this.mark(kind),
         dmg: (pos, amount, head) => this.dmgNums.push({ pos: pos.clone(), text: String(Math.round(amount)), head, t: this.mt }),
         door: (i, loud, ajar) => this.toggleDoor(i, loud, ajar),
         pickups: this.pickups, train: this.trainRig,
@@ -934,6 +964,7 @@ export class Game {
       this.match = new Match({
         world: this.world, zone: this.zone, pickups: this.pickups, vehicles: this.vehicles, actors: this.actors,
         cfg: this.cfg, setup, emit: (e) => this.emit(e),
+        grenadesLiveFrags: () => this.grenades.liveFrags(),
       });
       this.host?.broadcast({ t: "start", setup });
       this.match.start();
@@ -1586,10 +1617,15 @@ export class Game {
     return false;
   }
 
-  private onBoom(kind: Nade, pos: THREE.Vector3, owner: number) {
+  private onBoom(kind: Nade, pos: THREE.Vector3, owner: number, stuckId?: number) {
     const d = pos.distanceTo(this.camera.position);
     if (kind === "smoke") {
       this.audio.smokeHiss(clamp(1 - d / 45, 0.08, 1), this.panTo(pos.x, pos.z));
+      return;
+    }
+    if (kind === "gas") {
+      this.audio.smokeHiss(clamp(1 - d / 40, 0.08, 1), this.panTo(pos.x, pos.z));
+      this.match?.gas(pos, owner);
       return;
     }
     if (kind === "molotov") {
@@ -1598,14 +1634,34 @@ export class Game {
       this.match?.molotov(pos, owner); // host registers the burn zone (every client shows the flames)
       return;
     }
+    if (kind === "thermite") {
+      this.match?.thermite(pos, owner); // host ticks the 28 DPS burn; beds run from Grenades.activeBurns
+      return;
+    }
+    if (kind === "drill") {
+      // entry-hole burst only (the ejected frag detonates 0.8 s later on its own)
+      this.audio.boom(clamp(0.6 - d / 90, 0.05, 0.6), this.panTo(pos.x, pos.z));
+      return;
+    }
     if (kind === "flash") {
       this.audio.flashBang(clamp(1 - d / 70, 0.1, 1), this.panTo(pos.x, pos.z), d);
       this.match?.flash(pos, owner); // host blinds bots + broadcasts flashfx for the whiteout
       return;
     }
+    if (kind === "stun") {
+      this.audio.stunBlast(clamp(1 - d / 60, 0.08, 1), this.panTo(pos.x, pos.z));
+      if (this.local) this.local.shake = Math.max(this.local.shake, clamp(1 - d / 18, 0, 0.7));
+      this.match?.stun(pos, owner);
+      return;
+    }
+    if (kind === "pulse") {
+      this.audio.pulseScan(clamp(1 - d / 70, 0.1, 1), this.panTo(pos.x, pos.z));
+      this.match?.pulse(pos, owner);
+      return;
+    }
     this.audio.boom(clamp(1 - d / 110, 0.12, 1), this.panTo(pos.x, pos.z));
     if (this.local) this.local.shake = Math.max(this.local.shake, clamp(1 - d / 25, 0, 1));
-    this.match?.explode(pos, owner);
+    this.match?.explode(pos, owner, kind, stuckId);
   }
 
   private onEvent(e: Ev) {
@@ -1938,8 +1994,29 @@ export class Game {
         break;
       case "nade":
         if (e.kind === "knife") this.knives.add(e.id, e.p, e.v);
-        else this.grenades.add(e.id, e.kind, e.p, e.v);
+        else this.grenades.add(e.id, e.kind, e.p, e.v, e.fuse, e.gid > 0 ? e.gid : undefined);
         break;
+      case "nadeBack":
+        this.grenades.applyThrowback(e.gid, e.owner, e.v, e.fuse);
+        if (me && e.owner === me.id) this.audio.swap();
+        break;
+      case "c4Boom":
+        this.grenades.detonateC4(e.owner);
+        break;
+      case "pulseReveal":
+        for (const id of e.ids) {
+          const a = this.actors[id];
+          if (a) a.revealedUntil = this.mt + e.dur;
+        }
+        break;
+      case "debuff": {
+        const a = this.actors[e.id];
+        if (a) {
+          if (e.stun) a.stunUntil = this.mt + e.stun;
+          if (e.gas) a.gasUntil = this.mt + e.gas;
+        }
+        break;
+      }
       case "buyFail":
         if (me && e.id === me.id) {
           if (this.client) me.cash += BUY_PRICES[e.item];
@@ -2703,6 +2780,15 @@ export class Game {
     if (this.match) this.trainRig.sim.copyFrom(this.match.train);
     this.updateTrainVisual(dt);
     this.updateWaterAudio();
+    {
+      const burns = this.grenades.activeBurns();
+      for (let i = 0; i < burns.length; i++) {
+        const b = burns[i];
+        const d = Math.hypot(b.x - this.camera.position.x, b.y - this.camera.position.y, b.z - this.camera.position.z);
+        this.audio.thermiteBed(`th${i}`, clamp(1 - d / 45, 0, 1), this.panTo(b.x, b.z));
+      }
+      if (burns.length === 0) this.audio.thermiteBed("th0", 0);
+    }
     // Detention Arena upkeep: cage anim, gate timing, countdown pin, fade arc
     for (const c of this.cagePool) c.update(dt, this.mt);
     // canvas grade: downed desaturation wins over the visual preset
@@ -3182,7 +3268,8 @@ export class Game {
     const canvas = this.overlay.thermal;
     const local = this.local;
     if (!canvas || !local) return;
-    if (!local.thermalActive) {
+    const anyReveal = this.actors.some((a) => a.revealedUntil > this.mt && a.id !== me.id);
+    if (!local.thermalActive && !anyReveal) {
       const g = canvas.getContext("2d");
       if (g && canvas.width > 0) { g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, canvas.width, canvas.height); }
       return;
@@ -3201,6 +3288,9 @@ export class Game {
     };
     for (const a of this.actors) {
       if (!a.alive || a.id === me.id || a.team === me.team || a.air === PLANE) continue;
+      const revealed = a.revealedUntil > this.mt;
+      if (!local.thermalActive && !revealed) continue;
+      if (revealed && a.perk3 === "phantom") continue; // PHANTOM stays hidden from Pulse Scan
       const dim = a.perk3 === "phantom";
       push(a.pos.x, a.pos.y + (a.stance === 2 ? 0.55 : 1.05), a.pos.z, a.stance === 2 ? 1.1 : 1.8, "person", dim, dim ? 0.25 : 1);
     }
@@ -3211,7 +3301,7 @@ export class Game {
       push(veh.pos.x, veh.pos.y + 0.9, veh.pos.z, 1.9, "vehicle", false, hot);
       if (burning) push(veh.pos.x, veh.pos.y + 1.4, veh.pos.z, 1.5, "fire", false, 1);
     }
-    drawThermal(canvas, targets, local.thermalPal, this.mt);
+    drawThermal(canvas, targets, local.thermalActive ? local.thermalPal : 0, this.mt);
   }
 
   /** Name tags for team-mates only. */
@@ -3451,11 +3541,8 @@ export class Game {
       inGas: me.air !== 1 && !this.zone.finished && !this.zone.contains(me.pos.x, me.pos.z),
       helmet: me.helmet,
       medkits: local.medkits,
-      frags: local.frags,
       knives: local.knives,
       knifeInv: local.knives,
-      molotovs: local.molotovs,
-      flashes: local.flashes,
       stims: local.stims,
       uavCharges: local.uavCharges,
       cash: Math.max(0, Math.floor(me.cash)),
@@ -3491,7 +3578,6 @@ export class Game {
       duos: !!this.setup.duos,
       redeployReady: !!this.setup.duos && this.actors.some((a) => a !== me && a.teamId === me.teamId && !a.alive),
       respawnIn: !me.alive && this.respawnDeadline > 0 ? Math.max(0, Math.ceil(this.respawnDeadline - this.mt)) : -1,
-      smokes: local.smokes,
       lethal: this.loadout.lethal,
       tactical: local.scannerEquipped() ? "scanner" : (this.loadout.tactical as TacticalId),
       weapon: me.weapon,
@@ -3523,6 +3609,13 @@ export class Game {
       rangeDist: local.rangeDist,
       rangeLock: local.rangeLock,
       dropK: local.dropK,
+      cookK: local.cookK,
+      throwBack: local.throwBackActive,
+      threats: this.grenades.threatsFor(me.pos, local.yaw, me.id),
+      stimFlash: local.stimFlashK,
+      gasVision: local.gasVisionK,
+      lethalN: local.lethalCount,
+      tacticalN: local.tacticalCount,
       aimK: local.aimT,
       stance: me.stance,
       lean: me.lean,

@@ -33,7 +33,7 @@ import { CRATE_BOOM_DMG, CRATE_BOOM_RADIUS, CRATE_HP, CRATE_LIFE, FIELD_KILL_CRE
 import type { LootType } from "./models";
 import type { Pickups } from "./pickups";
 import { BURN_TIME, DISABLED_FRAC, raycastVehicles, type Vehicle } from "./vehicles";
-import type { Ev, MatchSetup, Req, Snapshot } from "./types";
+import type { Ev, MatchSetup, Nade, Req, Snapshot } from "./types";
 import { TAU, clamp, mulberry32, rand , wrapAngle } from "./utils";
 import type { World } from "./world";
 import { AMMO_LOCAL, BUY_LOCAL, CAR_LENGTHS, FLATBED_CRATE_LOCAL, LEVER_BRAKE, LEVER_HORN, STATION_POS, TrainSim, collideTrainWalls, fromCarLocal, trainCarLocal, wrapS, type RailFrame } from "./train";
@@ -52,6 +52,8 @@ interface Deps {
   actors: Actor[];
   cfg: LevelConfig;
   setup: MatchSetup;
+  /** live frags for throw-back validation (engine/Grenades bridge), optional */
+  grenadesLiveFrags?: () => { gid: number; x: number; z: number; owner: number; fuse: number }[];
   emit: (e: Ev) => void;
 }
 
@@ -104,6 +106,9 @@ export class Match {
   private readonly tmpV3 = new THREE.Vector3();
   /** landed molotov burn zones (flat cylinders; damage ticks every 0.25s) */
   private readonly fireZones: { x: number; y: number; hitY: number; z: number; until: number; next: number; owner: number }[] = [];
+  private readonly thermZones: { x: number; y: number; z: number; until: number; next: number; owner: number }[] = [];
+  private readonly gasZones: { x: number; y: number; z: number; until: number; owner: number }[] = [];
+  private readonly gasEmitAt = new Map<number, number>();
   /** Munitions Crates (host-owned hp / one-refill-per-player) */
   private readonly munCrates = new Map<number, { x: number; y: number; z: number; hp: number; owner: number; expiresAt: number; used: Set<number> }>();
   private podSeq = 1;
@@ -201,7 +206,7 @@ export class Match {
     zone.reset(cfg.zonePace);
 
     const rng = mulberry32(setup.seed ^ 0x99);
-    const kinds: LootType[] = ["ammo", "medkit", "armor", "helmet", "frag", "ammo", "smoke", "plate", "medkit", "plate", "stim", "gasmask", "cash", "molotov", "flash", "knife"];
+    const kinds: LootType[] = ["ammo", "medkit", "armor", "helmet", "frag", "ammo", "smoke", "plate", "medkit", "plate", "stim", "gasmask", "cash", "molotov", "flash", "knife", "sticky", "thermite", "drill", "c4", "mine", "stun", "pulse", "gas"];
     const spots = [...world.lootSpots].sort(() => rng() - 0.5);
     const humans = actors.filter((a) => !a.bot).length;
     for (let i = 0; i < 22 + humans * 6; i++) {
@@ -259,7 +264,7 @@ export class Match {
       drop("plate", 1.35, 0.7);
       drop("ammo", 2.1, 0);
       if (Math.random() < 0.5) {
-        const kinds: LootType[] = ["frag", "smoke", "flash", "molotov"];
+        const kinds: LootType[] = ["frag", "smoke", "flash", "molotov", "sticky", "thermite", "drill", "c4", "mine", "stun", "pulse", "gas"];
         drop(kinds[Math.floor(Math.random() * kinds.length)], 2.25, -0.85);
       }
       drop("cash", 1.9, 0.85, 500 + Math.floor(Math.random() * 301));
@@ -415,17 +420,39 @@ export class Match {
     }
   }
 
-  explode(pos: THREE.Vector3, owner: number) {
+  explode(pos: THREE.Vector3, owner: number, kind: Nade = "frag", stuckId?: number) {
     const by = this.d.actors[owner] ?? null;
     const from = pos.clone().setY(pos.y + 0.4);
     const chest = new THREE.Vector3();
+    const maxDmg = kind === "c4" ? 230 : kind === "sticky" ? 220 : kind === "mine" ? 210 : 210; // frag 210
+    const radius = 8;
+    const label = kind === "c4" ? "C4" : kind === "sticky" ? "STICKY CHARGE" : kind === "mine" ? "SPRING MINE" : "Frag";
     for (const a of this.d.actors) {
       if (!a.alive) continue;
       const dist = a.point(2, chest).distanceTo(pos);
-      if (dist > 8 || !this.d.world.lineOfSight(from, a.point(1, chest))) continue;
-      let dmg = 170 * clamp(1 - (dist - 1.5) / 6.5, 0, 1);
+      if (dist > radius && a.id !== stuckId) continue;
+      if (a.id !== stuckId && !this.d.world.lineOfSight(from, a.point(1, chest))) continue;
+      let dmg = maxDmg * clamp(1 - (dist - 1.5) / 6.5, 0, 1);
+      if (a.id === stuckId) dmg = 999; // stuck charge: guaranteed lethal on the carrier
       if (a.stance === 2) dmg *= 0.6;
-      this.damage(a, dmg, by, false, "Frag");
+      // Spring Mine counterplay: crouch/slide under the airburst cuts 70%
+      if (kind === "mine" && a.id !== stuckId && (a.stance === 1 || a.poseSlide)) dmg *= 0.3;
+      this.damage(a, dmg, by, false, label);
+      if (a.id === stuckId && by && by.id !== a.id) {
+        this.d.emit({ k: "say", title: "+50 STUCK!", sub: `${label} direct`, tone: "gold" });
+      }
+    }
+    // blast also wrecks vehicles (anti-vehicle tuned per kind)
+    const vehDmg = kind === "c4" ? 420 : kind === "mine" ? 340 : kind === "sticky" ? 300 : 300;
+    for (let i = 0; i < this.d.vehicles.length; i++) {
+      const v = this.d.vehicles[i];
+      if (v.exploded) continue;
+      const c = v.pos;
+      const dist = Math.hypot(c.x - pos.x, c.z - pos.z);
+      if (dist > 7.5) continue;
+      const dmg = vehDmg * clamp(1 - (dist - 1) / 6.5, 0, 1);
+      if (dmg <= 0) continue;
+      if (v.applyDamage(dmg)) this.explodeVehicle(i, by);
     }
     // the same blast wrecks shut doors in range (host authoritative)
     const world = this.d.world;
@@ -436,7 +463,7 @@ export class Match {
       const dist = Math.hypot(pos.x - cxp, pos.y - cyp, pos.z - czp);
       if (dist > 7.5) continue;
       if (!world.lineOfSight(from, this.tmpV.set(cxp, cyp, czp))) continue;
-      const dmg = 170 * clamp(1 - (dist - 1) / 6, 0, 1);
+      const dmg = maxDmg * (170 / 210) * clamp(1 - (dist - 1) / 6, 0, 1);
       if (dmg <= 0) continue;
       const inv = dist > 0.01 ? 1 / dist : 0;
       const res = world.damageDoor(i, dmg, false);
@@ -463,6 +490,60 @@ export class Match {
       if (v.exploded || !inFireCylinder(v.pos.x, v.pos.y, v.pos.z, zone.x, zone.hitY, zone.z)) continue;
       if (v.applyDamage(20)) this.explodeVehicle(i, by);
     }
+  }
+
+  /** Direct body bonk (15 dmg + hitmarker via the normal damage path). */
+  bonk(victimId: number, owner: number, pos: THREE.Vector3) {
+    const t = this.d.actors[victimId];
+    const by = this.d.actors[owner] ?? null;
+    if (!t || !t.alive || !by || t.id === by.id) return;
+    if (t.pos.distanceTo(pos) > 4) return;
+    this.damage(t, 15, by, false, "Grenade Bonk");
+  }
+
+  /** Thermite stuck burn: 28 DPS actor ticks (hitmarkers tick too), 320 total vehicle damage over 5.5 s. */
+  thermite(pos: THREE.Vector3, owner: number) {
+    this.thermZones.push({ x: pos.x, y: pos.y, z: pos.z, until: this.time + 5.5, next: this.time + 0.25, owner });
+    while (this.thermZones.length > 6) this.thermZones.shift();
+  }
+
+  /** Concussion: heavy slow + sluggish aim for victims in 8.5 m (LOS gated). */
+  stun(pos: THREE.Vector3, owner: number) {
+    const by = this.d.actors[owner] ?? null;
+    let marked = false;
+    const eye = new THREE.Vector3();
+    for (const a of this.d.actors) {
+      if (!a.alive || a.id === owner) continue;
+      const d = a.pos.distanceTo(pos);
+      if (d > 8.5) continue;
+      a.point(1, eye);
+      if (!this.d.world.lineOfSight(pos, eye)) continue;
+      const dur = 2.8 * clamp(1 - Math.max(0, d - 2) / 8, 0.25, 1) * (a.perk1 === "flak" ? 0.6 : 1);
+      a.stunUntil = Math.max(a.stunUntil, this.time + dur);
+      if (!a.bot) this.d.emit({ k: "debuff", id: a.id, stun: dur });
+      if (by && a.teamId !== by.teamId && !marked) {
+        marked = true;
+        this.d.emit({ k: "hitConfirm", by: owner, id: a.id, armorHit: false, armorBreak: false, headshot: false, killed: false });
+      }
+    }
+  }
+
+  /** Pulse Scan: reveal non-PHANTOM enemies within 18 m through walls (all clients render the outline). */
+  pulse(pos: THREE.Vector3, owner: number) {
+    const by = this.d.actors[owner] ?? null;
+    const ids: number[] = [];
+    for (const a of this.d.actors) {
+      if (!a.alive || a.id === owner || a.perk3 === "phantom") continue;
+      if (by && a.teamId === by.teamId) continue;
+      if (a.pos.distanceTo(pos) <= 18) ids.push(a.id);
+    }
+    if (ids.length) this.d.emit({ k: "pulseReveal", ids, dur: 2.4 });
+  }
+
+  /** Tear gas registers a lingering zone; the zone tick applies the debuff. */
+  gas(pos: THREE.Vector3, owner: number) {
+    this.gasZones.push({ x: pos.x, y: pos.y, z: pos.z, until: this.time + 7.5, owner });
+    while (this.gasZones.length > 4) this.gasZones.shift();
   }
 
   /** Host resolves a flashbang airburst: bots are blinded; human clients compute their own whiteout from flashfx. */
@@ -503,7 +584,19 @@ export class Match {
       const range = swid && WEAPONS[swid].category === "sniper" ? 90 : 75;
       for (const b of this.bots.values()) if (b.actor.pos.distanceTo(a.pos) < range) b.hear(a.pos, 6);
     } else if (r.k === "nade") {
-      this.d.emit({ k: "nade", id: from, kind: r.kind, p: r.p, v: r.v });
+      this.d.emit({ k: "nade", id: from, gid: (r as { gid?: number }).gid ?? 0, kind: r.kind, p: r.p, v: r.v, fuse: r.fuse });
+    } else if (r.k === "nadeBack") {
+      // host validates the snatch: a live cookable frag near the grabber
+      const hands = this.d.grenadesLiveFrags?.() ?? [];
+      const g = hands.find((x) => x.gid === r.gid);
+      if (g && g.owner !== from && g.fuse > 0.2 && Math.hypot(g.x - a.pos.x, g.z - a.pos.z) < 3) {
+        const sp = Math.hypot(r.v[0], r.v[1], r.v[2]);
+        const s = sp > 30 ? 30 / sp : 1;
+        const v: [number, number, number] = [r.v[0] * s, r.v[1] * s, r.v[2] * s];
+        this.d.emit({ k: "nadeBack", gid: r.gid, owner: from, v, fuse: 1.2 });
+      }
+    } else if (r.k === "c4Boom") {
+      this.d.emit({ k: "c4Boom", owner: from });
     } else if (r.k === "strikeCall") {
       // binocular-locked Precision Jet Strike: streak slot + shared airspace
       // cooldown gate (now >= strikeReadyAt re-opens it cleanly) + 260 m range
@@ -1741,6 +1834,39 @@ export class Match {
         const v = this.d.vehicles[vi];
         if (v.exploded || !inFireCylinder(v.pos.x, v.pos.y, v.pos.z, fz.x, fz.hitY, fz.z)) continue;
         if (v.applyDamage(16.25)) this.explodeVehicle(vi, by);
+      }
+    }
+
+    for (let i = this.thermZones.length - 1; i >= 0; i--) {
+      const tz = this.thermZones[i];
+      if (mt >= tz.until) { this.thermZones.splice(i, 1); continue; }
+      if (mt < tz.next) continue;
+      tz.next = mt + 0.25;
+      const by = this.d.actors[tz.owner] ?? null;
+      for (const a of actors) {
+        if (!a.alive || a.air === PLANE) continue;
+        const d = Math.hypot(a.pos.x - tz.x, a.pos.y + 1 - tz.y, a.pos.z - tz.z);
+        if (d > 2.6) continue;
+        this.damage(a, 7, by, false, "THERMITE"); // 28 DPS; damage() emits the tick hitmarkers
+      }
+      for (let vi = 0; vi < this.d.vehicles.length; vi++) {
+        const v = this.d.vehicles[vi];
+        if (v.exploded) continue;
+        if (Math.hypot(v.pos.x - tz.x, v.pos.z - tz.z) > 3) continue;
+        if (v.applyDamage(320 / 22)) this.explodeVehicle(vi, by);
+      }
+    }
+    for (let i = this.gasZones.length - 1; i >= 0; i--) {
+      const gz = this.gasZones[i];
+      if (mt >= gz.until) { this.gasZones.splice(i, 1); continue; }
+      for (const a of actors) {
+        if (!a.alive || a.air === PLANE || a.gasMask > 0) continue;
+        if (Math.hypot(a.pos.x - gz.x, a.pos.z - gz.z) > 6.5 || Math.abs(a.pos.y - gz.y) > 3.5) continue;
+        a.gasUntil = Math.max(a.gasUntil, mt + 0.6);
+        if (!a.bot && mt - (this.gasEmitAt.get(a.id) ?? -9) > 1) {
+          this.gasEmitAt.set(a.id, mt);
+          this.d.emit({ k: "debuff", id: a.id, gas: 0.6 });
+        }
       }
     }
 

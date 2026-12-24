@@ -9,7 +9,7 @@ import type { Game } from "../game/engine";
 import { MAX_PLAYERS } from "../game/net";
 import type { FriendView, HudState, Results, Toast as ToastData } from "../game/store";
 import type { Loadout } from "../game/loadout";
-import type { Perk1, Perk2, Perk3, TacticalId } from "../game/types";
+import type { LethalId, Perk1, Perk2, Perk3, TacticalId } from "../game/types";
 import { cn } from "../utils/cn";
 import { Icon, WeaponIcon } from "./Icons";
 
@@ -199,7 +199,7 @@ const KEYBOARD_CATS: [string, [string, string][]][] = [
   [
     "Gear & equipment",
     [
-      ["G / Q", "Throw lethal / tactical grenade (tap G = throwing knife)"],
+      ["G / Q", "Hold to prime + aim lethal/tactical, release to throw (frag cooks 4s; 1/2/R cancels the draw)"],
       ["H", "Use medkit"],
       ["4", "Use armor plate"],
       ["B", "Stim — speed & HP surge"],
@@ -880,14 +880,14 @@ function LoadoutPanel({ game, hud }: { game: Game; hud: HudState }) {
     );
   };
 
-  const nadeRow = (slot: "lethal" | "tactical", options: { kind: TacticalId; label: string }[]) => (
-    <div className="flex gap-1">
+  const nadeRow = (slot: "lethal" | "tactical", options: { kind: LethalId | TacticalId; label: string }[]) => (
+    <div className="flex flex-wrap gap-1">
       {options.map(({ kind: n, label }) => (
         <button
           key={n}
           type="button"
           onClick={() => set({ [slot]: n } as Partial<Loadout>)}
-          className={cn("flex-1 rounded-sm border py-1 text-sm font-bold", l[slot] === n ? "border-pubg bg-pubg text-neutral-900" : "border-white/25 bg-black/45 text-white/75")}
+          className={cn("flex-1 basis-[31%] whitespace-nowrap rounded-sm border px-0.5 py-1 text-[13px] font-bold", l[slot] === n ? "border-pubg bg-pubg text-neutral-900" : "border-white/25 bg-black/45 text-white/75")}
         >
           {label}
         </button>
@@ -951,11 +951,19 @@ function LoadoutPanel({ game, hud }: { game: Game; hud: HudState }) {
       <div className="grid grid-cols-2 gap-2">
         <div>
           <div className="mb-1 font-cond text-[13px] font-semibold tracking-widest text-white/60">LETHAL (G)</div>
-          {nadeRow("lethal", [{ kind: "frag", label: "FRAG" }, { kind: "molotov", label: "MOLOTOV" }, { kind: "knife", label: "THROWING KNIFE" }])}
+          {nadeRow("lethal", [
+            { kind: "frag", label: "FRAG" }, { kind: "sticky", label: "STICKY" }, { kind: "thermite", label: "THERMITE" },
+            { kind: "drill", label: "BREACH DRILL" }, { kind: "c4", label: "REMOTE C4" }, { kind: "mine", label: "SPRING MINE" },
+            { kind: "molotov", label: "MOLOTOV" }, { kind: "knife", label: "KNIFE" },
+          ])}
         </div>
         <div>
-          <div className="mb-1 font-cond text-[13px] font-semibold tracking-widest text-white/60">TACTICAL (T)</div>
-          {nadeRow("tactical", [{ kind: "smoke", label: "SMOKE" }, { kind: "flash", label: "FLASH" }, { kind: "scanner", label: "BIO-SCANNER" }])}
+          <div className="mb-1 font-cond text-[13px] font-semibold tracking-widest text-white/60">TACTICAL (Q)</div>
+          {nadeRow("tactical", [
+            { kind: "smoke", label: "SMOKE" }, { kind: "stim", label: "COMBAT STIM" }, { kind: "stun", label: "STUN" },
+            { kind: "flash", label: "FLASHBANG" }, { kind: "pulse", label: "PULSE SCAN" }, { kind: "gas", label: "TEAR GAS" },
+            { kind: "scanner", label: "BIO-SCANNER" },
+          ])}
         </div>
       </div>
       <div>

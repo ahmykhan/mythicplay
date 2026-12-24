@@ -86,6 +86,7 @@ const ALL_SLOTS = [
   "waterfall_loop", "fountain_loop",
   "rail_crossing_clunk", "crossing_bell_loop",
   "optic_toggle", "optic_zoom", "breath_hold",
+  "pin_pull", "grenade_bounce", "sticky_beep", "drill_burrow", "thermite_burn_loop", "pulse_scan",
 ];
 /** Loaded first so combat audio is ready immediately after unlock. */
 const PRIORITY_SLOTS = [
@@ -93,7 +94,7 @@ const PRIORITY_SLOTS = [
   "hit_flesh", "hit_armor", "armor_break", "hit_headshot", "kill_confirm", "squad_wipe",
   "bolt_click", "footstep_concrete", "footstep_dirt", "explosion_close", "explosion_far",
 ];
-const LOOP_SLOTS = new Set(["suv_idle", "suv_rev", "atv_loop", "tire_skid", "tire_flat_loop", "low_hp_breath_loop", "fire_loop", "crate_hum", "plane_interior_loop", "plane_exterior_loop", "skydive_wind_loop", "chute_flutter_loop", "self_revive_loop", "zip_motor_loop", "drone_hum_loop", "train_chug_loop", "waterfall_loop", "fountain_loop", "crossing_bell_loop"]);
+const LOOP_SLOTS = new Set(["suv_idle", "suv_rev", "atv_loop", "tire_skid", "tire_flat_loop", "low_hp_breath_loop", "fire_loop", "crate_hum", "plane_interior_loop", "plane_exterior_loop", "skydive_wind_loop", "chute_flutter_loop", "self_revive_loop", "zip_motor_loop", "drone_hum_loop", "train_chug_loop", "waterfall_loop", "fountain_loop", "crossing_bell_loop", "thermite_burn_loop"]);
 const COMBAT_SLOTS = new Set([
   "gun_ar", "gun_ump", "gun_smg", "gun_shotgun", "gun_sniper", "gun_pistol", "gun_suppressed",
   "hit_flesh", "hit_armor", "armor_break", "hit_headshot", "kill_confirm", "squad_wipe",
@@ -1008,6 +1009,60 @@ export class AudioEngine {
   /** Crossing warning bell bed (per-crossing key; level 0 when the train clears). */
   crossingBell(idx: number, level: number, pan = 0) {
     this.loopBed("crossing_bell_loop", level, pan, `bell${idx}`, 0.5);
+  }
+
+  /** Frag pin pull + spoon spring (cook start). */
+  pinPull() {
+    if (!this.play("pin_pull", 0.85)) { this.tone({ freq: 3400, dur: 0.05, gain: 0.12, type: "square" }); }
+  }
+
+  /** Hard shell clink on concrete/wall bounce (vol/pan spatial). */
+  bounceClink(vol = 0.6, pan = 0) {
+    if (!this.play("grenade_bounce", vol, pan)) this.burst({ dur: 0.06, gain: 0.2 * vol, freq: 2600, type: "bandpass", q: 2 });
+  }
+
+  /** Accelerating detonator piezo chirp (sticky charge countdown). */
+  stickyBeep(vol = 0.7, pan = 0) {
+    if (!this.play("sticky_beep", vol, pan)) this.tone({ freq: 2350, dur: 0.05, gain: 0.12 * vol, type: "square", pan });
+  }
+
+  /** Warning chirp before remote C4 detonation (0.35 s lead). */
+  c4Beep(vol = 0.8, pan = 0) {
+    this.tone({ freq: 1900, dur: 0.07, gain: 0.16 * vol, type: "square", pan });
+    this.tone({ freq: 1900, dur: 0.07, gain: 0.16 * vol, type: "square", pan, delay: 0.11 });
+  }
+
+  /** Concrete drill burrow whine at stick point (vol/pan spatial). */
+  drillBurrow(vol = 0.8, pan = 0) {
+    if (!this.play("drill_burrow", vol, pan)) this.burst({ dur: 0.9, gain: 0.18 * vol, freq: 1400, type: "bandpass", q: 1.2 });
+  }
+
+  /** Thermite burn bed (per-charge key; level 0 silences). */
+  thermiteBed(key: string, level: number, pan = 0) {
+    this.loopBed("thermite_burn_loop", level, pan, key, 0.55);
+  }
+
+  /** Pulse Scan sonar sweep + lock chime (vol/pan spatial). */
+  pulseScan(vol = 0.85, pan = 0) {
+    if (!this.play("pulse_scan", vol, pan)) this.tone({ freq: 980, dur: 0.2, gain: 0.12 * vol, type: "sine", pan });
+  }
+
+  /** Concussion crack (synth bed under the visual flash). */
+  stunBlast(vol = 0.8, pan = 0) {
+    this.burst({ dur: 0.22, gain: 0.3 * vol, freq: 900, sweep: 220, type: "lowpass", q: 0.7, pan });
+    this.tone({ freq: 140, dur: 0.18, gain: 0.14 * vol, pan });
+  }
+
+  /** Sharp mine trigger click (spring release). */
+  mineTrigger(vol = 0.8, pan = 0) {
+    this.tone({ freq: 2900, dur: 0.03, gain: 0.2 * vol, type: "square", pan });
+    this.burst({ dur: 0.05, gain: 0.18 * vol, freq: 3800, type: "highpass", pan });
+  }
+
+  /** Tear-gas cough (short dry burst pair, synth). */
+  cough() {
+    this.burst({ dur: 0.09, gain: 0.16, freq: 700, sweep: 300, type: "bandpass", q: 1 });
+    this.burst({ dur: 0.07, gain: 0.2, freq: 550, sweep: 260, type: "bandpass", q: 1, delay: 0.13 });
   }
 
   /** Machined steel detent click (hybrid flip / thermal toggle). */

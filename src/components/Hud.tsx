@@ -122,34 +122,45 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
 
   // Stacked full-width rows: in a side-by-side row the second (tactical/smoke)
   // button's content is wider than its slot and spilled off the right edge.
-  const nadeLabel = (kind: "frag" | "smoke" | "molotov" | "flash" | "knife" | "scanner") =>
-    kind === "frag" ? `FRAG ${hud.frags}` : kind === "smoke" ? `SMOKE ${hud.smokes}` : kind === "molotov" ? `MOLOTOV ${hud.molotovs}` : kind === "knife" ? `KNIFE ${hud.knives}/2` : kind === "scanner" ? `BIO-SCANNER ${Math.round(hud.scannerBat * 100)}%` : `FLASH ${hud.flashes}`;
-  const nadeAria = (kind: "frag" | "smoke" | "molotov" | "flash" | "knife" | "scanner") =>
-    kind === "frag" ? `Throw frag grenade, ${hud.frags} left` : kind === "smoke" ? `Throw smoke grenade, ${hud.smokes} left` : kind === "molotov" ? `Throw molotov, ${hud.molotovs} left` : kind === "knife" ? `Throw knife, ${hud.knives} left` : kind === "scanner" ? `Bio-Scanner` : `Throw flashbang, ${hud.flashes} left`;
+  const NADE_NAMES: Record<string, string> = {
+    frag: "FRAG", sticky: "STICKY CHARGE", thermite: "THERMITE ROD", drill: "BREACH DRILL", c4: "REMOTE C4",
+    mine: "SPRING MINE", molotov: "MOLOTOV", knife: "KNIFE", smoke: "SMOKE", stun: "STUN GRENADE",
+    flash: "FLASHBANG", pulse: "PULSE SCAN", gas: "TEAR GAS", stim: "COMBAT STIM", scanner: "BIO-SCANNER",
+  };
+  const nadeLabel = (kind: string, isLethal: boolean) =>
+    kind === "knife" ? `KNIFE ${hud.knives}/2`
+    : kind === "scanner" ? `BIO-SCANNER ${Math.round(hud.scannerBat * 100)}%`
+    : kind === "stim" ? `STIM ${hud.stims}`
+    : `${NADE_NAMES[kind] ?? kind.toUpperCase()} ${isLethal ? hud.lethalN : hud.tacticalN}`;
+  const nadeAria = (kind: string, isLethal: boolean) =>
+    kind === "knife" ? `Throw knife, ${hud.knives} left`
+    : kind === "scanner" ? `Bio-Scanner`
+    : kind === "stim" ? `Combat stim, ${hud.stims} left`
+    : `Throw ${NADE_NAMES[kind] ?? kind}, ${isLethal ? hud.lethalN : hud.tacticalN} left`;
   const nadeCard = (
     <div className="flex w-full min-w-0 flex-col gap-1">
       <button
         type="button"
         tabIndex={-1}
-        aria-label={nadeAria(hud.lethal)}
+        aria-label={nadeAria(hud.lethal, true)}
         onPointerDown={(e) => e.preventDefault()}
         onClick={() => game.input.press("lethal")}
         className="pointer-events-auto flex w-full min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-sm border border-white/20 bg-black/55 px-1.5 py-0.5 text-xs font-bold"
       >
         <Icon name={hud.lethal === "knife" ? "knife" : "grenade"} className={`h-4 w-4 shrink-0 ${hud.lethal === "knife" && hud.knives === 0 ? "text-[#ffb020]" : "text-[#ffb45a]"}`} />
-        <span className={`min-w-0 truncate ${hud.lethal === "knife" && hud.knives === 0 ? "text-[#ffb020]" : ""}`}>{nadeLabel(hud.lethal)}</span>
+        <span className={`min-w-0 truncate ${hud.lethal === "knife" && hud.knives === 0 ? "text-[#ffb020]" : ""}`}>{nadeLabel(hud.lethal, true)}</span>
         {!touch && <kbd className="shrink-0 rounded bg-white/15 px-1 text-[10px]">G</kbd>}
       </button>
       <button
         type="button"
         tabIndex={-1}
-        aria-label={nadeAria(hud.tactical)}
+        aria-label={nadeAria(hud.tactical, false)}
         onPointerDown={(e) => e.preventDefault()}
         onClick={() => game.input.press("tactical")}
         className="pointer-events-auto flex w-full min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-sm border border-white/20 bg-black/55 px-1.5 py-0.5 text-xs font-bold"
       >
         <Icon name="grenade" className="h-4 w-4 shrink-0 text-[#c9ced3]" />
-        <span className="min-w-0 truncate">{nadeLabel(hud.tactical)}</span>
+        <span className="min-w-0 truncate">{nadeLabel(hud.tactical, false)}</span>
         {!touch && <kbd className="shrink-0 rounded bg-white/15 px-1 text-[10px]">Q</kbd>}
       </button>
     </div>
@@ -390,6 +401,87 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
       >
         <i /><i /><i /><i /><b />
       </div>
+
+      {/* Frag cook: 4-tick pulsing timer reticle — ticks light per second and
+          the whole ring flashes faster as the 4.0 s fuse burns down */}
+      {hud.cookK > 0 && (
+        <div className="pointer-events-none absolute left-1/2 top-1/2 z-20 h-0 w-0">
+          {[0, 1, 2, 3].map((i) => {
+            const a = (i / 4) * Math.PI * 2 - Math.PI / 2;
+            const lit = hud.cookK * 4 > i;
+            const pulse = 0.45 + 0.55 * Math.abs(Math.sin((hud.cookK * 4 + i * 0.25) * Math.PI * 2));
+            return (
+              <span
+                key={i}
+                className="absolute block h-[3px] w-[14px] rounded-full"
+                style={{
+                  transform: `translate(${Math.cos(a) * 30 - 7}px, ${Math.sin(a) * 30 - 1.5}px) rotate(${(a * 180) / Math.PI}deg)`,
+                  background: lit ? "#ff3524" : "rgba(255,255,255,0.55)",
+                  opacity: lit ? pulse : 0.55,
+                  boxShadow: lit ? "0 0 8px #ff3524" : "none",
+                }}
+              />
+            );
+          })}
+          <span className="absolute left-1/2 top-[38px] -translate-x-1/2 whitespace-nowrap font-cond text-[10px] font-bold tracking-[0.3em] text-red-400" style={{ opacity: 0.5 + hud.cookK * 0.5 }}>
+            {(4 - hud.cookK * 4).toFixed(1)}s
+          </span>
+        </div>
+      )}
+
+      {/* Directional grenade threats orbiting the centre: white = inside splash
+          range, pulsing red = inside lethal range */}
+      {hud.threats.length > 0 && (
+        <div className="pointer-events-none absolute left-1/2 top-1/2 z-20 h-0 w-0">
+          {hud.threats.map((t, i) => {
+            const r = 118;
+            const x = -Math.sin(t.ang) * r;
+            const y = -Math.cos(t.ang) * r;
+            return (
+              <div
+                key={i}
+                className="absolute flex items-center justify-center"
+                style={{ transform: `translate(${x - 13}px, ${y - 13}px) rotate(${-t.ang}rad)`, color: t.lethal ? "#ff3524" : "#ffffff" }}
+              >
+                <svg width="26" height="26" viewBox="0 0 26 26" className={t.lethal ? "animate-pulse" : ""}>
+                  <path d="M4 20 A11 11 0 0 1 15 4" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" opacity="0.9" />
+                  <path d="M11 1 L16 5 L10 7 Z" fill="currentColor" />
+                </svg>
+                <span className="absolute inset-0 flex items-center justify-center">
+                  <Icon name="grenade" className="h-3.5 w-3.5" />
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Throw-back: a live enemy frag is inside 2.4 m reach */}
+      {hud.throwBack && (
+        <div className="pointer-events-none absolute bottom-[30%] left-1/2 z-20 -translate-x-1/2 whitespace-nowrap rounded border border-amber-300/70 bg-black/60 px-3 py-1 font-cond text-sm font-bold tracking-[0.2em] text-amber-200">
+          [F] THROW BACK
+        </div>
+      )}
+
+      {/* Combat-stim blue-white edge flash (first half-second after the jab) */}
+      {hud.stimFlash > 0.02 && (
+        <div
+          className="pointer-events-none absolute inset-0 z-10"
+          style={{ opacity: hud.stimFlash, boxShadow: "inset 0 0 140px 40px rgba(160,220,255,0.55)" }}
+        />
+      )}
+
+      {/* Tear-gas vision: swaying yellow-green haze while exposed without a mask */}
+      {hud.gasVision > 0.02 && (
+        <div
+          className="pointer-events-none absolute inset-0 z-10"
+          style={{
+            opacity: hud.gasVision * 0.8,
+            background: "radial-gradient(circle at 50% 50%, rgba(190,210,60,0.10) 30%, rgba(170,190,40,0.38) 100%)",
+            backdropFilter: `blur(${(hud.gasVision * 2.2).toFixed(1)}px)`,
+          }}
+        />
+      )}
 
       {/* 2x: clean look-through the hollow 3D tube — only a whisper of edge vignette */}
       {onFoot && hud.aiming && !hud.scoped && hud.downed < 0 && hud.optic === "eagle" && (
@@ -1073,8 +1165,8 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
             ))}
             <div className="flex justify-between"><span>Armor plates</span><span>{hud.plates}</span></div>
             <div className="flex justify-between"><span>Medkits</span><span>{hud.medkits}</span></div>
-            <div className="flex justify-between"><span>Frag grenades</span><span>{hud.frags}</span></div>
-            <div className="flex justify-between"><span>Smoke grenades</span><span>{hud.smokes}</span></div>
+            <div className="flex justify-between"><span>Lethal — {NADE_NAMES[hud.lethal] ?? hud.lethal}</span><span>{hud.lethal === "knife" ? `${hud.knives}/2` : hud.lethalN}</span></div>
+            <div className="flex justify-between"><span>Tactical — {NADE_NAMES[hud.tactical] ?? hud.tactical}</span><span>{hud.tactical === "scanner" ? `${Math.round(hud.scannerBat * 100)}%` : hud.tactical === "stim" ? hud.stims : hud.tacticalN}</span></div>
           </div>
           <div className="mt-1 text-[11px] text-white/50">Tab to close</div>
         </div>

@@ -215,6 +215,7 @@ export class Bot {
   private canSee(t: Actor, ctx: BotContext) {
     const a = this.actor;
     if (ctx.time < a.blindedUntil) return null; // flashbanged: functionally blind
+    if (ctx.time < a.stunUntil) return null; // stunned: no target lock, coins stagger/shield-face
     const dx = t.pos.x - a.pos.x;
     const dz = t.pos.z - a.pos.z;
     const dist = Math.hypot(dx, dz);
@@ -482,6 +483,9 @@ export class Bot {
     if (stance === 2) speed = Math.min(speed, 1);
     // wading drag (river/pool/stream), mirrors the local player
     if (ctx.world.wadeDepth(a.pos.x, a.pos.z, a.pos.y) > 0.12) speed *= 0.62;
+    // throwable debuffs (host-mirrored): Stun drags, Tear Gas chokes the pace
+    if (ctx.time < a.stunUntil) speed *= 0.45;
+    if (ctx.time < a.gasUntil) speed *= 0.65;
     // urgent evasion (loco corridor / anti-stuck): full sprint perpendicular
     if (this.evadeT > 0) {
       this.evadeT -= dt;

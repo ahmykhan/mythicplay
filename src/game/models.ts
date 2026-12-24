@@ -1493,8 +1493,8 @@ export function createSignalCanister() {
   return new THREE.Mesh(geo, characterMaterial);
 }
 
-export type LootType = "ammo" | "medkit" | "armor" | "helmet" | "frag" | "smoke" | "molotov" | "flash" | "plate" | "stim" | "gasmask" | "cash" | "trophy" | "knife" | "fieldup" | "scanner" | "selfrevive" | "strike" | "mortar" | "drone" | "loadout";
-export const LOOT_COLORS: Record<LootType, number> = { ammo: 0xf2b41e, medkit: 0xff4a4a, armor: 0x48a8ff, helmet: 0x8fe06a, frag: 0xff8a1f, smoke: 0xd8d8d8, molotov: 0xff7a2a, flash: 0xf2f2f2, plate: 0x6fb7ff, stim: 0x35e0ff, gasmask: 0xb8e62e, cash: 0x7dff6a, trophy: 0x53d8ff, knife: 0xffc23d, fieldup: 0x35d8f2, scanner: 0x35f2a0, selfrevive: 0x8fe06a, strike: 0xffb52e, mortar: 0xff7a2a, drone: 0x53d8ff, loadout: 0x35e8c8 };
+export type LootType = "ammo" | "medkit" | "armor" | "helmet" | "frag" | "smoke" | "molotov" | "flash" | "plate" | "stim" | "gasmask" | "cash" | "trophy" | "knife" | "fieldup" | "scanner" | "selfrevive" | "strike" | "mortar" | "drone" | "loadout" | "sticky" | "thermite" | "drill" | "c4" | "mine" | "stun" | "pulse" | "gas";
+export const LOOT_COLORS: Record<LootType, number> = { ammo: 0xf2b41e, medkit: 0xff4a4a, armor: 0x48a8ff, helmet: 0x8fe06a, frag: 0xff8a1f, smoke: 0xd8d8d8, molotov: 0xff7a2a, flash: 0xf2f2f2, plate: 0x6fb7ff, stim: 0x35e0ff, gasmask: 0xb8e62e, cash: 0x7dff6a, trophy: 0x53d8ff, knife: 0xffc23d, fieldup: 0x35d8f2, scanner: 0x35f2a0, selfrevive: 0x8fe06a, strike: 0xffb52e, mortar: 0xff7a2a, drone: 0x53d8ff, loadout: 0x35e8c8, sticky: 0xff8a2a, thermite: 0xffb52e, drill: 0xff5240, c4: 0x7dff6a, mine: 0xffb020, stun: 0x6fb7ff, pulse: 0xff7a2a, gas: 0xc8e62e };
 
 const lootCache = new Map<LootType, Geo>();
 const ringGeometry = new THREE.RingGeometry(0.46, 0.6, 28);
@@ -1943,6 +1943,50 @@ export function createLoot(type: LootType) {
         ball(0.14, body, [0.15, 0.16, 0.05]),
         box(0.06, 0.08, 0.06, 0x222222, [-0.12, 0.33, 0]),
         box(0.06, 0.08, 0.06, 0x222222, [0.15, 0.33, 0.05]),
+      ]);
+    } else if (type === "sticky") {
+      geo = merge([
+        box(0.24, 0.24, 0.09, 0xc96a1e, [-0.13, 0.18, 0]), box(0.25, 0.05, 0.1, 0x8a4a12, [-0.13, 0.3, 0]),
+        box(0.24, 0.24, 0.09, 0xc96a1e, [0.16, 0.18, 0.05]), box(0.25, 0.05, 0.1, 0x8a4a12, [0.16, 0.3, 0.05]),
+      ]);
+    } else if (type === "thermite") {
+      geo = merge([
+        cyl(0.045, 0.045, 0.44, 0x8a8f96, [-0.1, 0.14, 0], [0, 0, Math.PI / 2]),
+        cyl(0.055, 0.055, 0.08, 0xd8d8d8, [-0.3, 0.14, 0], [0, 0, Math.PI / 2]),
+        cyl(0.045, 0.045, 0.44, 0x7a7f86, [0.14, 0.2, 0.06], [0, 0, Math.PI / 2]),
+        cyl(0.055, 0.055, 0.08, 0xd8d8d8, [-0.06, 0.2, 0.06], [0, 0, Math.PI / 2]),
+      ]);
+    } else if (type === "drill") {
+      geo = merge([
+        cyl(0.075, 0.09, 0.26, 0x2e3138, [-0.13, 0.16, 0]), cyl(0.09, 0.09, 0.05, 0xc22e20, [-0.13, 0.05, 0]),
+        cyl(0.075, 0.09, 0.26, 0x2e3138, [0.16, 0.16, 0.05]), cyl(0.09, 0.09, 0.05, 0xc22e20, [0.16, 0.05, 0.05]),
+      ]);
+    } else if (type === "c4") {
+      geo = merge([
+        box(0.34, 0.12, 0.22, 0x3a3f36, [-0.14, 0.08, 0]), box(0.35, 0.03, 0.23, 0x2a2e26, [-0.14, 0.15, 0]),
+        box(0.34, 0.12, 0.22, 0x3a3f36, [0.18, 0.08, 0.06]), box(0.35, 0.03, 0.23, 0x2a2e26, [0.18, 0.15, 0.06]),
+        cyl(0.008, 0.008, 0.3, 0x222222, [-0.26, 0.3, -0.05], [0, 0, 0.3]),
+      ]);
+    } else if (type === "mine") {
+      geo = merge([
+        cyl(0.16, 0.18, 0.07, 0x33382c, [-0.15, 0.04, 0]), cyl(0.06, 0.06, 0.03, 0xffb020, [-0.15, 0.09, 0]),
+        cyl(0.16, 0.18, 0.07, 0x33382c, [0.18, 0.04, 0.06]), cyl(0.06, 0.06, 0.03, 0xffb020, [0.18, 0.09, 0.06]),
+      ]);
+    } else if (type === "stun") {
+      geo = merge([
+        cyl(0.08, 0.08, 0.34, 0x4a5560, [-0.12, 0.17, 0]), cyl(0.09, 0.09, 0.05, 0x22282e, [-0.12, 0.24, 0]),
+        cyl(0.08, 0.08, 0.34, 0x4a5560, [0.15, 0.17, 0.05]), cyl(0.09, 0.09, 0.05, 0x22282e, [0.15, 0.24, 0.05]),
+      ]);
+    } else if (type === "pulse") {
+      geo = merge([
+        box(0.22, 0.3, 0.1, 0x2c3438, [-0.13, 0.18, 0]), box(0.17, 0.22, 0.02, 0xff7a2a, [-0.13, 0.19, 0.06]),
+        box(0.22, 0.3, 0.1, 0x2c3438, [0.16, 0.18, 0.05]), box(0.17, 0.22, 0.02, 0xff7a2a, [0.16, 0.19, 0.11]),
+        cyl(0.008, 0.008, 0.24, 0x222222, [-0.04, 0.42, 0], [0, 0, -0.3]),
+      ]);
+    } else if (type === "gas") {
+      geo = merge([
+        cyl(0.085, 0.085, 0.32, 0xa8b545, [-0.12, 0.16, 0]), cyl(0.04, 0.04, 0.07, 0x2a2d30, [-0.12, 0.36, 0]),
+        cyl(0.085, 0.085, 0.32, 0xa8b545, [0.15, 0.16, 0.05]), cyl(0.04, 0.04, 0.07, 0x2a2d30, [0.15, 0.36, 0.05]),
       ]);
     } else {
       geo = merge([

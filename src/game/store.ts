@@ -3,7 +3,7 @@ import type { OpticId, WeaponId } from "./config";
 import type { FriendEntry } from "./friends";
 import type { Loadout } from "./loadout";
 import type { StreakId } from "./killstreaks";
-import type { FriendPresenceState, LobbyPlayer, MatchMode, Nade, TacticalId } from "./types";
+import type { FriendPresenceState, LethalId, LobbyPlayer, MatchMode, TacticalId } from "./types";
 
 export type Phase = "auth" | "menu" | "lobby" | "playing" | "paused" | "results";
 
@@ -182,11 +182,7 @@ export interface HudState {
   inGas: boolean;
   helmet: boolean;
   medkits: number;
-  frags: number;
   knives: number;
-  smokes: number;
-  molotovs: number;
-  flashes: number;
   knifeInv: number;
   /** flashbang whiteout 0..1 (decaying) */
   flash: number;
@@ -197,7 +193,7 @@ export interface HudState {
   fallSpeed: number;
   /** dive intensity 0..1 (wind streaks overlay) */
   airDive: number;
-  lethal: Nade;
+  lethal: LethalId;
   tactical: TacticalId;
   /** 3-slot perk package ids ("marathon" | "scavenger" | "flak" | "" etc) */
   perk1: string;
@@ -247,6 +243,19 @@ export interface HudState {
   rangeLock: number;
   /** ballistic drop dot vertical offset as a fraction of lens radius (0 = centre) */
   dropK: number;
+  /** frag cook progress 0..1 while holding a primed frag (4 s fuse) */
+  cookK: number;
+  /** live enemy frag within throw-back range */
+  throwBack: boolean;
+  /** directional grenade threats orbiting centre screen */
+  threats: { ang: number; lethal: boolean }[];
+  /** combat-stim edge flash 0..1 (first half-second after injection) */
+  stimFlash: number;
+  /** tear-gas vision interference 0..1 while exposed (no gas mask) */
+  gasVision: number;
+  /** lethal/tactical inventory counts for the equipment chips */
+  lethalN: number;
+  tacticalN: number;
   /** raw ADS blend 0..1 */
   aimK: number;
   stance: number;

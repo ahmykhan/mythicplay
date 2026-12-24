@@ -4,10 +4,13 @@ import type { LootType, SoldierKind } from "./models";
 export type V3 = [number, number, number];
 /** campaign = offline levels, ffa = online every player for themselves, team = online humans vs bots */
 export type MatchMode = "campaign" | "ffa" | "team";
-export type Nade = "frag" | "smoke" | "molotov" | "flash" | "knife";
+/** Lethal slot roster (knife is instant-release, the rest are projectiles). */
+export type LethalId = "frag" | "sticky" | "thermite" | "drill" | "c4" | "mine" | "molotov" | "knife";
+/** Every simulated thrown projectile kind (knife lives in props.Knives). */
+export type Nade = LethalId | "smoke" | "stun" | "flash" | "pulse" | "gas";
 export type Perk = "fastHands" | "lightweight" | "tracker";
-/** Tactical slot: throwable nades plus the handheld Bio-Scanner device */
-export type TacticalId = Nade | "scanner";
+/** Tactical slot: throwable nades, Combat Stim, plus the Bio-Scanner device */
+export type TacticalId = "smoke" | "scanner" | "stim" | "stun" | "flash" | "pulse" | "gas";
 /** 3-slot perk package (slot 1 mobility/tempo, slot 2 armor/sustain, slot 3 intel/handling) */
 export type Perk1 = "marathon" | "scavenger" | "flak";
 export type Perk2 = "tempered" | "rapidmend" | "restock";
@@ -72,7 +75,11 @@ export type Ev =
   | { k: "infilLand"; id: number }
   | { k: "airdrop"; x: number; z: number; a: number }
   | { k: "airdropTaken"; id: number }
-  | { k: "nade"; id: number; kind: Nade; p: V3; v: V3 }
+  | { k: "nade"; id: number; gid: number; kind: Nade; p: V3; v: V3; fuse?: number }
+  | { k: "nadeBack"; gid: number; owner: number; v: V3; fuse: number }
+  | { k: "c4Boom"; owner: number }
+  | { k: "pulseReveal"; ids: number[]; dur: number }
+  | { k: "debuff"; id: number; stun?: number; gas?: number }
   | { k: "say"; title: string; sub: string; tone: "info" | "warn" | "good" | "gold" }
   | { k: "end"; team: number; winner: string }
   | { k: "downed"; id: number; by?: number }
@@ -119,7 +126,9 @@ export type Req =
   | { k: "hit"; t: number; dmg: number; head: boolean; w: number; weapon?: string }
   | { k: "knifeHit"; victim: number; part: "head" | "chest" | "limb"; x: number; y: number; z: number }
   | { k: "shot"; w: number; m: V3; ends: V3[] }
-  | { k: "nade"; kind: Nade; p: V3; v: V3 }
+  | { k: "nade"; kind: Nade; p: V3; v: V3; fuse?: number; gid?: number }
+  | { k: "nadeBack"; gid: number; v: V3; fuse: number }
+  | { k: "c4Boom" }
   | { k: "heal" }
   | { k: "land" }
   | { k: "door"; i: number; loud?: boolean; ajar?: boolean }

@@ -12,7 +12,7 @@ import {
   type WeaponId,
 } from "./config";
 import { WEAPONS } from "./config";
-import type { Nade, Perk, Perk1, Perk2, Perk3, TacticalId } from "./types";
+import type { LethalId, Perk, Perk1, Perk2, Perk3, TacticalId } from "./types";
 import { cleanField, type FieldKind } from "./fieldUpgrades";
 
 export type { MagSlot, MuzzleSlot, OpticSlot, WeaponAttachments };
@@ -21,7 +21,7 @@ export interface SavedLoadout {
   name: string;
   primary: WeaponId;
   secondary: WeaponId;
-  lethal: Nade;
+  lethal: LethalId;
   tactical: TacticalId;
   perk: Perk;
   perks: [Perk1, Perk2, Perk3];
@@ -35,7 +35,7 @@ export interface Loadout {
   /** legacy slot optics, kept in sync from attachments (see syncLoadout) */
   primaryOptic: OpticId;
   secondaryOptic: OpticId;
-  lethal: Nade;
+  lethal: LethalId;
   tactical: TacticalId;
   perk: Perk;
   /** 3-slot tactical perk package */
@@ -259,9 +259,9 @@ export function loadLoadout(): Loadout {
     if (!raw) return { ...DEFAULT_LOADOUT, attachments: defaultAttachmentRecord(), customSlots: [] };
     const parsed = JSON.parse(raw) as Partial<Loadout>;
     const ok = (w: unknown): w is WeaponId => WEAPON_ORDER.includes(w as WeaponId);
-    const nade = (n: unknown): n is Nade => n === "frag" || n === "smoke" || n === "molotov" || n === "flash" || n === "knife";
+    const lethalOk = (n: unknown): n is LethalId => n === "frag" || n === "sticky" || n === "thermite" || n === "drill" || n === "c4" || n === "mine" || n === "molotov" || n === "knife";
     const perk = (p: unknown): p is Perk => p === "fastHands" || p === "lightweight" || p === "tracker";
-    const tact = (n: unknown): n is TacticalId => nade(n) || n === "scanner";
+    const tact = (n: unknown): n is TacticalId => n === "smoke" || n === "scanner" || n === "stim" || n === "stun" || n === "flash" || n === "pulse" || n === "gas";
     const p1 = (v: unknown): Perk1 => (v === "scavenger" || v === "flak" ? v : "marathon");
     const p2 = (v: unknown): Perk2 => (v === "tempered" || v === "restock" ? v : "rapidmend");
     const p3 = (v: unknown): Perk3 => (v === "phantom" || v === "amped" ? v : "sixthsense");
@@ -279,7 +279,7 @@ export function loadLoadout(): Loadout {
           name: typeof c.name === "string" && c.name ? c.name : "CUSTOM",
           primary: c.primary,
           secondary: c.secondary === c.primary ? (c.primary === "rifle" ? "smg" : "rifle") : c.secondary,
-          lethal: nade(c.lethal) ? c.lethal : "frag",
+          lethal: lethalOk(c.lethal) ? c.lethal : "frag",
           tactical: tact(c.tactical) ? c.tactical : "smoke",
           perk: perk(c.perk) ? c.perk : "lightweight",
           perks: [p1(c.perks?.[0]), p2(c.perks?.[1]), p3(c.perks?.[2])],
@@ -294,7 +294,7 @@ export function loadLoadout(): Loadout {
       secondary,
       primaryOptic: DEFAULT_LOADOUT.primaryOptic,
       secondaryOptic: DEFAULT_LOADOUT.secondaryOptic,
-      lethal: nade(parsed.lethal) ? parsed.lethal : DEFAULT_LOADOUT.lethal,
+      lethal: lethalOk(parsed.lethal) ? parsed.lethal : DEFAULT_LOADOUT.lethal,
       tactical: tact(parsed.tactical) ? parsed.tactical : DEFAULT_LOADOUT.tactical,
       perk: perk(parsed.perk) ? parsed.perk : DEFAULT_LOADOUT.perk,
       perks: [p1(parsed.perks?.[0]), p2(parsed.perks?.[1]), p3(parsed.perks?.[2])],
