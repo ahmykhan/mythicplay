@@ -262,7 +262,7 @@ export class Game {
   constructor(container: HTMLElement) {
     this.container = container;
     const touch = window.matchMedia?.("(pointer: coarse)").matches ?? false;
-    const settings = loadSettings({ sensitivity: 1, sound: true, autoFire: false, sprintLock: true, autoTac: true, openMic: false, voiceChannel: "all", graphicsQuality: defaultGraphicsQuality(), perfHud: false, brMode: "solos", resurgence: false, variant: "br", sixthSense: true, visual: "gritty", volMaster: 1, volSfx: 1, volVeh: 1, audioPreset: "boost_high", muted: false, quickDrop: false, reticleStyle: 0, dotColor: "red" });
+    const settings = loadSettings({ sensitivity: 1, sound: true, autoFire: false, sprintLock: true, autoTac: true, openMic: false, voiceChannel: "all", graphicsQuality: defaultGraphicsQuality(), perfHud: false, brMode: "solos", resurgence: false, variant: "br", sixthSense: true, visual: "gritty", volMaster: 1, volSfx: 1, volVeh: 1, audioPreset: "boost_high", muted: false, quickDrop: false, reticleStyle: 0, dotColor: "red", botDifficulty: "tactical" });
     const profile = this.accounts.restore();
     this.store = createStore<HudState>({
       phase: profile ? "menu" : "auth", touch, settings, profile, persistent: this.accounts.persistent,
@@ -842,7 +842,7 @@ export class Game {
     const rng = mulberry32(seed);
     const cfg = mode === "campaign" ? getLevel(level) : getOnlineConfig();
     // online bots are HARD (see getOnlineConfig) — tougher stats and a roster with heavies mixed in
-    const onlinePattern: EnemyKind[] = ["grunt", "grunt", "rusher", "grunt", "grunt", "sniper", "grunt", "rusher", "grunt", "heavy"];
+    const onlinePattern: EnemyKind[] = ["grunt", "rusher", "grunt", "rusher", "sniper", "grunt", "rusher", "heavy", "grunt", "sniper"];
     const roster: EnemyKind[] =
       mode === "campaign" ? cfg.roster : Array.from({ length: bots }, (_, i) => onlinePattern[i % onlinePattern.length]);
     const names = [...NAMES].sort(() => rng() - 0.5);
@@ -887,6 +887,7 @@ export class Game {
       resurgence: this.store.get().settings.resurgence ?? false,
       surge: this.store.get().settings.variant === "surge",
       duos: mode === "campaign" && brMode === "duos",
+      botDifficulty: this.store.get().settings.botDifficulty ?? "tactical",
     };
   }
 
@@ -1130,8 +1131,12 @@ export class Game {
     this.syncLobby();
     const actor = this.actors.find((a) => !a.bot && this.setup?.actors[a.id].peer === id);
     if (actor?.alive) {
-      // a disconnected player is out of the match
+      // a disconnected player is out of the match; clear the in-plane
+      // invulnerability immediately (animate() re-derives it from air state
+      // next tick — leaving it set would make damage() swallow the kill and
+      // strand the disconnected player alive on the ground)
       if (actor.air === PLANE) actor.air = GROUND;
+      actor.invulnerable = false;
       this.match?.damage(actor, 1e6, null, false, "Disconnected", true);
     }
     if (gone) this.announce("PLAYER LEFT", gone.name, "warn");
@@ -1689,6 +1694,12 @@ export class Game {
         const pan = this.panTo(a.pos.x, a.pos.z);
         this.audio.shot(weapon, clamp(1 - d / 100, 0.07, 1) * 0.55, pan, d, this.world.isInside(a.pos.x, a.pos.z), a.suppressed);
         if (close && Math.random() < 0.5) this.audio.whiz(pan);
+        break;
+      }
+      case "plateSfx": {
+        // a bot inserting an armor plate behind cover — audible within ~40 m
+        const pd = Math.hypot(e.x - this.camera.position.x, e.y - this.camera.position.y, e.z - this.camera.position.z);
+        if (pd < 40) this.audio.plateSfx("plateInserted");
         break;
       }
       case "doorState": {

@@ -1541,7 +1541,7 @@ export function buildRailWorld(world: World, path: RailPath): RailPath {
     world.railBeam(ax, clerBaseY - 0.2, (cz0 + cz1) / 2 - 3.4, ax, clerBaseY - 0.2, (cz0 + cz1) / 2 + 3.4, 0.16, "steel", 0x51606a);
   }
   // eave maintenance walk (ladder landing) along the back wall
-  B("steel", SX, wallTop + 0.08, cz1 - 0.75, 36, 0.16, 1.1, 0x4c5357, false);
+  B("steel", SX, wallTop + 0.08, cz1 - 0.75, 36, 0.16, 1.1, 0x4c5357);
   // exterior roof ladders (back wall)
   world.ladders.push({ x: SX - 11, z: cz1 + 0.35, y0: padY, y1: wallTop + 0.15, nx: 0, nz: 1 });
   world.ladders.push({ x: SX + 11, z: cz1 + 0.35, y0: padY, y1: wallTop + 0.15, nx: 0, nz: 1 });

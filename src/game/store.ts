@@ -3,7 +3,7 @@ import type { OpticId, WeaponId } from "./config";
 import type { FriendEntry } from "./friends";
 import type { Loadout } from "./loadout";
 import type { StreakId } from "./killstreaks";
-import type { FriendPresenceState, LethalId, LobbyPlayer, MatchMode, TacticalId } from "./types";
+import type { FriendPresenceState, LethalId, LobbyPlayer, MatchMode, TacticalId, BotDifficulty } from "./types";
 
 export type Phase = "auth" | "menu" | "lobby" | "playing" | "paused" | "results";
 
@@ -110,6 +110,8 @@ export interface Settings {
   reticleStyle: number;
   /** micro-reflex dot colour: red / cyan / green */
   dotColor: "red" | "cyan" | "green";
+  /** bot intelligence tier (Lobby selector; host syncs it into MatchSetup) */
+  botDifficulty: BotDifficulty;
 }
 
 export type PopKind = "armor" | "elim" | "head" | "long" | "multi" | "info" | "silent" | "melee" | "cash" | "downed";

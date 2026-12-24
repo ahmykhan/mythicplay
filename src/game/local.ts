@@ -17,7 +17,7 @@ import type { Pickups } from "./pickups";
 import { ARC_SEGMENTS, simulateArc, type Grenades, type Knives } from "./props";
 import type { LethalId, Nade, Perk, Req } from "./types";
 import { TAU, clamp, damp, lerp, rand, wrapAngle } from "./utils";
-import { WATER_Y, type Ladder, type World } from "./world";
+import { PLAY_RADIUS, WATER_Y, type Ladder, type World } from "./world";
 import { ZIP_GRAB_RANGE, balloonRayHit, zipDirAt, zipNearest, zipPointAt, zipRayHit, type ZipAnchor } from "./ziplines";
 import { AMMO_LOCAL, CAR_LENGTHS, LEVER_BRAKE, LEVER_HORN, collideTrainWalls, fromCarLocal, trainCarLocal, type RailFrame, type TrainRig } from "./train";
 
@@ -496,6 +496,9 @@ export class LocalPlayer {
   private readonly mantleTo = new THREE.Vector3();
   /** ladder climb staging point (just outside the wall face) + active flag */
   private readonly mantleMid = new THREE.Vector3();
+  /** scratch capsule for mantle-landing probes + anti-wedge escape checks */
+  private readonly mantleProbe = new THREE.Vector3();
+  private stuckT = 0;
   private ladderClimb = false;
   private ladderRung = -1;
   private activeLadder: Ladder | null = null;
@@ -2462,18 +2465,45 @@ export class LocalPlayer {
         }
 
         if (me.pos.y >= lad.y1 - 0.08 && vertical > 0.15) {
-          this.activeLadder = null;
-          me.pos.y = lad.y1;
-          this.mantleFrom.copy(me.pos);
-          this.mantleMid.set(lad.x + lad.nx * 0.55, lad.y1, lad.z + lad.nz * 0.55);
-          this.mantleTo.set(lad.x - lad.nx * 0.95, lad.y1, lad.z - lad.nz * 0.95);
-          this.mantleArc = 1.15;
-          this.mantleDur = MANTLE_TIME;
-          this.mantleDrop = false;
-          this.ladderClimb = true;
-          this.ladderRung = -1;
-          this.mantleT = this.mantleDur;
-          this.grounded = false;
+          const world = this.d.world;
+          let landing = false;
+          let landX = 0;
+          let landY = lad.y1;
+          let landZ = 0;
+          for (const inset of [0.95, 1.35, 1.75, 2.2, 2.7, 3.3, 4.0]) {
+            let lx = lad.x - lad.nx * inset;
+            let lz = lad.z - lad.nz * inset;
+            const distance = Math.hypot(lx, lz);
+            if (distance > PLAY_RADIUS) {
+              lx *= PLAY_RADIUS / distance;
+              lz *= PLAY_RADIUS / distance;
+            }
+            const support = world.supportHeight(lx, lz, lad.y1);
+            if (Math.abs(support - lad.y1) > 0.4 || !world.hasHeadroom(lx, lz, support)) continue;
+            const probe = this.mantleProbe.set(lx, support, lz);
+            world.moveCircle(probe, 0, 0, 0.45, bodyHeight(0));
+            if (Math.hypot(probe.x - lx, probe.z - lz) > 0.06) continue;
+            landing = true;
+            landX = lx;
+            landY = support;
+            landZ = lz;
+            break;
+          }
+          if (landing) {
+            this.activeLadder = null;
+            this.mantleFrom.copy(me.pos);
+            this.mantleMid.set(lad.x + lad.nx * 0.55, lad.y1, lad.z + lad.nz * 0.55);
+            this.mantleTo.set(landX, landY, landZ);
+            this.mantleArc = 1.15;
+            this.mantleDur = MANTLE_TIME;
+            this.mantleDrop = false;
+            this.ladderClimb = true;
+            this.ladderRung = -1;
+            this.mantleT = this.mantleDur;
+            this.grounded = false;
+          } else {
+            me.pos.y = lad.y1 - 0.08;
+          }
         } else if (me.pos.y <= lad.y0 + 0.06 && vertical < -0.15) {
           this.activeLadder = null;
           me.pos.y = lad.y0;
@@ -2713,6 +2743,52 @@ export class LocalPlayer {
       }
     }
     if (this.slideT <= 0) me.speed = dt > 0 ? Math.hypot(me.pos.x - px, me.pos.z - pz) / dt : 0;
+    // anti-wedge failsafe: holding into a wall at ~zero speed only matters if
+    // the capsule is actually INSIDE geometry (a mantle-path clip, a vehicle
+    // overlap, a knockback into a too-narrow pocket) — depenetration-probe
+    // and hop to the nearest free, supported spot instead of sealing the
+    // camera inside a mesh forever. Wall-hugging probes clean (~0), so
+    // ordinary cover play never triggers this.
+    if (me.veh < 0 && me.air === GROUND && !me.downed && !f.blocked && this.mantleT <= 0 && this.slideT <= 0) {
+      if (moving > 0.1 && this.grounded && me.speed < 0.4) this.stuckT += dt;
+      else this.stuckT = 0;
+      if (this.stuckT > 0.6) {
+        this.stuckT = 0;
+        const probe = this.mantleProbe;
+        const embeddedAt = (x: number, y: number, z: number) => {
+          probe.set(x, y, z);
+          world.moveCircle(probe, 0, 0, 0.45, bodyHeight(me.stanceT));
+          return Math.hypot(probe.x - x, probe.z - z);
+        };
+        if (embeddedAt(me.pos.x, me.pos.y, me.pos.z) > 0.18) {
+          let placed = false;
+          for (const up of [0.55, 1.05]) {
+            if (placed) break;
+            const sup = world.supportHeight(me.pos.x, me.pos.z, me.pos.y + up);
+            if (Math.abs(sup - (me.pos.y + up)) > 0.45) continue;
+            if (embeddedAt(me.pos.x, sup, me.pos.z) < 0.06 && world.hasHeadroom(me.pos.x, me.pos.z, sup)) {
+              me.pos.set(me.pos.x, sup, me.pos.z);
+              placed = true;
+            }
+          }
+          for (const dist of [0.7, 1.2, 1.9, 2.8]) {
+            if (placed) break;
+            for (let k = 0; k < 8 && !placed; k++) {
+              const ang = (k / 8) * Math.PI * 2;
+              const cx = me.pos.x + Math.sin(ang) * dist;
+              const cz = me.pos.z + Math.cos(ang) * dist;
+              const sup = world.supportHeight(cx, cz, me.pos.y);
+              if (sup < me.pos.y - 1.4 || sup > me.pos.y + 0.7) continue;
+              if (embeddedAt(cx, sup, cz) < 0.06 && world.hasHeadroom(cx, cz, sup)) {
+                me.pos.set(cx, sup, cz);
+                placed = true;
+              }
+            }
+          }
+          if (placed) { this.velX = 0; this.velZ = 0; this.vy = 0; }
+        }
+      }
+    }
     me.mx = moving > 0.05 ? move.x / moving : 0;
     me.mz = moving > 0.05 ? move.y / moving : 1;
     me.yaw = this.yaw;

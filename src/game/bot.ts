@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { MAX_ARMOR, PLATE_ARMOR, WEAPONS, damageAt, type EnemyKind, type LevelConfig, type WeaponId } from "./config";
+import type { BotDifficulty, Nade } from "./types";
 import { Actor, CHUTE, FALL, GROUND, PLANE, bodyHeight, descend, eyeHeight } from "./actor";
 import { clamp, pick, rand, randInt, wrapAngle } from "./utils";
 import { WATER_Y, type World } from "./world";
@@ -11,13 +12,53 @@ export interface BotContext {
   world: World;
   actors: Actor[];
   zone: { x: number; z: number; r: number };
+  zoneNext: { x: number; z: number; r: number } | null;
+  frame: number;
   plane: THREE.Vector3;
   planeYaw: number;
   canAttack: (bot: Bot, target: Actor) => boolean;
-  shoot: (bot: Bot, target: Actor, hit: boolean, damage: number) => void;
+  shoot: (bot: Bot, target: Actor, hit: boolean, damage: number, head?: boolean) => void;
+  /** host-side throwable throw (lobbed with a ballistic arc; synced to all clients) */
+  throwNade: (bot: Bot, kind: Nade, p: [number, number, number], v: [number, number, number]) => void;
+  /** sprint-bash a closed door at a world point (true when a door actually burst) */
+  bashDoor: (x: number, z: number) => boolean;
+  /** audible armor-plate insertion at a world point (spatial, ~40 m) */
+  plateSfx: (x: number, y: number, z: number) => void;
+  /** veteran rooftop-camper punishment: cluster mortar on the bot's target */
+  callStrike: (bot: Bot) => void;
   /** moving-consist sim (onboard riding, ground support); null in menus/tests */
   train: TrainSim | null;
 }
+
+/** Resolved bot intelligence for a difficulty tier (see skillFor). */
+export interface BotSkill {
+  reaction: number;       // seconds before a newly-seen target may be shot
+  accuracyMult: number;   // multiplies the level accuracy curve
+  headshotPct: number;    // 0..1 chance a landed hit is a headshot
+  turnRate: number;       // rad/s yaw tracking cap (slide past point-blank to break aim)
+  leadFactor: number;     // 0..1 velocity-lead skill vs moving targets
+  coverUse: number;       // 0..1 eagerness to seek/peek real cover
+  aggression: number;     // 0..1 finish-push / utility eagerness when cracked
+  utility: boolean;       // throws frags/flashes/smoke at all
+  thirdParty: boolean;    // rotates into nearby fights toward the wounded
+  rooftopStrike: boolean; // veteran-only mortar punishment for campers
+  lkpDecay: number;       // seenFor decay per second while the target is hidden
+}
+
+/** Difficulty table: the Lobby Bot Skill Selector. Level cfg still scales reaction. */
+export function skillFor(diff: BotDifficulty, cfg: LevelConfig): BotSkill {
+  const reactionScale = clamp(cfg.reaction / 0.5, 0.8, 1.5);
+  switch (diff) {
+    case "casual":
+      return { reaction: 0.42 * reactionScale, accuracyMult: 0.72, headshotPct: 0.12, turnRate: 2.4, leadFactor: 0.15, coverUse: 0.35, aggression: 0.3, utility: false, thirdParty: false, rooftopStrike: false, lkpDecay: 0.9 };
+    case "veteran":
+      return { reaction: 0.155 * reactionScale, accuracyMult: 1.3, headshotPct: 0.32, turnRate: 4.6, leadFactor: 0.85, coverUse: 1, aggression: 1, utility: true, thirdParty: true, rooftopStrike: true, lkpDecay: 0.35 };
+    default:
+      return { reaction: 0.25 * reactionScale, accuracyMult: 1, headshotPct: 0.22, turnRate: 3.4, leadFactor: 0.5, coverUse: 0.75, aggression: 0.7, utility: true, thirdParty: true, rooftopStrike: false, lkpDecay: 0.6 };
+  }
+}
+
+export type BotArchetype = "breacher" | "assault" | "overwatch";
 
 export const BOT_WEAPON: Record<EnemyKind, WeaponId> = { grunt: "rifle", rusher: "shotgun", sniper: "sniper", heavy: "rifle" };
 
@@ -60,9 +101,62 @@ export class Bot {
   private burst = 0;
   private strafe = 1;
   private strafeTime = 0;
-  private duck = 0;
-  /** spare plates the bot can insert mid-fight (start with 2, +1 per kill) */
-  plates = 2;
+  private duckT = 0;
+  /** spare plates the bot can insert mid-fight (carries 3-5, +1 per kill) */
+  plates = 3;
+  /** resolved intelligence (match assigns from the lobby difficulty) */
+  skill: BotSkill;
+  /** combat role from the spawned loadout: rusher=sprinter breacher, sniper=overwatch, else assault */
+  readonly archetype: BotArchetype;
+  /** secondary weapon swapped in at close range (overwatch/assault SMGs) */
+  secondary: WeaponId | null = null;
+  private primaryWep: WeaponId;
+  private swapBackT = 0;
+  /** last-known-position memory: exact spot + velocity when the target broke LoS (8 s) */
+  private lkpPos = new THREE.Vector3();
+  private lkpVelX = 0;
+  private lkpVelZ = 0;
+  private lkpAt = -99;
+  private lkpTarget: Actor | null = null;
+  private exposureTarget: Actor | null = null;
+  private exposureT = 0;
+  /** cover hold: a sampled point that breaks LoS to coverFor, plus the peek cycle */
+  private readonly coverPoint = new THREE.Vector3();
+  private coverFor: Actor | null = null;
+  private coverRetryAt = 0;
+  private peekOut = true;
+  private peekTimer = 1;
+  private decisionAt = 0;
+  private decisionCount = 0;
+  private now = 0;
+  /** magazine + reload state (duck behind cover to reload) */
+  private magLeft: number;
+  private reloadT = 0;
+  private reloadDur = 1;
+  /** overwatch: shots fired from the current angle before repositioning */
+  private shotsFromAngle = 0;
+  private repositionAfter = 2;
+  private repositionT = 0;
+  private readonly repositionPt = new THREE.Vector3();
+  /** carried utility (frag/flash/smoke), spent on throws */
+  private nades = { frag: 1, flash: 1, smoke: 1 };
+  private nadeCdUntil = 0;
+  /** cracked-target finish push */
+  private pushTarget: Actor | null = null;
+  private pushUntil = 0;
+  /** match-assigned pair role: one suppresses the LKP, the partner flanks */
+  pairRole: "none" | "suppress" | "flank" = "none";
+  pairTarget: Actor | null = null;
+  flankSide = 1;
+  /** survival retreat: sprint to cover, then plate up crouched */
+  private retreating = false;
+  private retreatPhase: "move" | "plate" = "move";
+  private retreatAt = 0;
+  private slideCd = 1;
+  private bashCdUntil = 0;
+  private readonly _covEye = new THREE.Vector3();
+  private readonly _covPt = new THREE.Vector3();
+  private readonly _covProbe = new THREE.Vector3();
   private plateT = 0;
   private slidePoseT = 0;
   private avoidTime = 0;
@@ -137,7 +231,37 @@ export class Bot {
     this.cfg = cfg;
     this.drop = drop;
     this.jumpAt = jumpAt;
+    this.skill = skillFor("tactical", cfg);
+    this.archetype = this.kind === "rusher" ? "breacher" : this.kind === "sniper" ? "overwatch" : "assault";
+    this.primaryWep = actor.weapon;
+    if (this.archetype !== "breacher") this.secondary = pick(["vx45", "smg", "pp41"] as WeaponId[]);
+    this.magLeft = WEAPONS[actor.weapon].mag;
+    if (this.archetype === "breacher") this.nades = { frag: 1, flash: 2, smoke: 1 };
+    else if (this.archetype === "assault") this.nades = { frag: 2, flash: 1, smoke: 1 };
+    else this.nades = { frag: 1, flash: 0, smoke: 1 };
+    this.plates = randInt(3, 5);
     actor.yaw = rand(-Math.PI, Math.PI);
+  }
+
+  /** The actor this bot is currently hunting (visible, or fresh LKP memory). */
+  memoryTarget(): Actor | null {
+    if (this.seeing && this.target) return this.target;
+    if (this.lkpTarget && this.now - this.lkpAt < 8 && this.lkpTarget.alive) return this.lkpTarget;
+    return this.target;
+  }
+
+  /** The match tells us a human victim just cracked (armor broke / <50% HP):
+   *  breachers and assaults within 32 m finish the fight instead of trading. */
+  onVictimCracked(victim: Actor) {
+    if (victim.bot || this.archetype === "overwatch") return;
+    const a = this.actor;
+    if (!a.alive || a.downed || a.air !== GROUND) return;
+    if (a.pos.distanceTo(victim.pos) > 32) return;
+    if (Math.random() > this.skill.aggression) return;
+    this.pushTarget = victim;
+    this.pushUntil = this.now + 6;
+    this.retreating = false;
+    this.plateT = 0;
   }
 
   /** Investigate a noise. */
@@ -150,13 +274,17 @@ export class Bot {
 
   hurt(by: Actor) {
     this.hear(by.pos, 1);
-    this.seenFor = Math.max(this.seenFor, this.cfg.reaction * 0.5);
+    this.seenFor = Math.max(this.seenFor, this.skill.reaction * 0.5);
     this.strafeTime = 0;
     if (!this.seeing) this.target = by;
+    this.lkpTarget = by;
+    this.lkpAt = this.now;
+    this.lkpPos.copy(by.pos);
   }
 
   update(dt: number, ctx: BotContext) {
     const a = this.actor;
+    this.now = ctx.time;
     if (!a.alive) return;
     if (a.air === PLANE) {
       a.pos.copy(ctx.plane);
@@ -252,14 +380,19 @@ export class Bot {
       this.losTimer = nearestD < 60 ? 1 / 15 : nearestD < 120 ? 0.2 : 1;
       const near = ctx.actors
         .filter((t) => t !== a && this.valid(t, ctx))
-        .map((t) => ({ t, d: t.pos.distanceToSquared(a.pos) * (t === this.target ? 0.5 : 1) }))
+        .map((t) => {
+          let d = t.pos.distanceToSquared(a.pos) * (t === this.target ? 0.5 : 1);
+          // third-party: rotate toward whoever is already bleeding in the earshot fight
+          if (this.skill.thirdParty && ctx.time - t.lastHurt < 6 && t.hp / (t.bot ? 100 * BOT_HEALTH[t.kind as EnemyKind] : 100) < 0.6) d *= 0.55;
+          return { t, d };
+        })
         .sort((p, q) => p.d - q.d)
         .slice(0, 3);
       this.seeing = false;
       for (const { t } of near) {
         const seen = this.canSee(t, ctx);
         if (!seen) continue;
-        if (t !== this.target) this.seenFor = Math.min(this.seenFor, 0.1);
+        if (t !== this.target) this.seenFor = 0;
         this.target = t;
         this.seeing = true;
         this.partial = seen.partial;
@@ -283,20 +416,250 @@ export class Bot {
       this.seenFor += dt;
       this.lastSeen.copy(this.target.pos);
       this.state = "combat";
+      // LKP memory: position + smoothed velocity so search/suppression predict the break
+      const tp = this.target;
+      const vx = (-Math.cos(tp.yaw) * tp.mx + Math.sin(tp.yaw) * tp.mz) * tp.speed;
+      const vz = (Math.sin(tp.yaw) * tp.mx + Math.cos(tp.yaw) * tp.mz) * tp.speed;
+      this.lkpVelX += (vx - this.lkpVelX) * 0.4;
+      this.lkpVelZ += (vz - this.lkpVelZ) * 0.4;
+      this.lkpPos.copy(tp.pos);
+      this.lkpAt = ctx.time;
+      this.lkpTarget = tp;
+      // rooftop-camper exposure clock (veteran punishment)
+      if (this.exposureTarget === tp && tp.speed < 0.5) this.exposureT += dt;
+      else { this.exposureTarget = tp; this.exposureT = 0; }
     } else {
       this.seeing = false;
-      this.seenFor = Math.max(0, this.seenFor - dt * 0.7);
+      this.seenFor = Math.max(0, this.seenFor - dt * this.skill.lkpDecay);
       if (this.state === "combat") {
-        this.state = "search";
-        this.searchTime = 0;
+        // hold a fight posture while memory is fresh: cover-holders and
+        // suppressors keep pre-aiming the corner instead of wandering off
+        const holding = this.lkpTarget && ctx.time - this.lkpAt < 8 &&
+          (this.coverFor === this.lkpTarget || this.pairRole === "suppress");
+        if (!holding) {
+          this.state = "search";
+          this.searchTime = 0;
+        }
       }
     }
+  }
+
+
+  /** 300 ms tactical decision tick (also staggered by bot id in the caller cadence):
+   *  retreat-to-plate triggers, cover sampling, utility throws, weapon swaps,
+   *  finish-push validity and the veteran rooftop-camper strike. */
+  private decisionTick(ctx: BotContext) {
+    const a = this.actor;
+    const skill = this.skill;
+    if (ctx.time < this.decisionAt) return;
+    this.decisionAt = ctx.time + 0.3;
+    this.decisionCount++;
+    const t = this.target;
+    const mem = this.memoryTarget();
+    // secondary swap: overwatch/assault trade to the SMG when rushed inside 18 m
+    if (this.secondary && a.air === GROUND && !a.downed && mem) {
+      const d = a.pos.distanceTo(mem.pos);
+      if (d < 18 && a.weapon !== this.secondary) { this.swapWeapon(this.secondary); this.swapBackT = 0; }
+      else if (d > 30 && a.weapon === this.secondary) {
+        this.swapBackT += 0.3;
+        if (this.swapBackT > 2) this.swapWeapon(this.primaryWep);
+      } else this.swapBackT = 0;
+    }
+    // survival instinct: cracked armor (or <55% HP) soon after being hurt -> retreat & plate
+    const hurtRecently = ctx.time - a.lastHurt < 4;
+    const hpFrac = a.hp / (100 * BOT_HEALTH[this.kind]);
+    if (!this.retreating && this.plateT <= 0 && this.plates > 0 && a.air === GROUND && !a.downed && hurtRecently &&
+      (a.armor <= 0 || (hpFrac < 0.55 && a.armor <= PLATE_ARMOR))) {
+      this.startRetreat(ctx);
+    }
+    // finish-push validity: stop when the victim recovered, died, or outran us
+    if (this.pushTarget) {
+      const pt = this.pushTarget;
+      const pFrac = pt.hp / (pt.bot ? 100 * BOT_HEALTH[pt.kind as EnemyKind] : 100);
+      if (!pt.alive || ctx.time > this.pushUntil || a.pos.distanceTo(pt.pos) > 44 || (pt.armor > 0 && pFrac > 0.5)) this.pushTarget = null;
+    }
+    // cover sampling: engage/reload/urgent-after-being-shot, eager by difficulty
+    const engaged = (this.state === "combat" && mem) || this.reloadT > 0;
+    if (engaged && mem && ctx.time >= this.coverRetryAt) {
+      const needCover = this.coverFor !== mem;
+      const urgent = ctx.time - a.lastHurt < 0.6;
+      if ((needCover || urgent) && Math.random() < skill.coverUse) {
+        if (this.sampleCover(ctx, mem, urgent)) { this.peekOut = true; this.peekTimer = rand(0.9, 1.8); }
+        this.coverRetryAt = ctx.time + (urgent ? 0.9 : 1.6);
+      }
+    }
+    if (this.coverFor && (!this.coverFor.alive || ctx.time - this.lkpAt > 16)) this.coverFor = null;
+    // tactical utility: breacher flash before the push, assault frag flush on a camper
+    if (skill.utility && ctx.time >= this.nadeCdUntil && a.air === GROUND && !a.downed && this.plateT <= 0 && !this.retreating) {
+      const dMem = mem ? a.pos.distanceTo(mem.pos) : 999;
+      if (this.archetype === "breacher" && mem && this.nades.flash > 0 && dMem > 5 && dMem < 26 && this.seeing && this.partial) {
+        this.lobAt(ctx, mem.pos, "flash");
+        this.nades.flash--;
+        this.nadeCdUntil = ctx.time + 7;
+      } else if (this.archetype === "assault" && this.lkpTarget && !this.seeing && this.nades.frag > 0 &&
+        ctx.time - this.lkpAt > 2.5 && ctx.time - this.lkpAt < 7 && dMem < 26) {
+        this._covPt.set(this.lkpPos.x + this.lkpVelX * 0.8, this.lkpPos.y, this.lkpPos.z + this.lkpVelZ * 0.8);
+        this.lobAt(ctx, this._covPt, "frag");
+        this.nades.frag--;
+        this.nadeCdUntil = ctx.time + 8;
+      }
+    }
+    // veteran punishment: mortar a stationary camper holding exposed high ground
+    if (skill.rooftopStrike && this.seeing && t && !t.bot && this.exposureT > 12 && t.speed < 0.5 && t.pos.y > a.pos.y + 2.5) {
+      ctx.callStrike(this);
+      this.exposureT = -20;
+    }
+  }
+
+  /** Cracked-and-hurt: smoke at the feet if caught in the open, sprint to cover, plate. */
+  private startRetreat(ctx: BotContext) {
+    const a = this.actor;
+    this.retreating = true;
+    this.retreatAt = ctx.time;
+    this.retreatPhase = "move";
+    this.pushTarget = null;
+    const threat = this.target ?? this.lkpTarget;
+    if (threat && this.skill.utility && this.nades.smoke > 0) {
+      this._covEye.set(a.pos.x, a.pos.y + eyeHeight(a.stanceT), a.pos.z);
+      this._covPt.set(threat.pos.x, threat.pos.y + 1.1, threat.pos.z);
+      if (ctx.world.lineOfSight(this._covPt, this._covEye)) {
+        this._covPt.set(a.pos.x, a.pos.y, a.pos.z);
+        this.lobAt(ctx, this._covPt, "smoke", true);
+        this.nades.smoke--;
+      }
+    }
+    if (threat) {
+      if (!this.sampleCover(ctx, threat, true)) {
+        // no sampled cover: at least break distance from the gun
+        const dx = a.pos.x - threat.pos.x, dz = a.pos.z - threat.pos.z;
+        const d = Math.hypot(dx, dz) || 1;
+        const p = ctx.world.randomOpenPoint(a.pos.x + (dx / d) * 8, a.pos.z + (dz / d) * 8, 2, 6);
+        if (p) { this.coverPoint.set(p.x, p.y, p.z); this.coverFor = threat; }
+        else { this.retreatPhase = "plate"; this.beginPlate(ctx); }
+      }
+    } else {
+      this.retreatPhase = "plate";
+      this.beginPlate(ctx);
+    }
+  }
+
+  private beginPlate(ctx: BotContext) {
+    this.plateT = 1.7; // 1.7 s per plate, crouched behind cover
+    ctx.plateSfx(this.actor.pos.x, this.actor.pos.y + 1, this.actor.pos.z);
+  }
+
+  /** Sample nearby points that break LoS to the threat (chest-high), preferring
+   *  head-glitch peeks and high ground. Writes coverPoint/coverFor on success. */
+  private sampleCover(ctx: BotContext, threat: Actor, wide: boolean): boolean {
+    const a = this.actor;
+    const w = ctx.world;
+    this._covEye.set(threat.pos.x, threat.pos.y + eyeHeight(threat.stanceT), threat.pos.z);
+    const radii = wide ? [4, 7, 11] : [3.5, 6, 9];
+    const baseAng = this.decisionCount * 1.7 + a.id * 0.9;
+    const curDist = Math.hypot(threat.pos.x - a.pos.x, threat.pos.z - a.pos.z);
+    let best = -Infinity;
+    let bx = 0, by = 0, bz = 0;
+    let found = false;
+    for (const r of radii) {
+      for (let k = 0; k < 4; k++) {
+        const ang = baseAng + (k / 4) * Math.PI * 2 + rand(-0.25, 0.25);
+        const x = a.pos.x + Math.cos(ang) * r;
+        const z = a.pos.z + Math.sin(ang) * r;
+        const y = w.supportHeight(x, z, a.pos.y + 2);
+        if (Math.abs(y - a.pos.y) > 3) continue;
+        this._covProbe.set(x, y, z);
+        w.moveCircle(this._covProbe, 0, 0, 0.42, 1.2);
+        if (Math.hypot(this._covProbe.x - x, this._covProbe.z - z) > 0.35) continue; // inside a wall
+        this._covPt.set(x, y + 0.95, z);
+        if (w.lineOfSight(this._covEye, this._covPt)) continue; // enemy can still see our chest
+        // reachability prune: a wall between us and the spot means a long detour
+        this._covProbe.set(a.pos.x, a.pos.y + 1.2, a.pos.z);
+        if (!w.lineOfSight(this._covProbe, this._covPt)) continue;
+        this._covPt.y = y + 1.45;
+        const headOpen = w.lineOfSight(this._covEye, this._covPt);
+        this._covPt.y = y + 0.95;
+        const dThreat = Math.hypot(threat.pos.x - x, threat.pos.z - z);
+        if (this.archetype !== "breacher" && dThreat < curDist * 0.5) continue; // don't run at the gun
+        let score = -r * 0.5 + (headOpen ? 2.4 : 0) + Math.min(2, (y - a.pos.y) * 0.5);
+        if (Math.hypot(x - ctx.zone.x, z - ctx.zone.z) > ctx.zone.r - 2) score -= 3;
+        if (score > best) { best = score; bx = x; by = y; bz = z; found = true; }
+      }
+    }
+    if (found) { this.coverPoint.set(bx, by, bz); this.coverFor = threat; }
+    return found;
+  }
+
+  /** Ballistic lob toward a point (gravity 16 m/s^2, like the player preview). */
+  private lobAt(ctx: BotContext, targetPos: THREE.Vector3, kind: Nade, atFeet = false) {
+    const a = this.actor;
+    const dx = targetPos.x - a.pos.x;
+    const dz = targetPos.z - a.pos.z;
+    const dist = Math.hypot(dx, dz);
+    const T = atFeet ? 0.7 : clamp(dist / 13, 0.65, 1.7);
+    const vy = atFeet ? 4.2 : ((targetPos.y + 0.3) - (a.pos.y + 1.45) + 0.5 * 16 * T * T) / T;
+    ctx.throwNade(this, kind, [a.pos.x, a.pos.y + 1.45, a.pos.z], [dx / T, vy, dz / T]);
+  }
+
+  private swapWeapon(id: WeaponId) {
+    const a = this.actor;
+    if (a.weapon === id) return;
+    a.weapon = id;
+    this.magLeft = WEAPONS[id].mag;
+    this.burst = 0;
+    this.reloadT = 0;
+    a.reload = -1;
+    this.cooldown = Math.max(this.cooldown, 0.4);
+  }
+
+  private startReload() {
+    if (this.reloadT > 0) return;
+    const def = WEAPONS[this.actor.weapon];
+    this.reloadDur = Math.max(0.8, def.reload) * rand(0.92, 1.12);
+    this.reloadT = this.reloadDur;
+    this.burst = 0;
+  }
+
+  /** Overwatch: after 2-3 shots from one angle, shift to a new window/line. */
+  private startReposition(ctx: BotContext) {
+    const t = this.target;
+    if (!t) return;
+    const a = this.actor;
+    const baseAng = Math.atan2(a.pos.x - t.pos.x, a.pos.z - t.pos.z);
+    const side = (Math.random() < 0.5 ? -1 : 1) * rand(0.5, 0.95);
+    const r = clamp(Math.hypot(t.pos.x - a.pos.x, t.pos.z - a.pos.z), 24, 60);
+    let bx = a.pos.x, by = a.pos.y, bz = a.pos.z;
+    let bestY = a.pos.y - 1;
+    for (let k = 0; k < 3; k++) {
+      const ang = baseAng + side * (k === 0 ? 1 : rand(0.8, 1.3));
+      const x = t.pos.x + Math.sin(ang) * r;
+      const z = t.pos.z + Math.cos(ang) * r;
+      const y = ctx.world.supportHeight(x, z, t.pos.y + 3);
+      this._covProbe.set(x, y, z);
+      ctx.world.moveCircle(this._covProbe, 0, 0, 0.42, 1.2);
+      if (Math.hypot(this._covProbe.x - x, this._covProbe.z - z) > 0.4) continue;
+      if (y >= bestY) { bestY = y; bx = x; by = y; bz = z; }
+    }
+    this.repositionPt.set(bx, by, bz);
+    this.repositionT = 2.4;
+    this.shotsFromAngle = 0;
+    this.repositionAfter = randInt(2, 3);
+    this.coverFor = null;
+  }
+
+  /** ±55-90° flanking arc point around a target (writes into out). */
+  private flankPt(tx: number, tz: number, out: THREE.Vector3) {
+    const a = this.actor;
+    const baseAng = Math.atan2(a.pos.x - tx, a.pos.z - tz);
+    const r = clamp(Math.hypot(a.pos.x - tx, a.pos.z - tz) * 0.55, 7, 16);
+    const ang = baseAng + this.flankSide * 1.25;
+    out.set(tx + Math.sin(ang) * r, 0, tz + Math.cos(ang) * r);
   }
 
   private think(dt: number, ctx: BotContext) {
     const { world, zone } = ctx;
     const a = this.actor;
     const t = this.target;
+    const skill = this.skill;
     let mx = 0;
     let mz = 0;
     let speed = 0;
@@ -311,66 +674,218 @@ export class Bot {
       this.slidePoseT -= dt;
       a.poseSlide = true;
     } else a.poseSlide = false;
-    // plating: when armor is broken after a fight, duck down and insert a plate
-    if (this.plateT > 0) {
+    this.slideCd = Math.max(0, this.slideCd - dt);
+    this.decisionTick(ctx);
+
+    // --- armor plating: crouched, 1.7 s per plate, chains while still cracked ---
+    const platingNow = this.plateT > 0;
+    if (platingNow) {
       this.plateT -= dt;
       a.posePlating = true;
+      a.plateProg = clamp(1 - this.plateT / 1.7, 0, 1);
       stance = 1;
       if (this.plateT <= 0) {
+        this.plateT = 0;
         this.plates = Math.max(0, this.plates - 1);
         a.armor = Math.min(MAX_ARMOR, a.armor + PLATE_ARMOR);
-        a.posePlating = false;
+        a.plateProg = -1;
+        const threatNear = this.seeing && t && a.pos.distanceTo(t.pos) < 14;
+        if (this.retreating && this.plates > 0 && a.armor < MAX_ARMOR && !threatNear) this.beginPlate(ctx);
+        else this.retreating = false;
       }
-    } else if (
-      a.air === GROUND && this.plates > 0 && a.armor <= PLATE_ARMOR &&
-      ctx.time - a.lastHurt < 6 && Math.random() < dt * (this.kind === "rusher" ? 0.25 : 0.7)
-    ) {
-      this.plateT = 1.5;
-    }
-    const platingNow = this.plateT > 0;
+    } else a.plateProg = -1;
+    // --- reload: magazine empty -> duck & top up (cover logic below seeks shelter) ---
+    if (this.reloadT > 0) {
+      this.reloadT -= dt;
+      a.reload = clamp(1 - this.reloadT / this.reloadDur, 0, 1);
+      if (this.reloadT <= 0) {
+        this.magLeft = WEAPONS[a.weapon].mag;
+        a.reload = -1;
+      }
+    } else a.reload = -1;
 
-    if (!platingNow && this.state === "combat" && t) {
-      const dx = t.pos.x - a.pos.x;
-      const dz = t.pos.z - a.pos.z;
-      const dist = Math.hypot(dx, dz) || 1;
-      const nx = dx / dist;
-      const nz = dz / dist;
-      face = Math.atan2(dx, dz);
-      a.pitch = Math.atan2(t.pos.y - a.pos.y, dist);
-      a.aiming = true;
-      const [near, far] = RANGE[this.kind];
-      const advance = dist > far ? 1 : dist < near ? -0.7 : 0;
-      this.strafeTime -= dt;
-      if (this.strafeTime <= 0) {
-        this.strafe = pick([-1, 0, 1]);
-        this.strafeTime = rand(0.6, 1.9);
-        const r = Math.random();
-        this.duck = r < 0.06 && dist > 20 ? 2 : r < 0.4 ? 1 : 0;
+    if (!platingNow && this.retreating && this.retreatPhase === "move") {
+      // cracked: sprint/slide to the sampled cover point, then plate crouched
+      const cp = this.coverPoint;
+      const threat = t ?? this.lkpTarget;
+      if (threat) face = Math.atan2(threat.pos.x - a.pos.x, threat.pos.z - a.pos.z);
+      const dx = cp.x - a.pos.x;
+      const dz = cp.z - a.pos.z;
+      const d = Math.hypot(dx, dz);
+      let coveredHere = false;
+      if (threat) {
+        this._covEye.set(a.pos.x, a.pos.y + eyeHeight(a.stanceT), a.pos.z);
+        this._covPt.set(threat.pos.x, threat.pos.y + 1.1, threat.pos.z);
+        coveredHere = !world.lineOfSight(this._covPt, this._covEye);
       }
-      const side = this.strafe * (this.kind === "sniper" ? 0.2 : 0.75);
-      mx = nx * advance - nz * side;
-      mz = nz * advance + nx * side;
-      speed = this.cfg.speed * SPEED[this.kind] * 0.75;
-      if (this.kind === "sniper" && advance === 0) {
-        mx = mz = 0;
-        stance = dist > 32 ? 2 : 1;
-      } else if (advance === 0 && this.duck && this.kind !== "rusher") {
-        stance = this.duck;
-        speed *= stance === 2 ? 0.15 : 0.4;
+      if (d < 1.1 || coveredHere || !threat) {
+        this.retreatPhase = "plate";
+        this.beginPlate(ctx);
+        stance = 1;
+      } else if (ctx.time - this.retreatAt > 2.4) {
+        // sampled cover unreachable/stale: re-scout (fresh smoke if still exposed)
+        this.startRetreat(ctx); // fallback inside may plate in place
+      } else {
+        // steer via the stair graph so sampled cover across a floor still works
+        const aim = this.aimPoint(world, cp.x, cp.y, cp.z);
+        const ax = aim.x - a.pos.x;
+        const az = aim.z - a.pos.z;
+        const ad = Math.hypot(ax, az) || 1;
+        mx = ax / ad;
+        mz = az / ad;
+        speed = this.cfg.speed * SPEED[this.kind] * 1.15;
+        if (d < 3.5 && this.slideCd <= 0) { this.slidePoseT = 0.4; this.slideCd = 2.5; }
+      }
+    } else if (!platingNow && this.pushTarget && this.pushTarget.alive) {
+      // cracked victim: sprint the finish, flank angle if paired, bash doors en route
+      const pt = this.pushTarget;
+      let gx = pt.pos.x, gz = pt.pos.z;
+      if (this.pairRole === "flank" && this.pairTarget === pt) {
+        this.flankPt(pt.pos.x, pt.pos.z, this._covPt);
+        gx = this._covPt.x; gz = this._covPt.z;
+      }
+      const aim = this.aimPoint(world, gx, pt.pos.y, gz);
+      const dx = aim.x - a.pos.x;
+      const dz = aim.z - a.pos.z;
+      const dist = Math.hypot(dx, dz) || 1;
+      mx = dx / dist;
+      mz = dz / dist;
+      speed = this.cfg.speed * SPEED[this.kind] * 1.12;
+      if (this.seeing && t === pt) {
+        face = Math.atan2(pt.pos.x - a.pos.x, pt.pos.z - a.pos.z);
+        a.pitch = Math.atan2(pt.pos.y - a.pos.y, Math.hypot(pt.pos.x - a.pos.x, pt.pos.z - a.pos.z) || 1);
+        a.aiming = true;
+        if (dist < 14 && this.slideCd <= 0) { this.slidePoseT = 0.45; this.slideCd = rand(2.2, 4); }
+        this.cooldown -= dt;
+        const aligned = Math.abs(wrapAngle(face - a.yaw)) < 0.35;
+        if (aligned && this.seenFor > skill.reaction && this.cooldown <= 0 && this.reloadT <= 0) {
+          if (this.burst > 0 || ctx.canAttack(this, pt)) this.fire(ctx, pt, a.pos.distanceTo(pt.pos));
+          else this.cooldown = 0.3;
+        }
+      }
+    } else if (!platingNow && this.state === "combat" && t) {
+      const seenT = this.seeing && t.alive;
+      const px = seenT ? t.pos.x : this.lkpPos.x;
+      const pz = seenT ? t.pos.z : this.lkpPos.z;
+      const dx = px - a.pos.x;
+      const dz = pz - a.pos.z;
+      const dist = Math.hypot(dx, dz) || 1;
+      face = Math.atan2(dx, dz);
+      a.pitch = seenT ? Math.atan2(t.pos.y - a.pos.y, dist) : 0;
+      const coverEngaged = this.coverFor === t && skill.coverUse > 0.1;
+      a.aiming = seenT && (!coverEngaged || this.peekOut);
+      const [near, far] = RANGE[this.kind];
+      if (this.repositionT > 0) {
+        // overwatch angle change: relocate at a sprint, weapon up only on arrival
+        this.repositionT -= dt;
+        const aim = this.aimPoint(world, this.repositionPt.x, this.repositionPt.y, this.repositionPt.z);
+        const ax = aim.x - a.pos.x;
+        const az = aim.z - a.pos.z;
+        const ad = Math.hypot(ax, az) || 1;
+        mx = ax / ad;
+        mz = az / ad;
+        speed = this.cfg.speed * SPEED[this.kind] * 1.1;
+        face = null;
+        a.aiming = false;
+        if (ad < 1.6) this.repositionT = 0;
+      } else if (this.pairRole === "flank" && this.pairTarget === t && !seenT) {
+        // pair coordination: arc ±55-90° around the target while the partner suppresses
+        this.flankPt(t.pos.x, t.pos.z, this._covPt);
+        const aim = this.aimPoint(world, this._covPt.x, t.pos.y, this._covPt.z);
+        const ax = aim.x - a.pos.x;
+        const az = aim.z - a.pos.z;
+        const ad = Math.hypot(ax, az) || 1;
+        mx = ax / ad;
+        mz = az / ad;
+        speed = this.cfg.speed * SPEED[this.kind] * 1.05;
+        face = null;
+        a.aiming = false;
+      } else if (coverEngaged) {
+        // cover hold: duck behind the sampled point, lean out for 0.9-1.8 s bursts
+        const cp = this.coverPoint;
+        const ux0 = px - cp.x, uz0 = pz - cp.z;
+        const ul = Math.hypot(ux0, uz0) || 1;
+        const ux = ux0 / ul, uz = uz0 / ul;
+        this.peekTimer -= dt;
+        if (this.peekTimer <= 0) {
+          this.peekOut = !this.peekOut;
+          this.peekTimer = this.peekOut ? rand(0.9, 1.8) : rand(0.5, 1.1);
+          // slide out of the peek so the angle is harder to pre-aim (breachers always)
+          const slideP = this.archetype === "breacher" ? 1 : this.archetype === "assault" ? 0.55 : 0.25;
+          if (this.peekOut && this.slideCd <= 0 && dist < 22 && (seenT || this.lkpTarget === t) && Math.random() < slideP) {
+            this.slidePoseT = 0.4;
+            this.slideCd = rand(2.2, 4);
+          }
+        }
+        const gx = cp.x + (this.peekOut ? ux * 0.55 : 0);
+        const gz = cp.z + (this.peekOut ? uz * 0.55 : 0);
+        const gxdx = gx - a.pos.x, gzdz = gz - a.pos.z;
+        const gd = Math.hypot(gxdx, gzdz);
+        if (gd > 0.3) {
+          mx = gxdx / gd;
+          mz = gzdz / gd;
+          const urgent = this.reloadT > 0 || ctx.time - a.lastHurt < 0.8;
+          speed = this.cfg.speed * SPEED[this.kind] * (urgent ? 1.05 : 0.8);
+        }
+        stance = this.peekOut ? (this.archetype === "overwatch" && dist > 32 ? 2 : 0) : 1;
+        a.aiming = this.peekOut && seenT;
+      } else {
+        // free gunfight movement: AD-strafe with fast randomized flips, crouch-dips,
+        // tactical slides; never plant in the open while trading shots
+        const advance = dist > far ? 1 : dist < near ? -0.7 : 0;
+        this.strafeTime -= dt;
+        if (this.duckT > 0) this.duckT -= dt;
+        if (this.strafeTime <= 0) {
+          this.strafe = pick([-1, 1]);
+          this.strafeTime = rand(0.35, 0.75);
+          this.duckT = Math.random() < (this.archetype === "assault" ? 0.3 : 0.12) ? rand(0.35, 0.7) : 0;
+        }
+        const nx = dx / dist;
+        const nz = dz / dist;
+        const side = this.strafe * (this.archetype === "overwatch" ? 0.25 : 0.75);
+        mx = nx * advance - nz * side;
+        mz = nz * advance + nx * side;
+        speed = this.cfg.speed * SPEED[this.kind] * (this.archetype === "breacher" ? 0.95 : 0.75);
+        if (this.archetype === "overwatch" && advance === 0) {
+          mx = mz = 0;
+          stance = dist > 32 ? 2 : 1;
+        } else if (advance === 0 && this.duckT > 0) {
+          stance = 1; // crouch-dip mid-strafe
+          speed *= 0.55;
+        }
+        // tactical slide: crossing the open, breaking LoS, or rushing a cracked player
+        const slideWanted = this.slideCd <= 0 && seenT &&
+          ((this.archetype === "breacher" && dist < 16 && dist > 5) ||
+            (this.pushTarget === t && dist < 15) ||
+            (!this.coverFor && Math.random() < dt * 0.6));
+        if (slideWanted) {
+          this.slidePoseT = 0.45;
+          this.slideCd = rand(2.2, 4.5);
+        }
       }
       this.cooldown -= dt;
-      const aligned = Math.abs(wrapAngle(face - a.yaw)) < 0.35;
-      if (this.seeing && aligned && this.seenFor > this.cfg.reaction && this.cooldown <= 0) {
+      const aligned = face !== null && Math.abs(wrapAngle(face - a.yaw)) < 0.35;
+      const coverGate = !coverEngaged || this.peekOut;
+      if (seenT && aligned && coverGate && this.seenFor > skill.reaction * (this.pairRole === "suppress" ? 0.6 : 1) && this.cooldown <= 0 && this.reloadT <= 0) {
         if (this.burst > 0 || ctx.canAttack(this, t)) this.fire(ctx, t, dist);
         else this.cooldown = 0.3;
+      } else if (!seenT && this.pairRole === "suppress" && this.lkpTarget === t && this.cooldown <= 0 && this.reloadT <= 0 && ctx.time - this.lkpAt < 4) {
+        // brief blind suppression at the corner/smoke the target vanished into
+        if (this.burst > 0 || ctx.canAttack(this, t)) this.fire(ctx, t, dist, true);
+        else this.cooldown = 0.4;
       }
     } else if (!platingNow && this.state === "search") {
       this.burst = 0;
       this.searchTime += dt;
-      const aim = this.aimPoint(world, this.lastSeen.x, this.lastSeen.y, this.lastSeen.z);
+      // hunt the predicted LKP (position + velocity-smeared), not the stale spot
+      const lead = this.lkpTarget ? Math.min(2.5, ctx.time - this.lkpAt) * 0.75 : 0;
+      const tx = this.lkpTarget ? this.lkpPos.x + this.lkpVelX * lead : this.lastSeen.x;
+      const ty = this.lkpTarget ? this.lkpPos.y : this.lastSeen.y;
+      const tz = this.lkpTarget ? this.lkpPos.z + this.lkpVelZ * lead : this.lastSeen.z;
+      const aim = this.aimPoint(world, tx, ty, tz);
       const dx = aim.x - a.pos.x;
       const dz = aim.z - a.pos.z;
-      const dist = Math.hypot(this.lastSeen.x - a.pos.x, this.lastSeen.z - a.pos.z);
+      const dist = Math.hypot(tx - a.pos.x, tz - a.pos.z);
       face = Math.atan2(dx, dz);
       // rescuers push right up to revive range (2.5m); ordinary searches stop at 3m
       if (dist > (this.rescueMate ? 1.2 : 3)) {
@@ -401,9 +916,30 @@ export class Bot {
     } else if (!platingNow && !this.waypoint) {
       this.waitTime -= dt;
       if (this.waitTime <= 0) {
-        // roam, drifting toward the middle of the playzone (harder bias as it closes)
-        const k = zone.r < 80 ? rand(0.35, 0.75) : rand(0.1, 0.5);
-        this.waypoint = world.randomOpenPoint(a.pos.x + (zone.x - a.pos.x) * k, a.pos.z + (zone.z - a.pos.z) * k, 3, 18);
+        if (ctx.zoneNext && zone.r < 240) {
+          // gas-edge rotation: drift ahead of the wall into the next circle,
+          // preferring the high-ground sample (late circles feel like endgame)
+          const nz = ctx.zoneNext;
+          let cx = a.pos.x + (nz.x - a.pos.x) * rand(0.55, 0.9);
+          let cz = a.pos.z + (nz.z - a.pos.z) * rand(0.55, 0.9);
+          const ddx = cx - nz.x, ddz = cz - nz.z;
+          const dd = Math.hypot(ddx, ddz);
+          const maxR = Math.max(4, nz.r * 0.8);
+          if (dd > maxR) { cx = nz.x + (ddx / dd) * maxR; cz = nz.z + (ddz / dd) * maxR; }
+          let best = world.randomOpenPoint(cx, cz, 3, 18) ?? new THREE.Vector3(cx, world.getHeight(cx, cz), cz);
+          let bestY = world.getHeight(best.x, best.z);
+          for (let i = 0; i < 2; i++) {
+            const p = world.randomOpenPoint(cx, cz, 3, 18);
+            if (!p) continue;
+            const y = world.getHeight(p.x, p.z);
+            if (y > bestY) { bestY = y; best = p; }
+          }
+          this.waypoint = best;
+        } else {
+          // roam, drifting toward the middle of the playzone (harder bias as it closes)
+          const k = zone.r < 80 ? rand(0.35, 0.75) : rand(0.1, 0.5);
+          this.waypoint = world.randomOpenPoint(a.pos.x + (zone.x - a.pos.x) * k, a.pos.z + (zone.z - a.pos.z) * k, 3, 18);
+        }
         this.waitTime = rand(0.5, 2.5);
       }
     } else if (!platingNow) {
@@ -486,6 +1022,7 @@ export class Bot {
     // throwable debuffs (host-mirrored): Stun drags, Tear Gas chokes the pace
     if (ctx.time < a.stunUntil) speed *= 0.45;
     if (ctx.time < a.gasUntil) speed *= 0.65;
+    if (this.slidePoseT > 0) speed *= 1.25; // tactical slide carries momentum
     // urgent evasion (loco corridor / anti-stuck): full sprint perpendicular
     if (this.evadeT > 0) {
       this.evadeT -= dt;
@@ -535,6 +1072,10 @@ export class Bot {
           this.avoidTime = rand(0.45, 1.1);
           this.avoidDir = Math.random() < 0.5 ? 1 : -1;
           if (Math.random() < 0.3) this.waypoint = null;
+          // sprinting into a shut door breaches it (breachers lead the way)
+          if (ctx.time >= this.bashCdUntil && speed > 3.5 && ctx.bashDoor(a.pos.x + mx * 1.35, a.pos.z + mz * 1.35)) {
+            this.bashCdUntil = ctx.time + 1.2;
+          }
         }
       } else this.stuck = Math.max(0, this.stuck - dt * 0.5);
       if (face === null) face = Math.atan2(mx, mz);
@@ -550,7 +1091,13 @@ export class Bot {
     a.poseTac = a.speed > 5.2 && !a.aiming && a.air === GROUND;
     if (a.speed > 5 && this.slidePoseT <= 0 && Math.random() < dt * 0.12) this.slidePoseT = 0.4; // occasional combat slide
     a.stance = stance;
-    if (face !== null) a.yaw += wrapAngle(face - a.yaw) * Math.min(1, dt * 7);
+    // human turn cap: tracking is smooth and capped, so a point-blank slide past
+    // the muzzle genuinely breaks a bot's camera before it can re-acquire
+    if (face !== null) {
+      const dY = wrapAngle(face - a.yaw);
+      const maxT = this.skill.turnRate * dt;
+      a.yaw += clamp(dY, -maxT, maxT);
+    }
     // movement direction relative to where the bot is looking, for the walk cycle
     if (a.speed > 0.1) {
       a.mz = mx * Math.sin(a.yaw) + mz * Math.cos(a.yaw);
@@ -558,18 +1105,27 @@ export class Bot {
     }
   }
 
-  private fire(ctx: BotContext, t: Actor, dist: number) {
+  private fire(ctx: BotContext, t: Actor, dist: number, blind = false) {
     const { kind, cfg } = this;
+    const skill = this.skill;
     if (this.burst <= 0) this.burst = kind === "grunt" ? randInt(3, 5) : kind === "heavy" ? randInt(6, 9) : 1;
     this.burst--;
     this.cooldown =
-      this.burst > 0 ? (kind === "heavy" ? 0.11 : 0.14)
+      (this.burst > 0 ? (kind === "heavy" ? 0.11 : 0.14)
       : kind === "rusher" ? rand(1.0, 1.5)
       : kind === "sniper" ? rand(2.6, 3.6)
       : kind === "heavy" ? rand(1.4, 2.2)
-      : rand(0.9, 1.7);
+      : rand(0.9, 1.7)) * (skill.aggression > 0.85 ? 0.88 : 1);
+    // magazine: the last round empties the mag — think() ducks to cover & reloads
+    this.magLeft--;
+    if (this.magLeft <= 0) this.startReload();
+    // overwatch marksmen change angle after 2-3 shots so counter-sniping works
+    if (this.archetype === "overwatch" && this.seeing && !blind) {
+      this.shotsFromAngle++;
+      if (this.shotsFromAngle >= this.repositionAfter && dist > 20) this.startReposition(ctx);
+    }
 
-    let chance = cfg.accuracy;
+    let chance = cfg.accuracy * skill.accuracyMult;
     // Damage follows the bot's actual weapon through the 3-tier falloff,
     // scaled down so bot guns stay readable next to tuned player TTKs.
     const wdef = WEAPONS[this.actor.weapon];
@@ -580,21 +1136,27 @@ export class Bot {
       chance = (chance * 1.5 + 0.25) * clamp(1.3 - dist / 16, 0.05, 1);
       damage *= 1.4 * clamp(1.35 - dist / 14, 0.25, 1);
     } else chance *= clamp(1.35 - dist / 48, 0.2, 1.2);
-    if (t.speed > 5.5) chance *= 0.55;
-    else if (t.speed > 1) chance *= 0.75;
+    // velocity lead: skilled bots aim where a mover will be, casual bots eat the penalty
+    const movePen = t.speed > 5.5 ? 0.55 : t.speed > 1 ? 0.75 : 1;
+    chance *= 1 - (1 - movePen) * (1 - skill.leadFactor * 0.7);
     if (t.stance === 1) chance *= 0.85;
     else if (t.stance === 2) chance *= 0.6;
     if (this.partial) chance *= 0.5;
-    chance *= clamp(0.45 + (this.seenFor - cfg.reaction) / 1.6, 0.45, 1);
+    // progressive dial-in: first rounds loose, locked after ~0.45 s of exposure —
+    // punishes standing in the open, rewards fast cover breaks and re-peeks elsewhere
+    const exposure = clamp((this.seenFor - skill.reaction) / 0.45, 0, 1);
+    chance *= 0.55 + 0.62 * exposure;
+    if (blind) chance *= 0.15; // suppressive fire through smoke at the LKP: mostly noise
     // bot-on-bot fights are slower so the match doesn't decide itself
     if (t.bot) {
       chance *= 0.6;
       damage *= 0.55;
     }
-    ctx.shoot(this, t, Math.random() < Math.min(chance, 0.9), damage);
+    const hit = Math.random() < Math.min(chance, 0.92);
+    const head = hit && !blind && Math.random() < skill.headshotPct;
+    ctx.shoot(this, t, hit, damage, head);
   }
 }
-
 /** True when the eye→target segment passes through any live smoke sphere (shrunk 8% for a readable edge). */
 export function segmentBlockedBySmoke(ax: number, ay: number, az: number, bx: number, by: number, bz: number, smokes: readonly { x: number; y: number; z: number; r: number }[]): boolean {
   const abx = bx - ax;

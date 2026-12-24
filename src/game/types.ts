@@ -39,6 +39,9 @@ export interface Flight {
   bz: number;
 }
 
+/** Lobby bot skill tier (host-synced via MatchSetup; persisted in Settings). */
+export type BotDifficulty = "casual" | "tactical" | "veteran";
+
 export interface MatchSetup {
   mode: MatchMode;
   level: number;
@@ -51,6 +54,8 @@ export interface MatchSetup {
   duos?: boolean;
   /** SURGE REDEPLOY variant: 8 s redeploys, no Detention Arena */
   surge?: boolean;
+  /** bot intelligence tier chosen by the host in the lobby (default tactical) */
+  botDifficulty?: BotDifficulty;
 }
 
 /** Events decided by the host and applied by every client (including the host). */
@@ -85,6 +90,7 @@ export type Ev =
   | { k: "downed"; id: number; by?: number }
   | { k: "revived"; id: number }
   | { k: "armorBreak"; id: number; x: number; z: number; by: number }
+  | { k: "plateSfx"; x: number; y: number; z: number }
   | { k: "glassBreak"; i: number; x: number; y: number; z: number; stage?: "cracked" | "broken"; u?: number; v?: number; dir?: V3 }
   | { k: "vehBoom"; v: number; x: number; y: number; z: number; by?: number }
   | { k: "knock"; id: number; x: number; y: number; z: number }
