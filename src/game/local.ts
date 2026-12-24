@@ -4532,12 +4532,12 @@ export class LocalPlayer {
 
   /** 0..1 scope-overlay fade: fades in as the gun comes up, so the reticle never pops */
   get scopeK() {
-    return this.optic.scopeMode === "2d_overlay" ? smooth(clamp((this.aimT - 0.5) / 0.5, 0, 1)) : 0;
+    return this.optic.scopeMode === "2d_overlay" ? smooth(clamp((this.aimT - 0.5) / 0.32, 0, 1)) : 0;
   }
 
   /** fully scoped in: 3D gun + hands hidden behind the 2D scope overlay */
   get scoped() {
-    return this.optic.scopeMode === "2d_overlay" && this.aimT >= 0.82;
+    return this.optic.scopeMode === "2d_overlay" && this.aimT >= 0.72;
   }
 
   /** subtle reticle drift inside the 2D scope lens (px); >=6x glass adds a
@@ -4800,7 +4800,7 @@ export class LocalPlayer {
         cam.y = Math.max(cam.y, world.getHeight(cam.x, cam.z) + 0.2);
       }
       this.view.visible = !scoped && this.landBlend <= 0.25 && !me.downed;
-      me.soldier.root.visible = !scoped && this.landBlend > 0.25;
+      me.soldier.root.visible = !scoped && this.landBlend > 0.45;
     } else if (passenger) {
       // first person from the seat head position; me.pos already rides the
       // lean shift out to the door normal, so rig and camera move together
@@ -4870,7 +4870,8 @@ export class LocalPlayer {
       cam.copy(pivot).addScaledVector(offset, len);
       cam.y = Math.max(cam.y, world.getHeight(cam.x, cam.z) + 0.2);
       this.view.visible = false;
-      me.soldier.root.visible = !me.alive || reach > 1.15;
+      me.soldier.root.visible = !me.alive || reach > 2.4;
+      me.chuteHide = reach <= 2.4;
     }
 
     if (this.shake > 0.001) {

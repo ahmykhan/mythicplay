@@ -111,11 +111,12 @@ check(`all ${builds} legal weapon/optic mounts build (anchors finite, nothing be
   const alt = built.altAnchor!.position;
   const main = built.sightAnchor.position;
   const roll = -Math.PI / 4;
-  const vx = -0.68 * alt.x, vy = 0.68 * alt.y;
-  const liftedY = vx * Math.sin(roll) + vy * Math.cos(roll);
-  const unrolledY = vy;
-  check("canted dot offset on flank, lifts on roll", alt.x > 0.03 && Math.abs(alt.y - main.y) < 0.01 && liftedY > unrolledY + 0.01,
-    `alt=(${alt.x.toFixed(3)},${alt.y.toFixed(3)}) liftedDy=${(liftedY - unrolledY).toFixed(3)}`);
+  // relative view offset of the alt dot vs the main anchor: rolling -45deg
+  // must raise it (the full centring invariant is audited in audit-scope.ts)
+  const vx = -0.68 * (alt.x - main.x), vy = 0.68 * (alt.y - main.y);
+  const liftedDy = (vx * Math.sin(roll) + vy * Math.cos(roll)) - vy;
+  check("canted dot offset on flank, lifts on roll", alt.x > 0.03 && Math.abs(alt.y - main.y) < 0.01 && liftedDy > 0.01,
+    `alt=(${alt.x.toFixed(3)},${alt.y.toFixed(3)}) liftedDy=${liftedDy.toFixed(3)}`);
 }
 
 // 6. flip magnifier: pivot rotation swings the tube down and to the screen-right flank
@@ -145,7 +146,8 @@ check(`all ${builds} legal weapon/optic mounts build (anchors finite, nothing be
 // 8. scope modes: 2d-overlay optics hide the gun; 3d/hybrid stay visible
 check("overlay set = vkl/atherm/avar/ballistic",
   OPTIC_ORDER.filter((id) => OPTICS[id].scopeMode === "2d_overlay").join(",") === "vkl,atherm,avar,ballistic");
-check("avar zoom pair sane (6x->17deg, 11x->9.5deg)", OPTICS.avar.fov === 17 && OPTICS.avar.fovAlt === 9.5 && (OPTICS.avar.lensAlt ?? 99) < OPTICS.avar.lens);
+// both zoom stages are high-power (>=6x): equal 0.44vh-radius glass per spec
+check("avar zoom pair sane (6x->17deg, 11x->9.5deg)", OPTICS.avar.fov === 17 && OPTICS.avar.fovAlt === 9.5 && (OPTICS.avar.lensAlt ?? 99) <= OPTICS.avar.lens);
 
 console.log(failures.length === 0 ? "\nAUDIT-OPTICS PASS" : `\nAUDIT-OPTICS FAIL (${failures.length}): ${failures.join("; ")}`);
 process.exit(failures.length === 0 ? 0 : 1);

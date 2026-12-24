@@ -269,6 +269,8 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
         (() => {
           const def = OPTICS[hud.optic];
           const lens = hud.opticAlt && def.lensAlt ? def.lensAlt : def.lens;
+          const hiPower = def.zoomFactor >= 6;
+          const surround = hiPower ? "rgba(0, 0, 0, 0.97)" : "rgba(8, 10, 14, 0.58)"
           const style = hud.settings.reticleStyle;
           const sway = `translate(calc(-50% + ${hud.scopeSwayX.toFixed(1)}px), calc(-50% + ${hud.scopeSwayY.toFixed(1)}px))`;
           const isThermalScope = hud.thermalOn && def.mode === "thermal";
@@ -277,14 +279,14 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
               className="scope absolute inset-0"
               style={{
                 opacity: hud.scopeK,
-                background: `radial-gradient(circle at 50% 50%, transparent 0, transparent ${lens / 2 - 0.5}vmin, rgba(0, 0, 0, 0.97) ${lens / 2 + 1}vmin, #000 ${lens / 2 + 3.5}vmin)`,
+                background: `radial-gradient(circle at 50% 50%, transparent 0, transparent ${lens / 2 - 0.5}vh, ${surround} ${lens / 2 + 1}vh, ${hiPower ? "#000" : surround} ${lens / 2 + 3.5}vh)`,
               }}
             >
               <div
                 className="scope-lens absolute left-1/2 top-1/2 overflow-hidden rounded-full"
                 style={{
-                  width: `${lens}vmin`,
-                  height: `${lens}vmin`,
+                  width: `${lens}vh`,
+                  height: `${lens}vh`,
                   transform: sway,
                   boxShadow: `inset ${hud.scopeShadowX.toFixed(1)}px ${hud.scopeShadowY.toFixed(1)}px 34px rgba(0,0,0,0.55), inset 0 0 46px rgba(0,0,0,0.35)`,
                 }}
@@ -301,7 +303,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
                   />
                 )}
               </div>
-              <svg className="absolute left-1/2 top-1/2" style={{ transform: sway }} width={`${lens}vmin`} height={`${lens}vmin`} viewBox="0 0 100 100">
+              <svg className="absolute left-1/2 top-1/2" style={{ transform: sway }} width={`${lens}vh`} height={`${lens}vh`} viewBox="0 0 100 100">
                 {style === 3 ? (
                   <g>
                     <circle cx="50" cy="50" r="1.1" fill="#4da3ff" />

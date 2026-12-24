@@ -232,17 +232,17 @@ export const GUN_SIGHTS: Record<WeaponId, { railY: number; iron: V3; opticZ: num
 
 /** Optic dimensions per roster entry (shared by the FP hollow build and the soldier housing). */
 export const OPTIC_TUBES: Record<Exclude<OpticId, "iron">, { r: number; len: number; lift: number }> = {
-  micro: { r: 0.021, len: 0.035, lift: 0.038 },
-  tube: { r: 0.02, len: 0.055, lift: 0.04 },
-  holo: { r: 0.024, len: 0.06, lift: 0.046 },
-  eagle: { r: 0.024, len: 0.11, lift: 0.05 },
-  vkl: { r: 0.027, len: 0.16, lift: 0.055 },
-  canted: { r: 0.026, len: 0.15, lift: 0.055 },
-  flip: { r: 0.024, len: 0.06, lift: 0.046 },
-  htherm: { r: 0.026, len: 0.05, lift: 0.048 },
-  atherm: { r: 0.03, len: 0.17, lift: 0.057 },
-  avar: { r: 0.032, len: 0.21, lift: 0.058 },
-  ballistic: { r: 0.033, len: 0.2, lift: 0.06 },
+  micro: { r: 0.021, len: 0.035, lift: 0.072 },
+  tube: { r: 0.02, len: 0.055, lift: 0.074 },
+  holo: { r: 0.024, len: 0.06, lift: 0.08 },
+  eagle: { r: 0.024, len: 0.11, lift: 0.084 },
+  vkl: { r: 0.027, len: 0.16, lift: 0.089 },
+  canted: { r: 0.026, len: 0.15, lift: 0.089 },
+  flip: { r: 0.024, len: 0.06, lift: 0.08 },
+  htherm: { r: 0.026, len: 0.05, lift: 0.082 },
+  atherm: { r: 0.03, len: 0.17, lift: 0.091 },
+  avar: { r: 0.032, len: 0.21, lift: 0.092 },
+  ballistic: { r: 0.033, len: 0.2, lift: 0.094 },
 };
 
 /** Folded flip-up backup sights lying flush on the rail while an optic is fitted. */
@@ -590,9 +590,11 @@ export function gunGeometry(id: WeaponId, optic: OpticId = "iron", bare = false,
         box(0.14, 0.17, 0.24, saw, [0, -0.185, 0.12]),
         box(0.145, 0.03, 0.245, GUN_DARK, [0, -0.105, 0.12]),
       ]),
-      box(0.02, 0.055, 0.025, GUN_METAL, [0.06, 0.155, 0.18]),
-      box(0.02, 0.055, 0.025, GUN_METAL, [-0.06, 0.155, 0.18]),
-      box(0.16, 0.02, 0.03, GUN_METAL, [0, 0.185, 0.18]),
+      ...(irons ? [
+        box(0.02, 0.055, 0.025, GUN_METAL, [0.06, 0.155, 0.18]),
+        box(0.02, 0.055, 0.025, GUN_METAL, [-0.06, 0.155, 0.18]),
+        box(0.16, 0.02, 0.03, GUN_METAL, [0, 0.185, 0.18]),
+      ] : []),
       box(0.018, 0.11, 0.025, GUN_METAL, [0.055, -0.13, 0.42], [0.5, 0, 0.25]),
       box(0.018, 0.11, 0.025, GUN_METAL, [-0.055, -0.13, 0.42], [0.5, 0, -0.25]),
       box(0.05, 0.13, 0.06, GUN_DARK, [0, -0.12, -0.08], [0.3, 0, 0]),
