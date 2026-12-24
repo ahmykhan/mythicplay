@@ -309,6 +309,29 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
                     <circle cx="50" cy="50" r="1.1" fill="#4da3ff" />
                     <circle cx="50" cy="50" r="2.4" fill="none" stroke="rgba(77,163,255,0.5)" strokeWidth="0.25" />
                   </g>
+                ) : def.retKind === "chevron" && style === 0 ? (
+                  <g>
+                    <path d="M34 30 L50 47 L66 30" fill="none" stroke="#e8402f" strokeWidth="1.7" />
+                    <line x1="50" y1="47" x2="50" y2="54" stroke="#e8402f" strokeWidth="1.2" />
+                    <circle cx="50" cy="57" r="1.1" fill="#e8402f" />
+                    <g stroke="rgba(0,0,0,0.85)" strokeWidth="0.35">
+                      <line x1="50" y1="66" x2="50" y2="100" />
+                      <line x1="50" y1="0" x2="50" y2="14" />
+                      <line x1="0" y1="57" x2="30" y2="57" />
+                      <line x1="70" y1="57" x2="100" y2="57" />
+                    </g>
+                  </g>
+                ) : def.retKind === "holo" && style === 0 ? (
+                  <g fill="none" stroke="#e8402f">
+                    <circle cx="50" cy="50" r="15" strokeWidth="1.1" />
+                    <circle cx="50" cy="50" r="1.3" fill="#e8402f" stroke="none" />
+                    <g strokeWidth="0.8">
+                      <line x1="50" y1="29" x2="50" y2="35" />
+                      <line x1="50" y1="65" x2="50" y2="71" />
+                      <line x1="29" y1="50" x2="35" y2="50" />
+                      <line x1="65" y1="50" x2="71" y2="50" />
+                    </g>
+                  </g>
                 ) : def.retKind === "tpost" && style === 0 ? (
                   <g>
                     <g stroke="rgba(0,0,0,0.9)" strokeWidth="2.4">

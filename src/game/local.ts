@@ -4443,14 +4443,27 @@ export class LocalPlayer {
     return this.optics[id];
   }
 
+  /** magnified modes that render the clean 2D sight picture: dedicated
+   *  overlay scopes always; canted only on its 4x main tube; flip only
+   *  when the magnifier is engaged. (Looking down a long 3D tube from eye
+   *  relief shows mostly dark tube interior — the reported "not a proper
+   *  scope" Eagle picture.) */
+  private get overlayActive() {
+    const o = this.optic;
+    if (o.scopeMode === "2d_overlay") return true;
+    if (o.mode === "canted") return !this.cantOn;
+    if (o.mode === "flip") return this.flipOn;
+    return false;
+  }
+
   /** 0..1 scope-overlay fade: fades in as the gun comes up, so the reticle never pops */
   get scopeK() {
-    return this.optic.scopeMode === "2d_overlay" ? smooth(clamp((this.aimT - 0.5) / 0.32, 0, 1)) : 0;
+    return this.overlayActive ? smooth(clamp((this.aimT - 0.5) / 0.32, 0, 1)) : 0;
   }
 
   /** fully scoped in: 3D gun + hands hidden behind the 2D scope overlay */
   get scoped() {
-    return this.optic.scopeMode === "2d_overlay" && this.aimT >= 0.72;
+    return this.overlayActive && this.aimT >= 0.72;
   }
 
   /** subtle reticle drift inside the 2D scope lens (px); >=6x glass adds a
