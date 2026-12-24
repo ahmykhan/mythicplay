@@ -475,6 +475,7 @@ function buildBalloon(world: World, out: ZipAnchor[], bx: number, baseY: number,
  * fy(2)+0.25, warehouse top+0.25 where top = base+8.5.
  */
 export function buildZiplines(world: World): ZipAnchor[] {
+  if (world.mapId === "krasnov_valley") return buildKrasnovZiplines(world);
   const out: ZipAnchor[] = [];
   const gh = (x: number, z: number) => world.getHeight(x, z);
 
@@ -511,5 +512,44 @@ export function buildZiplines(world: World): ZipAnchor[] {
   buildBalloon(world, out, 168, gh(168, 152), 152, 1.2, 2); // THE RUINS, open ground west of the tower shell
   world.balloons.push({ hp: BALLOON_HP, ready: true, readyAt: 0 });
 
+  return out;
+}
+
+/** Krasnov Valley traversal: tower/dam/stadium ascenders, crane + roof ziplines
+ *  ziplines and five redeploy balloons for the long crossings. */
+function buildKrasnovZiplines(world: World): ZipAnchor[] {
+  const out: ZipAnchor[] = [];
+  const gh = (x: number, z: number) => world.getHeight(x, z);
+
+  /* --- vertical roof ascenders --- */
+  // Central Plaza towers (facades face +z; roofs at base+0.15+floors*3.4)
+  const tower = (x: number, floors: number) => gh(x, -6) + 0.15 + floors * 3.4;
+  buildAscender(world, out, -44, 3.55, gh(-44, 3.55), tower(-44, 8), 0, 1); // T1 (8f) south face
+  buildAscender(world, out, -12, 3.55, gh(-12, 3.55), tower(-12, 7), 0, 1); // T2 (7f) south face
+  buildAscender(world, out, 20, 3.55, gh(20, 3.55), tower(20, 8), 0, 1); // T3 (8f) south face
+  // Hydro Dam: plunge basin -> crest road, up the east pier south face
+  buildAscender(world, out, 30, -422.95, gh(30, -422.95), 34.1, 0, 1);
+  // Stadium rim ascenders (south + east outer walls up to the rim walkway)
+  const stadBase = gh(210, -150);
+  buildAscender(world, out, 204, -182.6, gh(204, -182.6), stadBase + 7.0, 0, -1);
+  buildAscender(world, out, 242.6, -156, gh(242.6, -156), stadBase + 7.0, 1, 0);
+  // Mega Depot megastore roof (north wall), Garrison HQ roof, Promenade shop roof
+  buildAscender(world, out, 370, 20.45, gh(370, 20.45), gh(366, 42) + 9.2, 0, -1);
+  buildAscender(world, out, -359, -322.95, gh(-359, -322.95), gh(-359, -329) + 6.75, 0, 1);
+  buildAscender(world, out, 229, 338.95, gh(229, 338.95), gh(229, 344) + 10.4, 0, -1);
+
+  /* --- horizontal / sloped ziplines --- */
+  buildZip(world, out, { x: -8, y: tower(-12, 7), z: 0 }, 3.0, { x: -8, y: gh(-8, 34), z: 34 }, 3.2); // Plaza T2 roof -> fountain square
+  buildZip(world, out, { x: -70, y: 34.1, z: -428 }, 2.4, { x: -38, y: gh(-38, -392), z: -392 }, 3.0); // Dam crest -> east terrace
+  buildZip(world, out, { x: 210, y: stadBase + 7.0, z: -181 }, 2.6, { x: 292, y: gh(292, -72), z: -72 }, 3.4); // Stadium rim -> east meadow
+  buildZip(world, out, { x: 255, y: gh(255, 445) + 23, z: 453 }, 2.2, { x: 285, y: gh(285, 449) + 23, z: 457 }, 2.2); // Port crane 1 -> 2
+  buildZip(world, out, { x: 285, y: gh(285, 449) + 23, z: 457 }, 2.2, { x: 315, y: gh(315, 445) + 23, z: 453 }, 2.2); // Port crane 2 -> 3
+
+  /* --- redeploy balloons (6 pads from the map def) --- */
+  world.balloons = [];
+  for (const spot of world.def.balloonSpots ?? []) {
+    buildBalloon(world, out, spot.x, gh(spot.x, spot.z), spot.z, spot.yaw, world.balloons.length);
+    world.balloons.push({ hp: BALLOON_HP, ready: true, readyAt: 0 });
+  }
   return out;
 }

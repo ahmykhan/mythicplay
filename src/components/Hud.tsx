@@ -1126,13 +1126,6 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
         </div>
       )}
 
-      {hud.arenaText && (
-        <div className="pointer-events-none absolute inset-x-0 top-[24%] text-center">
-          <div className="text-shadow font-display text-8xl tracking-widest text-amber-400">{hud.arenaText}</div>
-          {hud.arenaText === "FIGHT!" && <div className="mt-1 text-sm font-bold tracking-[0.3em] text-amber-200/90">DETENTION ARENA</div>}
-        </div>
-      )}
-
       {hud.fadeK > 0.01 && (
         <div className="pointer-events-none absolute inset-0 bg-black" style={{ opacity: hud.fadeK }} />
       )}

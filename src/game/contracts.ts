@@ -39,14 +39,29 @@ export interface PoiLike {
   r: number;
 }
 
-/** 8 amber radio spots: one near each POI (the summit pad is skipped). */
-export function contractRadioSpots(pois: PoiLike[]): { x: number; z: number }[] {
-  const usable = pois.filter((p) => p.name !== "OVERLOOK RIDGE").slice(0, 8);
-  return usable.map((p, i) => {
-    const a = i * 2.39996 + 0.7; // golden-angle-ish scatter so radios ring each POI differently
-    const d = Math.min(18, p.r * 0.55 + 6);
-    return { x: p.x + Math.cos(a) * d, z: p.z + Math.sin(a) * d };
-  });
+/**
+ * Contract radio spots near POIs (the summit pad is skipped). The default
+ * Sector 04 layout uses the first 8 POIs; larger maps pass a higher count to
+ * ring every POI (later laps sit a little further out).
+ */
+export function contractRadioSpots(pois: PoiLike[], count = 8): { x: number; z: number }[] {
+  const usable = pois.filter((p) => p.name !== "OVERLOOK RIDGE");
+  if (count === 8) {
+    return usable.slice(0, 8).map((p, i) => {
+      const a = i * 2.39996 + 0.7; // golden-angle-ish scatter so radios ring each POI differently
+      const d = Math.min(18, p.r * 0.55 + 6);
+      return { x: p.x + Math.cos(a) * d, z: p.z + Math.sin(a) * d };
+    });
+  }
+  const out: { x: number; z: number }[] = [];
+  for (let i = 0; i < count; i++) {
+    const p = usable[i % usable.length];
+    const lap = Math.floor(i / usable.length);
+    const a = i * 2.39996 + 0.7;
+    const d = Math.min(18, p.r * 0.55 + 6) + lap * 7;
+    out.push({ x: p.x + Math.cos(a) * d, z: p.z + Math.sin(a) * d });
+  }
+  return out;
 }
 
 /**

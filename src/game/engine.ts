@@ -30,10 +30,8 @@ import { Pickups } from "./pickups";
 import { BUY_LOCAL, FLATBED_CRATE_LOCAL, TRAIN_SPEED, TrainRig, fromCarLocal, trainNearCrossing, type RailFrame } from "./train";
 import { Grenades, Knives } from "./props";
 import { DISABLED_FRAC, VEHICLE_SPOTS, spawnVehicle, type Vehicle } from "./vehicles";
+import { mapDef, isMapId, type MapId } from "./mapDef";
 import { Soldier } from "./soldier";
-import {
-  ARENA_BASE_X, ARENA_STRIDE, DUEL_COUNTDOWN, DetentionArena, arenaGate, clampToArena,
-} from "./detentionArena";
 import { createStore, type FeedEntry, type FriendStatus, type HudState, type Phase, type PopItem, type PopKind, type Results, type Settings, type Store, type Toast } from "./store";
 import type { ActorSeed, Ev, FriendPresenceState, LobbyPlayer, MatchMode, Nade, MatchSetup, NetMsg, Req, Snapshot, TacticalId } from "./types";
 import { damp, clamp, lerp, mulberry32, wrapAngle } from "./utils";
@@ -122,15 +120,16 @@ export class Game {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.PerspectiveCamera(62, 1, 0.05, 2200);
-  private readonly world: World;
+  private world: World;
   private readonly effects: Effects;
   private readonly thermal: ThermalPass;
   private readonly zone: Zone;
   private readonly pickups: Pickups;
   private readonly grenades: Grenades;
   private readonly knives: Knives;
-  private readonly vehicles: Vehicle[];
-  private readonly trainRig: TrainRig;
+  private vehicles: Vehicle[];
+  private vehicleSpots: typeof VEHICLE_SPOTS = VEHICLE_SPOTS;
+  private trainRig: TrainRig;
   private readonly trainFrameTmp: RailFrame = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 };
   private tmpV: THREE.Vector3 | null = null;
   private readonly trainBuyPt = { x: 0, y: 0, z: 0 };
@@ -215,15 +214,7 @@ export class Game {
   private readonly scanRight = new THREE.Vector3();
   private themeExposure = 1.2;
   private lastCanvasFilter = "";
-  /** 1v1 Detention Arena cage instances (one per duel slot, built lazily) */
-  private readonly cagePool: DetentionArena[] = [];
-  /** which cage the LOCAL player is duelling in, if any */
-  private myDuel: { idx: number; botId: number; startAtWall: number; name: string } | null = null;
-  /** full-screen fade animation for arena transitions (0..1 via fadeK) */
-  private fadeAnim: { t: number; dur: number } | null = null;
   private fadeK = 0;
-  /** gate buzzer already sounded for the current duel */
-  private duelBuzzed = false;
   private surgeBannerDone = false;
   private outside = false;
   private readonly stepDist = new Map<number, number>();
@@ -268,7 +259,7 @@ export class Game {
     const profile = this.accounts.restore();
     this.store = createStore<HudState>({
       phase: profile ? "menu" : "auth", touch, settings, profile, persistent: this.accounts.persistent,
-      online: "off", busy: false, roomCode: "", lobby: [], myId: 0, lobbyMode: "ffa", botCount: 10, ping: 0,
+      online: "off", busy: false, roomCode: "", lobby: [], myId: 0, lobbyMode: "ffa", botCount: 10, mapId: "sector04", ping: 0,
       voiceOn: false, voiceError: null, voiceChannel: "all", voiceTalking: false, voicePeers: [],
       friends: [], friendsBusy: false, friendInvite: null, joinCode: roomCodeFromUrl(),
       mode: "campaign", level: 1, themeName: "", score: 0, kills: 0, alive: 0, teamsAlive: 0, health: 100, armor: 0, armorAbs: 0, plateFlash: 0, uavActive: false, stimActive: false, stims: 0, uavCharges: 0, cash: 0, gasMask: 0, hasSelfRevive: false, counterActive: false, strikeHeld: 0, streak: null, binocState: "none", banner: null, radarJammed: false, droneActive: false, loadoutPicker: false, nearLoadoutCrate: false, strikeCd: 0, binoc: false, binocDist: 0, contractKind: "", contractT: 0, contractBars: 0, contractProg: -1, buyNear: -1, advancedUav: false, uavStack: 0, trophies: 1, perk1: "", perk2: "", perk3: "", fieldKind: "silent", fieldFrac: 1, silentT: 0, scannerBat: 1, nearCrate: false, scannerUp: false, buyOpen: false, buyStation: "", duos: false, redeployReady: false, respawnIn: -1, stamina: 1, armorBreakAt: 0, inGas: false, helmet: false,
@@ -276,7 +267,7 @@ export class Game {
       aiming: false, stance: 0, lean: 0, air: GROUND, altitude: 0, canJump: false, chuteReady: false, vehicle: null, vehiclePrompt: null, speed: 0,
       sliding: false, sprintLock: false, buyPrompt: false,
       doorPrompt: null, cratePrompt: null, trainPrompt: null, zipPrompt: null, groundWep: null, loadout: this.loadout, stateName: "idle",
-      plates: 0, plating: -1, downed: -1, bleedFrac: 0, lowHp: 0, chutePrompt: false, arenaText: "", fadeK: 0, selfRevive: -1, reviving: false, invOpen: false, team: [],
+      plates: 0, plating: -1, downed: -1, bleedFrac: 0, lowHp: 0, chutePrompt: false, fadeK: 0, selfRevive: -1, reviving: false, invOpen: false, team: [],
       zoneLabel: "", zoneWarn: false, outside: false, location: "", mapOpen: false, needsClick: false, dying: false, spectating: null,
       feed: [], toast: null, marker: null, sense: { left: 0, right: 0, bottom: 0 }, pop: [], results: null, menuOpen: false, sandboxGuns: this.sandboxGuns,
     });
@@ -371,7 +362,7 @@ export class Game {
       if (this.local) this.local.shake = Math.max(this.local.shake, clamp(1 - d / 42, 0, 0.7));
     };
     // Tactical Contracts: 8 amber radios across the POIs + the intel uplink terminal
-    for (const spot of contractRadioSpots(this.world.pois)) {
+    for (const spot of contractRadioSpots(this.world.pois, this.world.def.contractRadios ?? 8)) {
       const radio = createContractRadio();
       radio.group.position.set(spot.x, this.world.getHeight(spot.x, spot.z), spot.z);
       radio.group.rotation.y = Math.random() * Math.PI * 2;
@@ -773,7 +764,7 @@ export class Game {
     this.uplink.group.visible = false;
     this.effects.clear();
     this.zone.hide();
-    this.vehicles.forEach((v, i) => v.reset(VEHICLE_SPOTS[i].x, VEHICLE_SPOTS[i].z, VEHICLE_SPOTS[i].yaw));
+    this.vehicles.forEach((v, i) => v.reset(this.vehicleSpots[i].x, this.vehicleSpots[i].z, this.vehicleSpots[i].yaw));
     this.planeMesh.visible = false;
     this.tagEls.forEach((el) => el.remove());
     this.tagEls.clear();
@@ -786,12 +777,8 @@ export class Game {
     this.buyOpen = false;
     this.buyStationIdx = -1;
     this.respawnDeadline = -1;
-    this.myDuel = null;
-    this.duelBuzzed = false;
-    this.fadeAnim = null;
     this.fadeK = 0;
     this.surgeBannerDone = false;
-    for (const c of this.cagePool) c.reset();
     this.renderer.domElement.style.filter = "";
     this.lastCanvasFilter = "";
     this.senseLevel.left = this.senseLevel.right = this.senseLevel.bottom = 0;
@@ -841,6 +828,9 @@ export class Game {
   }
 
   private buildSetup(mode: MatchMode, level: number, players: LobbyPlayer[], bots: number): MatchSetup {
+    // campaign always runs on Sector 04; online matches use the lobby pick
+    const mapId: MapId = mode === "campaign" ? "sector04" : isMapId(this.store.get().mapId) ? this.store.get().mapId : "sector04";
+    const mDef = mapDef(mapId);
     const seed = (Math.random() * 2 ** 31) | 0;
     const rng = mulberry32(seed);
     const cfg = mode === "campaign" ? getLevel(level) : getOnlineConfig();
@@ -868,25 +858,8 @@ export class Game {
       const id = players.length + roster.length;
       actors.push({ id, name: "Buddy", team: 0, kind: "grunt", bot: true, peer: -1 });
     }
-    // Hidden Detention Arena reserves (standard BR only): duel rivals are
-    // drafted from these so the island roster is never short a fighter.
-    if (mode === "campaign" && this.store.get().settings.variant !== "surge") {
-      const base = players.length + roster.length;
-      const reserveNames = ["Custodian", "Gatekeeper", "Warden"];
-      for (let i = 0; i < 3; i++) {
-        actors.push({
-          id: base + i,
-          name: reserveNames[i],
-          team: 1000 + base + i,
-          kind: "grunt",
-          bot: true,
-          peer: -1,
-          reserve: true,
-        });
-      }
-    }
     return {
-      mode, level, seed, actors, path: makeFlight(rng),
+      mapId, mode, level, seed, actors, path: makeFlight(rng, mDef.flight),
       resurgence: this.store.get().settings.resurgence ?? false,
       surge: this.store.get().settings.variant === "surge",
       duos: mode === "campaign" && brMode === "duos",
@@ -894,7 +867,42 @@ export class Game {
     };
   }
 
+  /**
+   * Load the requested map if it is not the active one. Disposes the old
+   * world's GPU geometries/materials plus the train rig and vehicle meshes,
+   * then rebuilds every world-bound system (train, pickups, grenades/knives
+   * world refs, zone phases/POIs, vehicles) on the new map. Runs at the top
+   * of launch(), before clearMatch(), so a match never touches a stale world.
+   */
+  private ensureMap(mapId: MapId) {
+    if (this.world.mapId === mapId) return;
+    const def = mapDef(mapId);
+    for (const v of this.vehicles) {
+      this.scene.remove(v.mesh);
+      this.disposeGroup(v.mesh);
+    }
+    this.vehicles = [];
+    for (const g of this.trainRig.groups) {
+      this.scene.remove(g);
+      this.disposeGroup(g);
+    }
+    this.world.dispose(this.scene);
+    this.world = new World(this.scene, mapId);
+    this.trainRig = new TrainRig(this.world.railPath, this.scene);
+    this.world.trainSimRef = this.trainRig.sim;
+    (this.grenades as unknown as { world: World }).world = this.world;
+    (this.knives as unknown as { world: World }).world = this.world;
+    this.pickups.rebuild(this.world, def.buyStations ?? BUY_STATIONS);
+    this.pickups.addTrainCrate();
+    this.zone.setPhases(def.zonePhases);
+    this.zone.setPois(this.world.pois);
+    this.vehicleSpots = (def.vehicleSpots ?? VEHICLE_SPOTS) as typeof VEHICLE_SPOTS;
+    this.vehicles = this.vehicleSpots.map((sp) => spawnVehicle(this.scene, this.world, sp.kind, sp.x, sp.z, sp.yaw));
+    this.store.set({ mapId });
+  }
+
   private launch(setup: MatchSetup) {
+    this.ensureMap(isMapId(setup.mapId) ? setup.mapId : this.world.mapId);
     this.audio.unlock();
     // voice teams come from the setup; sync again once this.setup is assigned below
     this.clearMatch();
@@ -920,16 +928,7 @@ export class Game {
     this.infil.reset(this.store.get().settings.quickDrop ?? false);
     this.actors = setup.actors.map((seed) => {
       const actor = new Actor(seed, seed.bot ? pickBotWeapon(seed.kind as EnemyKind) : "rifle");
-      if (seed.reserve) {
-        // Detention Arena reserve: hidden until a duel drafts it
-        actor.arenaReserve = true;
-        actor.alive = false;
-        actor.lifeState = "eliminated";
-        actor.air = PLANE;
-        actor.pos.set(2200, -100, 2200);
-      } else {
-        planeAt(setup.path, 0, actor.pos);
-      }
+      planeAt(setup.path, 0, actor.pos);
       this.scene.add(actor.soldier.root, actor.chute, actor.trail);
       actor.soldier.root.visible = false;
       return actor;
@@ -1100,9 +1099,15 @@ export class Game {
     this.announce("DISCONNECTED", reason, "warn");
   }
 
-  setLobby(partial: { mode?: MatchMode; bots?: number }) {
+  setLobby(partial: { mode?: MatchMode; bots?: number; map?: MapId }) {
     const s = this.store.get();
-    this.store.set({ lobbyMode: partial.mode ?? s.lobbyMode, botCount: partial.bots ?? s.botCount });
+    const mapId = partial.map && this.host ? partial.map : s.mapId;
+    let botCount = partial.bots ?? s.botCount;
+    if (partial.map && this.host && partial.map !== s.mapId) {
+      const defBot = mapDef(mapId).botDefault;
+      if (botCount < defBot) botCount = defBot;
+    }
+    this.store.set({ lobbyMode: partial.mode ?? s.lobbyMode, botCount, mapId });
     this.syncLobby();
   }
 
@@ -1110,7 +1115,7 @@ export class Game {
     if (!this.host) return;
     const { lobbyMode, botCount } = this.store.get();
     this.store.set({ lobby: [...this.lobby] });
-    this.host.broadcast({ t: "lobby", players: this.lobby, mode: lobbyMode, bots: botCount });
+    this.host.broadcast({ t: "lobby", players: this.lobby, mode: lobbyMode, bots: botCount, mapId: this.store.get().mapId });
     this.syncVoiceRoster();
   }
 
@@ -1184,7 +1189,10 @@ export class Game {
         break;
       case "lobby":
         this.lobby = msg.players;
-        this.store.set({ lobby: msg.players, lobbyMode: msg.mode, botCount: msg.bots });
+        this.store.set({
+          lobby: msg.players, lobbyMode: msg.mode, botCount: msg.bots,
+          mapId: isMapId(msg.mapId) ? msg.mapId : "sector04",
+        });
         this.syncVoiceRoster();
         break;
       case "start":
@@ -1452,17 +1460,17 @@ export class Game {
   private nearBuyStation(maxR = 2.6, only = -1): number {
     const me = this.local?.me;
     if (!me || !me.alive || me.downed || me.air !== GROUND || me.veh >= 0) return -1;
-    // mobile buy station in the moving boxcar: sentinel index BUY_STATIONS.length
-    if (only < 0 || only === BUY_STATIONS.length) {
+    // mobile buy station in the moving boxcar: sentinel index stations.length
+    if (only < 0 || only === this.pickups.stations.length) {
       this.trainRig.carPoint(BUY_LOCAL.car, BUY_LOCAL.x, BUY_LOCAL.y + 0.5, BUY_LOCAL.z, this.trainBuyPt);
       if (Math.hypot(this.trainBuyPt.x - me.pos.x, this.trainBuyPt.z - me.pos.z) < Math.max(maxR, 3.2) &&
-        Math.abs(me.pos.y - this.trainBuyPt.y) < 3.5) return BUY_STATIONS.length;
+        Math.abs(me.pos.y - this.trainBuyPt.y) < 3.5) return this.pickups.stations.length;
     }
-    if (only >= BUY_STATIONS.length) return -1;
+    if (only >= this.pickups.stations.length) return -1;
     const from = only >= 0 ? only : 0;
-    const to = only >= 0 ? only + 1 : BUY_STATIONS.length;
+    const to = only >= 0 ? only + 1 : this.pickups.stations.length;
     for (let i = from; i < to; i++) {
-      const s = BUY_STATIONS[i];
+      const s = this.pickups.stations[i];
       if (Math.hypot(s.x - me.pos.x, s.z - me.pos.z) < maxR && Math.abs(me.pos.y - this.world.getHeight(s.x, s.z)) < 3) return i;
     }
     return -1;
@@ -1477,7 +1485,7 @@ export class Game {
     } else if (!this.store.get().touch) {
       this.input.requestLock();
     }
-    this.store.set({ buyOpen: open, buyStation: open && idx >= 0 ? (BUY_STATIONS[idx]?.name ?? "FREIGHT TRAIN") : "" });
+    this.store.set({ buyOpen: open, buyStation: open && idx >= 0 ? (this.pickups.stations[idx]?.name ?? "FREIGHT TRAIN") : "" });
   }
 
   private setLoadoutPicker(open: boolean) {
@@ -1800,6 +1808,17 @@ export class Game {
         }
         break;
       }
+      case "barrelBoom": {
+        // host-confirmed fuel barrel cook-off (the shooter's client predicted it)
+        const wb = this.world.explosiveBarrels[e.i];
+        if (wb) wb.alive = false;
+        this.world.hideBarrel(e.i);
+        const bp = new THREE.Vector3(e.x, e.y, e.z);
+        this.effects.fireball(bp);
+        const bd = bp.distanceTo(this.camera.position);
+        this.audio.boom(clamp(1 - bd / 130, 0.08, 1), this.panTo(e.x, e.z));
+        break;
+      }
       case "glassBreak": {
         // shooter's client already staged + sounded it locally; others apply here
         const pane = this.world.glass[e.i];
@@ -2047,52 +2066,6 @@ export class Game {
           this.hudTimer = 0;
         }
         break;
-      case "arenaStart": {
-        const cage = this.cagePool[e.idx] ??= new DetentionArena(this.scene, e.idx);
-        cage.reset();
-        cage.setFlagVisible(false);
-        if (me && e.id === me.id) {
-          const rival = this.actors[e.bot];
-          this.myDuel = { idx: e.idx, botId: e.bot, startAtWall: this.mt + DUEL_COUNTDOWN, name: rival?.name ?? "RIVAL" };
-          this.fadeAnim = { t: 0, dur: 0.75 };
-          this.duelBuzzed = false;
-          this.local?.teleportReset(e.x, 0, e.z, e.yaw);
-          this.local?.setDuelLoadout(e.weapon, e.nade);
-          this.announce(
-            "CAPTURED — WIN 1v1 TO REDEPLOY",
-            `${WEAPONS[e.weapon].name} duel vs ${rival?.name ?? "RIVAL"} · ${e.nade === "frag" ? "FRAG" : "FLASHBANG"} · no plates`,
-            "warn",
-          );
-          this.hudTimer = 0;
-        }
-        break;
-      }
-      case "arenaFlag": {
-        const idx = clamp(Math.round((e.x - ARENA_BASE_X) / ARENA_STRIDE), 0, 2);
-        const cage = this.cagePool[idx] ??= new DetentionArena(this.scene, idx);
-        cage.setFlagVisible(true);
-        if (this.myDuel?.idx === idx) {
-          this.announce("OVERTIME — TAKE THE FLAG", "Stand in the ring 3s, or drop your rival", "warn");
-          this.hudTimer = 0;
-        }
-        break;
-      }
-      case "arenaEnd": {
-        const cageIdx = this.myDuel?.idx ?? 0;
-        this.cagePool[cageIdx]?.reset();
-        if (me && e.id === me.id) {
-          this.myDuel = null;
-          if (e.win) {
-            this.fadeAnim = { t: 0, dur: 0.9 };
-            this.local?.teleportReset(e.x ?? me.pos.x, e.y ?? 112, e.z ?? me.pos.z);
-            if (!this.match) me.cash += 1500; // host already paid the actor directly
-            this.audio.arenaWin();
-            this.announce("VICTORY — REDEPLOYING", "+$1,500 · 2 plates", "good");
-          }
-          this.hudTimer = 0;
-        }
-        break;
-      }
       case "contractPaid":
         if (me && e.id === me.id) {
           const txt = this.local!.contractPaid(e.amt, e.plates);
@@ -2419,14 +2392,10 @@ export class Game {
         this.resultsIn = -1;
         this.announce("ELIMINATED", `Spectating ${mate.name}`, "warn");
       } else {
-        // a duel rival is despawned the moment you lose — spectating it
-        // would orbit an empty cage, so fall back to your own corpse
-        if (this.local) this.local.spectateId = killer && !killer.arenaReserve ? killer.id : -1;
+        if (this.local) this.local.spectateId = killer ? killer.id : -1;
         this.resultsIn = willRespawn ? -1 : 2.6;
-        const arenaClosed =
-          !this.setup?.surge && this.store.get().settings.variant !== "surge" && this.zone.phaseIndex > 2;
         this.announce(
-          arenaClosed ? "DETENTION ARENA CLOSED" : "ELIMINATED",
+          "ELIMINATED",
           surge
             ? "SURGE REDEPLOY — back in 8s"
             : willRespawn
@@ -2811,8 +2780,6 @@ export class Game {
       }
       if (burns.length === 0) this.audio.thermiteBed("th0", 0);
     }
-    // Detention Arena upkeep: cage anim, gate timing, countdown pin, fade arc
-    for (const c of this.cagePool) c.update(dt, this.mt);
     // canvas grade: downed desaturation wins over the visual preset
     const flt = local?.me.downed
       ? "saturate(0.32) contrast(1.08)"
@@ -2825,32 +2792,6 @@ export class Game {
     }
     this.senseScan(dt);
     if (local && local.me.air !== PLANE) this.audio.warAmbience(dt);
-    if (this.myDuel && local) {
-      const started = this.mt >= this.myDuel.startAtWall;
-      if (started && !this.duelBuzzed) {
-        this.duelBuzzed = true;
-        this.audio.arenaBuzzer();
-      }
-      this.cagePool[this.myDuel.idx]?.setGatesOpen(started);
-      if (!started) {
-        const g = arenaGate(this.myDuel.idx, "a");
-        local.pinPosition(g.x, 0, g.z, g.yaw);
-      } else {
-        clampToArena(local.me.pos, this.myDuel.idx);
-        local.me.pos.y = 0;
-      }
-    }
-    if (this.fadeAnim) {
-      const fa = this.fadeAnim;
-      fa.t += dt;
-      const t = fa.t / fa.dur;
-      this.fadeK = t < 0.3 ? t / 0.3 : t < 0.65 ? 1 : Math.max(0, 1 - (t - 0.65) / 0.35);
-      if (t >= 1) {
-        this.fadeAnim = null;
-        this.fadeK = 0;
-      }
-      this.hudTimer = 0;
-    }
     // SURGE REDEPLOY switches off for the last stand (Circle 4)
     if (this.setup?.surge && !this.surgeBannerDone && this.zone.phaseIndex >= 3) {
       this.surgeBannerDone = true;
@@ -3184,7 +3125,7 @@ export class Game {
       aliveCount: this.actors.filter((a) => a.alive).length,
       uavPhase: local.uavActive ? (this.mt % 2.5) / 2.5 : -1,
       foes: uavFoes,
-      stations: BUY_STATIONS,
+      stations: this.pickups.stations,
       radios: this.radios,
       contractTarget:
         this.contract?.kind === "bounty" && this.actors[this.contract.targetId]
@@ -3602,7 +3543,7 @@ export class Game {
       uavStack: local.uavStack,
       trophies: local.trophies,
       buyOpen: this.buyOpen,
-      buyStation: this.buyOpen && this.buyStationIdx >= 0 ? BUY_STATIONS[this.buyStationIdx].name : "",
+      buyStation: this.buyOpen && this.buyStationIdx >= 0 ? this.pickups.stations[this.buyStationIdx].name : "",
       duos: !!this.setup.duos,
       redeployReady: !!this.setup.duos && this.actors.some((a) => a !== me && a.teamId === me.teamId && !a.alive),
       respawnIn: !me.alive && this.respawnDeadline > 0 ? Math.max(0, Math.ceil(this.respawnDeadline - this.mt)) : -1,
@@ -3670,15 +3611,6 @@ export class Game {
       plating: local.plateProgress,
       downed: me.downed ? Math.ceil(me.bleed) : -1,
       bleedFrac: me.downed ? clamp(me.bleed / (me.hasSelfRevive ? 18 : 45), 0, 1) : 0,
-      arenaText: !this.myDuel
-        ? ""
-        : this.mt < this.myDuel.startAtWall - 2.05
-          ? `${Math.ceil(this.myDuel.startAtWall - this.mt)}…`
-          : this.mt < this.myDuel.startAtWall
-            ? "1…"
-            : this.mt < this.myDuel.startAtWall + 0.9
-              ? "FIGHT!"
-              : "",
       fadeK: this.fadeK,
       sense: { left: this.senseLevel.left, right: this.senseLevel.right, bottom: this.senseLevel.bottom },
       selfRevive: local.selfReviveProgress,

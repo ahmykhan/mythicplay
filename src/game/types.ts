@@ -1,4 +1,4 @@
-import type { BuyItemId, WeaponId } from "./config";
+import type { BuyItemId } from "./config";
 import type { LootType, SoldierKind } from "./models";
 
 export type V3 = [number, number, number];
@@ -24,8 +24,6 @@ export interface ActorSeed {
   bot: boolean;
   /** lobby player id, -1 for bots */
   peer: number;
-  /** hidden Detention Arena reserve bot (never drops with the lobby) */
-  reserve?: boolean;
   /** 3-slot perk package ids (slot1, slot2, slot3) for human fighters */
   perks?: string[];
   /** starting Field Upgrade kind: "silent" | "pod" | "crate" */
@@ -37,12 +35,18 @@ export interface Flight {
   az: number;
   bx: number;
   bz: number;
+  /** per-map plane profile (absent = Sector 04 defaults) */
+  speed?: number;
+  altitude?: number;
+  island?: number;
 }
 
 /** Lobby bot skill tier (host-synced via MatchSetup; persisted in Settings). */
 export type BotDifficulty = "casual" | "tactical" | "veteran";
 
 export interface MatchSetup {
+  /** which map the whole room loads (absent = Sector 04) */
+  mapId?: import("./mapDef").MapId;
   mode: MatchMode;
   level: number;
   seed: number;
@@ -52,7 +56,7 @@ export interface MatchSetup {
   resurgence?: boolean;
   /** campaign duos format (enables Squadmate Redeploy) */
   duos?: boolean;
-  /** SURGE REDEPLOY variant: 8 s redeploys, no Detention Arena */
+  /** SURGE REDEPLOY variant: 8 s redeploys */
   surge?: boolean;
   /** bot intelligence tier chosen by the host in the lobby (default tactical) */
   botDifficulty?: BotDifficulty;
@@ -105,9 +109,6 @@ export type Ev =
   | { k: "radioBanner"; id: number; text: string }
   | { k: "flare"; x: number; y: number; z: number; yel?: boolean }
   | { k: "contractPaid"; id: number; amt: number; plates: number }
-  | { k: "arenaStart"; id: number; bot: number; idx: number; weapon: WeaponId; nade: "frag" | "flash"; x: number; z: number; yaw: number; at: number }
-  | { k: "arenaFlag"; x: number; z: number }
-  | { k: "arenaEnd"; id: number; bot: number; win: boolean; x?: number; y?: number; z?: number }
   | { k: "fieldUp"; id: number; kind: string; refresh?: boolean }
   | { k: "podSpawn"; id: number; owner: number; x: number; y: number; z: number; veh: number }
   | { k: "podIntercept"; id: number; x: number; y: number; z: number; left: number; kind: "nade" | "knife"; owner: number }
@@ -115,6 +116,7 @@ export type Ev =
   | { k: "crateSpawn"; id: number; owner: number; x: number; y: number; z: number }
   | { k: "crateRefill"; id: number; crate: number }
   | { k: "crateBoom"; id: number; x: number; y: number; z: number; by?: number }
+  | { k: "barrelBoom"; i: number; x: number; y: number; z: number; by: number }
   | { k: "crateDel"; id: number }
   | { k: "fieldGrant"; id: number; kind: string }
   | { k: "trophy"; id: number; owner: number; x: number; y: number; z: number; veh: number }
@@ -140,6 +142,7 @@ export type Req =
   | { k: "door"; i: number; loud?: boolean; ajar?: boolean }
   | { k: "doorHit"; i: number; dmg: number; x: number; y: number; z: number; dx: number; dy: number; dz: number; lock?: boolean }
   | { k: "glass"; i: number; u?: number; v?: number; heavy?: boolean; body?: boolean; dir?: V3 }
+  | { k: "barrel"; i: number }
   | { k: "airdrop" }
   | { k: "vehHit"; v: number; dmg: number; x: number; y: number; z: number }
   | { k: "fieldUse" }
@@ -208,7 +211,7 @@ export type NetMsg =
   | { t: "hello"; name: string; perks?: string[]; field?: string }
   | { t: "welcome"; id: number }
   | { t: "full"; reason: string }
-  | { t: "lobby"; players: LobbyPlayer[]; mode: MatchMode; bots: number }
+  | { t: "lobby"; players: LobbyPlayer[]; mode: MatchMode; bots: number; mapId?: import("./mapDef").MapId }
   | { t: "start"; setup: MatchSetup }
   | { t: "tolobby" }
   | { t: "pose"; s: number[] }

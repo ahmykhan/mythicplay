@@ -2017,6 +2017,378 @@ export function createLoot(type: LootType) {
 }
 
 /** One spinnable wheel: a Group whose rotation.x rolls it, tyre + hub merged. */
+
+/* ------------------------------------------------- environmental dressing
+ * Merged, vertex-coloured prop geometries for the InstancedPropRegistry.
+ * Every builder returns ONE BufferGeometry with its origin at ground centre
+ * (length along Z unless noted) so the world can instance thousands of props
+ * at one draw call per type. Colours are near-white where per-instance tint
+ * multiplies (barrels, wrecks); literal paint elsewhere.
+ */
+
+const wheelAt = (x: number, y: number, z: number, r: number, w: number, color = 0x1d1f22) =>
+  cyl(r, r, w, color, [x, y, z], [0, 0, Math.PI / 2], 10);
+
+/** Burned-out sedan husk: sagging shell, dark glass band, rust scabs, one door ajar. */
+export function wreckSedanGeo(): Geo {
+  const body = 0xffffff;
+  return merge([
+    box(1.8, 0.52, 4.4, body, [0, 0.5, 0]),
+    box(1.7, 0.34, 1.1, body, [0, 0.72, 1.55], [0.16, 0, 0]), // hood
+    box(1.62, 0.5, 2.0, 0x232830, [0, 1.0, -0.25]), // glasshouse band
+    box(1.66, 0.09, 1.7, body, [0, 1.28, -0.3]), // roof
+    box(1.84, 0.16, 0.3, 0x3a3d40, [0, 0.42, 2.2]),
+    box(1.84, 0.16, 0.3, 0x3a3d40, [0, 0.42, -2.2]),
+    box(0.5, 0.3, 0.04, 0x6e4a30, [0.4, 0.55, 2.21], [0, 0.2, 0.3]), // rust scab
+    box(0.4, 0.26, 0.04, 0x7a5636, [-0.6, 0.48, -1.4], [0.1, -0.15, -0.2]),
+    box(0.06, 0.52, 1.0, body, [1.15, 0.55, 0.35], [0, 0.65, 0]), // door swung open
+    wheelAt(-0.82, 0.33, 1.45, 0.33, 0.2), wheelAt(0.82, 0.33, 1.45, 0.33, 0.2),
+    wheelAt(-0.82, 0.33, -1.45, 0.33, 0.2), wheelAt(0.82, 0.28, -1.45, 0.28, 0.2, 0x2c2c2c), // one flat
+  ]);
+}
+
+/** Abandoned military supply truck with canvas back. */
+export function wreckTruckGeo(): Geo {
+  const cab = 0xffffff;
+  return merge([
+    box(2.3, 1.5, 1.7, cab, [0, 1.25, 2.6]), // cab
+    box(2.1, 0.55, 0.06, 0x22282e, [0, 1.62, 3.46]), // windshield
+    box(2.2, 0.8, 1.1, cab, [0, 0.85, 4.0], [0.1, 0, 0]), // hood slope
+    box(2.5, 2.5, 4.6, 0xd8d2c2, [0, 1.85, -1.4]), // canvas cargo box (separate tint band below)
+    box(2.54, 0.5, 4.64, cab, [0, 0.85, -1.4]), // chassis skirt
+    box(0.5, 0.4, 0.05, 0x6e4a30, [0.8, 1.1, 3.47]),
+    wheelAt(-1.05, 0.5, 3.2, 0.5, 0.35), wheelAt(1.05, 0.5, 3.2, 0.5, 0.35),
+    wheelAt(-1.05, 0.5, -0.6, 0.5, 0.35), wheelAt(1.05, 0.5, -0.6, 0.5, 0.35),
+    wheelAt(-1.05, 0.5, -2.2, 0.5, 0.35), wheelAt(1.05, 0.5, -2.2, 0.5, 0.35),
+  ]);
+}
+
+/** Delivery van, rear doors sprung open. */
+export function wreckVanGeo(): Geo {
+  const body = 0xffffff;
+  return merge([
+    box(1.95, 1.55, 4.5, body, [0, 1.12, 0]),
+    box(1.85, 0.5, 0.05, 0x22282e, [0, 1.5, 2.26], [-0.18, 0, 0]), // windshield
+    box(1.9, 0.5, 0.7, body, [0, 0.62, 2.45], [-0.35, 0, 0]), // snub nose
+    box(0.06, 1.3, 0.85, body, [-1.25, 1.15, -2.5], [0, -0.5, 0]), // rear door open
+    box(0.06, 1.3, 0.85, body, [1.25, 1.15, -2.5], [0, 0.35, 0]),
+    box(0.7, 0.5, 0.04, 0x7a4a28, [0.3, 0.8, 2.26]),
+    wheelAt(-0.9, 0.36, 1.5, 0.36, 0.22), wheelAt(0.9, 0.36, 1.5, 0.36, 0.22),
+    wheelAt(-0.9, 0.36, -1.5, 0.36, 0.22), wheelAt(0.9, 0.36, -1.5, 0.36, 0.22),
+  ]);
+}
+
+/** Yellow warehouse forklift (mast forward +Z, forks low). */
+export function forkliftGeo(): Geo {
+  const yel = 0xd8a41e;
+  return merge([
+    box(1.15, 0.75, 2.0, yel, [0, 0.62, -0.2]),
+    box(1.05, 0.5, 0.7, yel, [0, 0.85, -1.35]), // counterweight
+    box(0.5, 0.18, 0.5, 0x2c2c30, [0, 1.05, -0.5]), // seat
+    box(0.09, 1.15, 0.09, 0x3a3d40, [-0.5, 1.55, -1.05]), box(0.09, 1.15, 0.09, 0x3a3d40, [0.5, 1.55, -1.05]),
+    box(0.09, 1.15, 0.09, 0x3a3d40, [-0.5, 1.55, 0.35]), box(0.09, 1.15, 0.09, 0x3a3d40, [0.5, 1.55, 0.35]),
+    box(1.1, 0.08, 1.6, 0x3a3d40, [0, 2.14, -0.35]), // overhead guard roof
+    box(0.12, 2.5, 0.14, 0x2c2f33, [-0.45, 1.25, 1.05]), box(0.12, 2.5, 0.14, 0x2c2f33, [0.45, 1.25, 1.05]), // mast rails
+    box(1.0, 0.12, 0.1, 0x2c2f33, [0, 2.35, 1.05]),
+    box(0.95, 0.5, 0.06, 0x44484c, [0, 0.55, 1.13]), // carriage
+    box(0.14, 0.05, 1.1, 0x565a5e, [-0.3, 0.06, 1.7]), box(0.14, 0.05, 1.1, 0x565a5e, [0.3, 0.06, 1.7]), // forks
+    wheelAt(-0.52, 0.34, 0.75, 0.34, 0.22), wheelAt(0.52, 0.34, 0.75, 0.34, 0.22),
+    wheelAt(-0.52, 0.26, -1.15, 0.26, 0.18), wheelAt(0.52, 0.26, -1.15, 0.26, 0.18),
+  ]);
+}
+
+/** Dark green steel dumpster; top at 1.42 m reads as a throwable ledge. */
+export function dumpsterGeo(): Geo {
+  const g = 0xffffff;
+  const parts: Geo[] = [
+    box(2.15, 1.28, 1.18, g, [0, 0.78, 0]),
+    box(2.15, 0.09, 1.18, 0x22261f, [0, 1.46, 0.02], [0.045, 0, 0]), // lid
+    box(1.9, 0.18, 0.05, 0x1e241e, [0, 1.25, 0.6]), // front lip shadow line
+  ];
+  for (const rx of [-0.85, -0.43, 0, 0.43, 0.85]) parts.push(box(0.09, 1.1, 0.04, 0xe8e8e8, [rx, 0.8, 0.6]));
+  for (const [cx2, cz2] of [[-0.9, -0.45], [0.9, -0.45], [-0.9, 0.45], [0.9, 0.45]] as const) {
+    parts.push(cyl(0.09, 0.09, 0.08, 0x1c1e20, [cx2, 0.09, cz2], [0, 0, Math.PI / 2], 8));
+  }
+  return merge(parts);
+}
+
+/** Timber shipping pallet (1.2 × 1.0 m). */
+export function palletGeo(): Geo {
+  const parts: Geo[] = [];
+  for (let i = 0; i < 5; i++) parts.push(box(1.2, 0.025, 0.14, 0x9a7a52, [0, 0.14, -0.44 + i * 0.22]));
+  for (const sx of [-0.5, 0, 0.5]) parts.push(box(0.12, 0.1, 1.0, 0x7d6240, [sx, 0.065, 0]));
+  for (let i = 0; i < 3; i++) parts.push(box(1.2, 0.02, 0.14, 0x8a6c46, [0, 0.015, -0.4 + i * 0.4]));
+  return merge(parts);
+}
+
+/** Wooden cable spool (axis along X). */
+export function spoolGeo(): Geo {
+  return merge([
+    cyl(0.78, 0.78, 0.08, 0x8a6a44, [-0.55, 0.78, 0], [0, 0, Math.PI / 2], 14),
+    cyl(0.78, 0.78, 0.08, 0x8a6a44, [0.55, 0.78, 0], [0, 0, Math.PI / 2], 14),
+    cyl(0.4, 0.4, 1.05, 0x6e5136, [0, 0.78, 0], [0, 0, Math.PI / 2], 10),
+    cyl(0.56, 0.56, 0.7, 0x24262a, [0, 0.78, 0], [0, 0, Math.PI / 2], 12), // wound cable drum
+  ]);
+}
+
+/** Pad-mounted electrical transformer box. */
+export function transformerGeo(): Geo {
+  const parts: Geo[] = [
+    box(1.7, 1.35, 1.15, 0x5f6d62, [0, 0.68, 0]),
+    box(1.8, 0.1, 1.25, 0x4c584e, [0, 1.4, 0]),
+    box(0.4, 0.3, 0.03, 0xd8b23a, [0.3, 0.9, 0.59]), // warning plate
+  ];
+  for (let i = 0; i < 5; i++) parts.push(box(0.06, 1.1, 0.16, 0x49544a, [-0.6 + i * 0.3, 0.68, 0.63]));
+  for (const bx of [-0.45, 0, 0.45]) {
+    parts.push(cyl(0.05, 0.08, 0.34, 0xd8d4c8, [bx, 1.62, -0.2], [0, 0, 0], 8));
+    parts.push(cyl(0.09, 0.09, 0.05, 0x8a8a86, [bx, 1.47, -0.2], [0, 0, 0], 8));
+  }
+  return merge(parts);
+}
+
+/** Gooseneck streetlight; arm reaches +X, head at the tip. */
+export function streetlightGeo(): Geo {
+  return merge([
+    cyl(0.16, 0.22, 0.7, 0x596066, [0, 0.35, 0], [0, 0, 0], 8),
+    cyl(0.07, 0.1, 6.4, 0x6d767e, [0, 3.6, 0], [0, 0, 0], 8),
+    box(2.4, 0.09, 0.09, 0x6d767e, [1.15, 6.85, 0], [0, 0, 0.1]),
+    box(0.78, 0.13, 0.3, 0x3c4148, [2.25, 6.95, 0]),
+    box(0.62, 0.05, 0.2, 0xe8e0b8, [2.25, 6.87, 0]), // lamp lens
+  ]);
+}
+
+/** Wooden utility power pole with twin crossarms (cables span between +X/-X tips). */
+export function powerPoleGeo(): Geo {
+  const parts: Geo[] = [
+    cyl(0.13, 0.18, 9.4, 0x5d4630, [0, 4.7, 0], [0, 0, 0], 8),
+    box(2.7, 0.16, 0.16, 0x6e5136, [0, 8.9, 0]),
+    box(2.1, 0.14, 0.14, 0x6e5136, [0, 8.05, 0]),
+  ];
+  for (const ix of [-1.2, -0.4, 0.4, 1.2]) parts.push(cyl(0.045, 0.045, 0.16, 0xd8d4c8, [ix, 9.04, 0], [0, 0, 0], 6));
+  for (const ix of [-0.95, 0.95]) parts.push(cyl(0.045, 0.045, 0.16, 0xd8d4c8, [ix, 8.19, 0], [0, 0, 0], 6));
+  return merge(parts);
+}
+
+/** Traffic signal on a mast arm; heads face +Z (rotate the instance to aim). */
+export function trafficLightGeo(): Geo {
+  const parts: Geo[] = [
+    cyl(0.08, 0.12, 4.8, 0x4c5258, [0, 2.4, 0], [0, 0, 0], 8),
+    box(2.6, 0.1, 0.1, 0x4c5258, [1.25, 4.75, 0]),
+    box(0.34, 1.0, 0.3, 0x22252a, [2.4, 4.2, 0]),
+  ];
+  const lampCols = [0xd83a2e, 0xe8a81e, 0x3ec85e];
+  lampCols.forEach((c, i) => parts.push(cyl(0.11, 0.11, 0.05, c, [2.4, 4.52 - i * 0.32, 0.16], [Math.PI / 2, 0, 0], 10)));
+  return merge(parts);
+}
+
+/** Yellow fire hydrant. */
+export function hydrantGeo(): Geo {
+  return merge([
+    cyl(0.17, 0.2, 0.5, 0xd8a41e, [0, 0.28, 0], [0, 0, 0], 10),
+    ball(0.16, 0xd8a41e, [0, 0.56, 0]),
+    cyl(0.07, 0.07, 0.1, 0xb8881a, [0, 0.72, 0], [0, 0, 0], 6),
+    cyl(0.07, 0.07, 0.16, 0xc4961e, [0.2, 0.38, 0], [0, 0, Math.PI / 2], 8),
+    cyl(0.07, 0.07, 0.16, 0xc4961e, [-0.2, 0.38, 0], [0, 0, Math.PI / 2], 8),
+    cyl(0.24, 0.26, 0.08, 0xb8881a, [0, 0.04, 0], [0, 0, 0], 10),
+  ]);
+}
+
+/** Orange traffic cone with reflective band. */
+export function coneGeo(): Geo {
+  return merge([
+    box(0.38, 0.045, 0.38, 0xc4521e, [0, 0.025, 0]),
+    cyl(0.03, 0.17, 0.58, 0xe8641e, [0, 0.33, 0], [0, 0, 0], 10),
+    cyl(0.095, 0.125, 0.18, 0xe8e4da, [0, 0.36, 0], [0, 0, 0], 10),
+  ]);
+}
+
+/** Oil drum shell (white vertex colours — instance colour tints it red/blue/rust). */
+export function barrelGeo(): Geo {
+  return merge([
+    cyl(0.3, 0.3, 0.9, 0xffffff, [0, 0.45, 0], [0, 0, 0], 12),
+    cyl(0.325, 0.325, 0.06, 0xcfcfcf, [0, 0.28, 0], [0, 0, 0], 12),
+    cyl(0.325, 0.325, 0.06, 0xcfcfcf, [0, 0.62, 0], [0, 0, 0], 12),
+    cyl(0.29, 0.29, 0.03, 0x9a9a9a, [0, 0.91, 0], [0, 0, 0], 12),
+  ]);
+}
+
+/** Rooftop HVAC unit with fan deck and grille face. */
+export function hvacGeo(): Geo {
+  return merge([
+    box(2.2, 1.05, 1.6, 0x9aa0a4, [0, 0.53, 0]),
+    box(2.3, 0.08, 1.7, 0x7d848a, [0, 1.1, 0]),
+    cyl(0.46, 0.46, 0.1, 0x3c4046, [-0.45, 1.16, 0], [0, 0, 0], 14),
+    cyl(0.16, 0.16, 0.16, 0x596066, [-0.45, 1.18, 0], [0, 0, 0], 10),
+    cyl(0.46, 0.46, 0.1, 0x3c4046, [0.55, 1.16, 0.25], [0, 0, 0], 14),
+    box(1.7, 0.75, 0.05, 0x2e3236, [0, 0.52, 0.82]), // grille
+    box(0.18, 0.7, 0.18, 0x70787e, [1.0, 0.35, -0.6]),
+  ]);
+}
+
+/** Vertical exhaust duct with rain cap. */
+export function ductGeo(): Geo {
+  return merge([
+    cyl(0.34, 0.38, 1.7, 0xa8b0b4, [0, 0.85, 0], [0, 0, 0], 10),
+    cyl(0.4, 0.4, 0.14, 0x70787e, [0, 1.15, 0], [0, 0, 0], 10),
+    cyl(0.06, 0.55, 0.32, 0x596066, [0, 1.86, 0], [0, 0, 0], 10),
+  ]);
+}
+
+/** Rooftop water tank on a low curb ring. */
+export function waterTankGeo(): Geo {
+  return merge([
+    cyl(1.45, 1.5, 0.35, 0x6e6a62, [0, 0.18, 0], [0, 0, 0], 12),
+    cyl(1.3, 1.3, 2.1, 0x8a7a62, [0, 1.4, 0], [0, 0, 0], 12),
+    cyl(1.34, 1.34, 0.09, 0x596066, [0, 0.85, 0], [0, 0, 0], 12),
+    cyl(1.34, 1.34, 0.09, 0x596066, [0, 1.95, 0], [0, 0, 0], 12),
+    cyl(0.08, 1.5, 0.75, 0x4c4f52, [0, 2.8, 0], [0, 0, 0], 12),
+    box(0.3, 2.2, 0.08, 0x3c4046, [1.32, 1.35, 0]), // ladder strip
+  ]);
+}
+
+/** Satellite dish on a stub mast, tilted skyward. */
+export function dishGeo(): Geo {
+  const dish = new THREE.SphereGeometry(1.15, 14, 7, 0, Math.PI * 2, 0, 0.82);
+  dish.rotateX(Math.PI + 0.85);
+  dish.translate(0, 1.45, 0.25);
+  return merge([
+    cyl(0.09, 0.13, 1.0, 0x596066, [0, 0.5, 0], [0, 0, 0], 8),
+    box(0.5, 0.12, 0.5, 0x70787e, [0, 0.06, 0]),
+    paint(dish, 0xd8d8d2),
+    cyl(0.025, 0.025, 1.0, 0x3c4046, [0, 1.45, 0.55], [0.9, 0, 0], 6),
+    ball(0.07, 0x3c4046, [0, 1.62, 0.82]),
+  ]);
+}
+
+/** Stacked sandbag firing wall (3 staggered rows of squashed sacks). */
+export function sandbagGeo(): Geo {
+  const parts: Geo[] = [];
+  const tones = [0xa08c62, 0x96835a, 0xab976c];
+  let k = 0;
+  for (let row = 0; row < 3; row++) {
+    const n = 4;
+    for (let i = 0; i < n; i++) {
+      const g = new THREE.SphereGeometry(0.5, 8, 6);
+      g.scale(1.5, 0.42, 0.85);
+      g.rotateY((k % 3) * 0.09 - 0.09);
+      g.translate(-1.15 + i * 0.77 + (row % 2) * 0.22, 0.21 + row * 0.34, (k % 2 ? 0.03 : -0.03));
+      parts.push(paint(g, tones[k++ % 3]));
+    }
+  }
+  return merge(parts);
+}
+
+/** Concrete Jersey barrier (2.6 m) with a painted stripe. */
+export function jerseyGeo(): Geo {
+  return merge([
+    box(2.6, 0.32, 0.58, 0xa8a294, [0, 0.16, 0]),
+    box(2.6, 0.42, 0.4, 0xb0aa9c, [0, 0.52, 0]),
+    box(2.6, 0.3, 0.24, 0xb8b2a2, [0, 0.87, 0]),
+    box(2.6, 0.14, 0.02, 0xd8b23a, [0, 0.55, 0.21]),
+    box(2.6, 0.14, 0.02, 0xd8b23a, [0, 0.55, -0.21]),
+  ]);
+}
+
+/** Checkpoint boom gate: striped arm along +X from the pivot (instance tilts it up). */
+export function boomGateGeo(): Geo {
+  const parts: Geo[] = [
+    box(0.55, 1.05, 0.5, 0xd8d3c3, [0, 0.53, 0]),
+    box(0.57, 0.3, 0.52, 0xc43a26, [0, 0.85, 0]),
+    cyl(0.09, 0.09, 0.56, 0x3c4046, [0, 1.05, 0], [Math.PI / 2, 0, 0], 8),
+    box(0.7, 0.35, 0.4, 0x596066, [-0.55, 0.95, 0]), // counterweight
+  ];
+  for (let i = 0; i < 8; i++) {
+    parts.push(box(0.55, 0.2, 0.07, i % 2 ? 0xd83a2e : 0xf0ece2, [0.55 + i * 0.55, 1.05, 0]));
+  }
+  return merge(parts);
+}
+
+/** Unit-height drainpipe (scale Y per instance), elbow at the top. */
+export function drainpipeGeo(): Geo {
+  return merge([
+    cyl(0.06, 0.06, 1, 0x70787e, [0, 0.5, 0], [0, 0, 0], 7),
+    cyl(0.06, 0.06, 0.4, 0x70787e, [0.16, 1.0, 0], [0, 0, Math.PI / 2], 7),
+  ]);
+}
+
+/** Birch: pale banded trunk + light canopy blobs. */
+export function birchGeo(): Geo {
+  const parts: Geo[] = [
+    cyl(0.1, 0.16, 4.4, 0xd8d8ce, [0, 2.2, 0], [0, 0, 0], 8),
+    box(0.26, 0.07, 0.26, 0x3a3a36, [0, 1.1, 0]),
+    box(0.24, 0.06, 0.24, 0x3a3a36, [0, 2.3, 0]),
+    box(0.22, 0.06, 0.22, 0x3a3a36, [0, 3.4, 0]),
+  ];
+  const blob = (x: number, y: number, z: number, r: number, c: number) => {
+    const g = new THREE.SphereGeometry(r, 9, 7);
+    g.scale(1, 0.82, 1);
+    g.translate(x, y, z);
+    parts.push(paint(g, c));
+  };
+  blob(0, 5.1, 0, 1.7, 0x6d8a4e);
+  blob(1.1, 4.3, 0.4, 1.15, 0x7a9a58);
+  blob(-1.0, 4.5, -0.5, 1.05, 0x637f46);
+  return merge(parts);
+}
+
+/** Low scrub bush (concealment blob pair). */
+export function bushGeo(): Geo {
+  const parts: Geo[] = [];
+  const blob = (x: number, y: number, z: number, r: number, c: number) => {
+    const g = new THREE.IcosahedronGeometry(r, 1);
+    g.scale(1, 0.62, 1);
+    g.translate(x, y, z);
+    parts.push(paint(g, c));
+  };
+  blob(0, 0.5, 0, 0.95, 0x46543a);
+  blob(0.55, 0.42, 0.3, 0.65, 0x51633f);
+  blob(-0.5, 0.4, -0.25, 0.6, 0x3e4f34);
+  return merge(parts);
+}
+
+/** Mossy boulder: jittered icosahedron with a green cap tint. */
+export function rockGeo(): Geo {
+  const g = new THREE.IcosahedronGeometry(1, 1);
+  const pos = g.attributes.position as THREE.BufferAttribute;
+  const seen = new Map<string, number>();
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+    const key = `${x.toFixed(2)}|${y.toFixed(2)}|${z.toFixed(2)}`;
+    let s = seen.get(key);
+    if (s === undefined) {
+      const h = Math.sin(x * 12.9898 + y * 78.233 + z * 37.719) * 43758.5453;
+      s = 0.82 + (h - Math.floor(h)) * 0.42;
+      seen.set(key, s);
+    }
+    pos.setXYZ(i, x * s, y * s * 0.78, z * s);
+  }
+  g.computeVertexNormals();
+  return paint(g, 0x7d7a72);
+}
+
+/** Tall grass tuft: fanned blade triangles (vertex-coloured, DoubleSide material). */
+export function tuftGeo(): Geo {
+  const verts: number[] = [];
+  const cols: number[] = [];
+  const cA = new THREE.Color(0x5d7040), cB = new THREE.Color(0x8a9a58);
+  for (let i = 0; i < 7; i++) {
+    const a = (i / 7) * Math.PI * 2 + (i % 3) * 0.4;
+    const lean = 0.22 + (i % 4) * 0.09;
+    const hgt = 0.55 + ((i * 37) % 10) / 22;
+    const bx = Math.cos(a) * 0.05, bz = Math.sin(a) * 0.05;
+    const tx = Math.cos(a) * lean, tz = Math.sin(a) * lean;
+    const px = -Math.sin(a) * 0.045, pz = Math.cos(a) * 0.045;
+    verts.push(bx - px, 0, bz - pz, bx + px, 0, bz + pz, tx, hgt, tz);
+    const c = i % 2 ? cA : cB;
+    cols.push(c.r, c.g, c.b, c.r, c.g, c.b, c.r * 1.15, c.g * 1.15, c.b * 1.15);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(verts, 3));
+  g.setAttribute("color", new THREE.Float32BufferAttribute(cols, 3));
+  g.computeVertexNormals();
+  return g;
+}
+
 function vehicleWheel(r: number, w: number) {
   const spin = new THREE.Group();
   const tyre = paint(new THREE.CylinderGeometry(r, r, w, 14).rotateZ(Math.PI / 2), 0x171717);
