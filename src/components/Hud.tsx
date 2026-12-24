@@ -3,6 +3,7 @@ import { BUY_MENU, BUY_PRICES, OPTICS, WEAPONS, type BuyItemId } from "../game/c
 import { STREAK_INFO } from "../game/killstreaks";
 import type { Game } from "../game/engine";
 import type { HudState } from "../game/store";
+import { bindLabel } from "../game/keybinds";
 import { cn } from "../utils/cn";
 import { Icon, WeaponIcon } from "./Icons";
 
@@ -292,7 +293,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
                     <div className="absolute bottom-[6%] left-[8%] font-mono text-[10px] leading-tight text-emerald-100/85" style={{ textShadow: "0 0 5px rgba(0,0,0,0.95)" }}>
                       <div>FLIR 6.0X · {hud.thermalPal === 1 ? "W-HOT" : "IRON"}</div>
                       <div>{hud.rangeDist > 0 ? `${Math.round(hud.rangeDist)}m` : "---m"}</div>
-                      <div className="opacity-70">[SHIFT] STEADY · [T] POLARITY</div>
+                      <div className="opacity-70">[{bindLabel("sprint")}] STEADY · [{bindLabel("opticToggle")}] POLARITY</div>
                     </div>
                   </>
                 )}
@@ -410,7 +411,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
           ) : hud.breathState === 2 ? (
             <div className="font-cond text-[11px] font-semibold tracking-[0.25em] text-amber-200/80">EXHALING…</div>
           ) : (
-            <div className="font-cond text-[11px] font-semibold tracking-[0.25em] text-white/45">[SHIFT] HOLD BREATH</div>
+            <div className="font-cond text-[11px] font-semibold tracking-[0.25em] text-white/45"> [{bindLabel("sprint")}] HOLD BREATH</div>
           )}
         </div>
       )}
@@ -486,7 +487,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
       {/* Throw-back: a live enemy frag is inside 2.4 m reach */}
       {hud.throwBack && (
         <div className="pointer-events-none absolute bottom-[30%] left-1/2 z-20 -translate-x-1/2 whitespace-nowrap rounded border border-amber-300/70 bg-black/60 px-3 py-1 font-cond text-sm font-bold tracking-[0.2em] text-amber-200">
-          [F] THROW BACK
+          [{bindLabel("use")}] THROW BACK
         </div>
       )}
 
@@ -617,17 +618,17 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
       )}
       {hud.phase === "playing" && hud.nearCrate && !hud.buyOpen && (
         <div className="text-shadow absolute bottom-[29%] left-1/2 -translate-x-1/2 whitespace-nowrap rounded-sm border border-[#35d8f2]/60 bg-black/55 px-2 py-0.5 text-xs font-bold tracking-widest text-[#9beaff]">
-          [F] MUNITIONS CRATE — REFILL
+          [{bindLabel("use")}] MUNITIONS CRATE — REFILL
         </div>
       )}
       {hud.phase === "playing" && hud.nearLoadoutCrate && !hud.loadoutPicker && (
         <div className="text-shadow absolute bottom-[25%] left-1/2 -translate-x-1/2 whitespace-nowrap rounded-sm border border-teal-300/60 bg-black/55 px-2 py-0.5 text-xs font-bold tracking-widest text-teal-200">
-          [F] LOADOUT DROP - CHOOSE KIT
+          [{bindLabel("use")}] LOADOUT DROP - CHOOSE KIT
         </div>
       )}
       {hud.phase === "playing" && hud.buyNear >= 0 && !hud.buyOpen && (
         <div className="text-shadow absolute bottom-[25%] left-1/2 -translate-x-1/2 whitespace-nowrap rounded-sm border border-emerald-300/50 bg-black/55 px-2 py-0.5 text-xs font-bold tracking-widest text-emerald-200">
-          [F] OPEN BUY STATION
+          [{bindLabel("use")}] OPEN BUY STATION
         </div>
       )}
 
@@ -993,8 +994,8 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
               <span className="rounded-sm bg-black/55 px-2 py-0.5 font-cond text-xs font-semibold tracking-wider text-white/80">
                 IN PLANE: <span className="tabular-nums text-[#ffb84d]">{hud.inPlane}</span>
               </span>
-              {!touch && <span className="rounded-sm bg-black/55 px-2 py-0.5 font-cond text-xs font-semibold tracking-wider text-white/80">[M] TACTICAL MAP</span>}
-              {!touch && <span className="rounded-sm bg-black/55 px-2 py-0.5 font-cond text-xs font-semibold tracking-wider text-white/80">[ALT] PING DROP</span>}
+              {!touch && <span className="rounded-sm bg-black/55 px-2 py-0.5 font-cond text-xs font-semibold tracking-wider text-white/80">[{bindLabel("map")}] TACTICAL MAP</span>}
+              {!touch && <span className="rounded-sm bg-black/55 px-2 py-0.5 font-cond text-xs font-semibold tracking-wider text-white/80">[MMB] PING DROP</span>}
             </div>
           )}
           {touch && ((hud.air === 1 && hud.canJump) || hud.air === 2 || hud.air === 3) && (
@@ -1024,11 +1025,11 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
           </div>
           {hud.infilStage === 3 ? (
             <div className="mt-1 whitespace-nowrap rounded-sm bg-black/55 px-2 py-1 font-cond text-xs font-semibold tracking-wider text-white/85">
-              [SPACE] DEPLOY PARACHUTE
+              [{bindLabel("jump")}] DEPLOY PARACHUTE
             </div>
           ) : (
             <div className="mt-1 whitespace-nowrap rounded-sm bg-black/55 px-2 py-1 font-cond text-xs font-semibold tracking-wider text-white/85">
-              [C] CUT PARACHUTE
+              [{bindLabel("crouch")}] CUT PARACHUTE
             </div>
           )}
         </div>
@@ -1037,7 +1038,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
       {playing && hud.chuteReady && (
         <div className="absolute bottom-[30%] left-1/2 -translate-x-1/2">
           <button type="button" onClick={() => game.input.press("jump")} className="pointer-events-auto whitespace-nowrap rounded-sm bg-pubg px-5 py-1.5 font-display text-2xl text-black">
-            {touch ? "OPEN CHUTE" : "[SPACE] OPEN PARACHUTE"}
+            {touch ? "OPEN CHUTE" : `[${bindLabel("jump")}] OPEN PARACHUTE`}
           </button>
         </div>
       )}
@@ -1076,12 +1077,12 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
               ))}
             </div>
           )}
-          <div className="mt-1 text-xs font-bold text-white/90">[F] EQUIP / SWAP</div>
+          <div className="mt-1 text-xs font-bold text-white/90">[{bindLabel("use")}] EQUIP / SWAP</div>
         </div>
       )}
       {playing && hud.chutePrompt && (
         <div className="absolute left-1/2 top-[58%] -translate-x-1/2 whitespace-nowrap rounded-sm bg-black/70 px-3 py-1 text-sm font-bold text-white">
-          [SPACE] DEPLOY PARACHUTE
+          [{bindLabel("jump")}] DEPLOY PARACHUTE
         </div>
       )}
       {playing && hud.sliding && (
@@ -1148,7 +1149,7 @@ export default function Hud({ game, hud }: { game: Game; hud: HudState }) {
             <div className="h-full bg-gradient-to-r from-red-700 to-red-400" style={{ width: `${Math.round(hud.bleedFrac * 100)}%` }} />
           </div>
           <div className="mt-1 text-sm font-bold tracking-widest text-white">
-            {hud.selfRevive >= 0 ? `HOLD [F] SELF-REVIVE — ${Math.round(hud.selfRevive * 100)}%` : hud.reviving ? "A team-mate is reviving you…" : "WAIT FOR TEAMMATE"}
+            {hud.selfRevive >= 0 ? `HOLD [${bindLabel("use")}] SELF-REVIVE — ${Math.round(hud.selfRevive * 100)}%` : hud.reviving ? "A team-mate is reviving you…" : "WAIT FOR TEAMMATE"}
           </div>
           {hud.selfRevive >= 0 && (
             <div

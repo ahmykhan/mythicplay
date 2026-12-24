@@ -9,6 +9,7 @@ import { gunSkinGeometry, type OutfitDef } from "./cosmetics";
 import { box, buildOptic, createBinoculars, createBioScanner, createKnifeHandViewmodel, createSignalCanister, createStimViewmodel, gunParts, merge, MUZZLE_Z, type BioScanner, type GunPart } from "./models";
 import { AIRSPACE_CD, BINOC_RANGE, type StreakId } from "./killstreaks";
 import { FIELD_KILL_CREDIT, FIELD_RECHARGE, SILENT_STEP_DUR, type FieldKind } from "./fieldUpgrades";
+import { bindLabel } from "./keybinds";
 import type { Action, Input } from "./input";
 import type { LootType } from "./models";
 import { loadoutSlots, type Loadout } from "./loadout";
@@ -627,14 +628,15 @@ export class LocalPlayer {
     loadout: Loadout,
     cosmetics?: { outfit: OutfitDef; gunSkinId: string },
     sandboxGuns = false,
+    brDrop = false,
   ) {
     this.gunSkinId = cosmetics?.gunSkinId ?? "standard";
     this.me = me;
     this.d = deps;
     this.loadout = loadout;
-    this.field = loadout.field;
+    this.field = brDrop ? "silent" : loadout.field; // no free field upgrade on a BR drop
     this.perk = loadout.perk;
-    this.slots = loadoutSlots(loadout, sandboxGuns);
+    this.slots = brDrop ? ["p9x"] : loadoutSlots(loadout, sandboxGuns); // BR drop: starter pistol only
     this.attachments = {} as Record<WeaponId, { optic: OpticSlot; muzzle: "standard" | "suppressor" | "compensator"; mag: "standard" | "extended_mag" | "fast_hands" }>;
     for (const id of WEAPON_ORDER) {
       const att = { ...loadout.attachments[id], optic: normalizeOpticSlot(loadout.attachments[id].optic) };
@@ -645,21 +647,35 @@ export class LocalPlayer {
     for (const id of WEAPON_ORDER) this.optics[id] = ATTACHMENT_OPTIC[this.attachments[id].optic];
     this.yaw = yaw;
     this.lastYaw = yaw;
-    me.weapon = loadout.primary;
+    me.weapon = brDrop ? "p9x" : loadout.primary;
     const bonus = campaign ? cfg.bonus.reserve : 30;
-    this.reserve = perWeapon((id) => Math.min(WEAPONS[id].maxReserve, WEAPONS[id].reserve + bonus));
+    this.reserve = perWeapon((id) => brDrop
+      ? (id === "p9x" ? WEAPONS[id].mag * 2 : 0) // starter pistol + ~2 spare mags; everything else is looted
+      : Math.min(WEAPONS[id].maxReserve, WEAPONS[id].reserve + bonus));
     for (const id of WEAPON_ORDER) {
       const cap = this.effDef(id).mag;
-      this.mag[id] = Math.min(cap, Math.max(this.mag[id], WEAPONS[id].mag));
+      this.mag[id] = brDrop && id !== "p9x" ? 0 : Math.min(cap, Math.max(this.mag[id], WEAPONS[id].mag));
     }
-    this.medkits = campaign ? cfg.bonus.medkits : 2;
+    this.medkits = brDrop ? 0 : campaign ? cfg.bonus.medkits : 2;
     const grantLethal = (kind: LethalId, base: number) => {
       if (kind === "knife") this.knives = Math.min(2, this.knives + base);
       else this.lethalCount += base;
     };
-    grantLethal(loadout.lethal, 2);
-    if (loadout.tactical === "stim") this.stims = Math.max(this.stims, 2); // Combat Stim carries 2
-    else if (loadout.tactical !== "scanner") this.tacticalCount += 1;
+    if (!brDrop) {
+      grantLethal(loadout.lethal, 2);
+      if (loadout.tactical === "stim") this.stims = Math.max(this.stims, 2); // Combat Stim carries 2
+      else if (loadout.tactical !== "scanner") this.tacticalCount += 1;
+    }
+    if (brDrop) {
+      // Authentic BR drop kit: starter pistol (full mag + 2 spare), 2 plates
+      // worn (100/150) + 2 spare plates, $0, no free lethal/tactical/stim/
+      // trophy/field upgrade. Custom loadout is earned via the Buy Station
+      // Loadout Drop Marker, a landed loadout crate, or the free drop event.
+      this.trophies = 0;
+      this.stims = 0;
+      this.plates = 2;
+      me.armor = Math.min(MAX_ARMOR, 100);
+    }
 
     // cosmetics: outfit on the third-person soldier, gun skin on both gun models
     if (cosmetics) {
@@ -1407,7 +1423,7 @@ export class LocalPlayer {
       this.zipTargetId = bid;
       this.zipTargetT = bt;
       const z = this.d.world.zips[bid];
-      this.zipPrompt = z.kind === "ascender" ? "[F] USE ASCENDER" : z.kind === "zip" ? "[F] RIDE ZIPLINE" : "[F] REDEPLOY BALLOON";
+      this.zipPrompt = z.kind === "ascender" ? `[${bindLabel("use")}] USE ASCENDER` : z.kind === "zip" ? `[${bindLabel("use")}] RIDE ZIPLINE` : `[${bindLabel("use")}] REDEPLOY BALLOON`;
     } else this.zipPrompt = null;
   }
 
@@ -1580,7 +1596,7 @@ export class LocalPlayer {
     zipDirAt(z, me.zipT, this.v2);
     const travelYaw = Math.atan2(this.v2.x * me.zipDir, this.v2.z * me.zipDir);
     this.zipTiltK = clamp(wrapAngle(this.yaw - travelYaw) * 0.1, -0.13, 0.13) + Math.sin(this.t * 2.1 + me.zipId) * 0.012;
-    this.zipPrompt = z.kind === "ascender" && me.zipDir > 0 && me.zipT > 0.9 ? "[F] RAPPEL DOWN · [Space] DETACH" : "[Space] DETACH";
+    this.zipPrompt = z.kind === "ascender" && me.zipDir > 0 && me.zipT > 0.9 ? `[${bindLabel("use")}] RAPPEL DOWN · [${bindLabel("jump")}] DETACH` : `[${bindLabel("jump")}] DETACH`;
     this.updateWeapons(dt, f);
   }
 
@@ -2185,13 +2201,13 @@ export class LocalPlayer {
         return dx * dx + dy * dy + dz * dz;
       };
       const dHorn = lever(LEVER_HORN.car, LEVER_HORN.x, LEVER_HORN.y, LEVER_HORN.z);
-      if (dHorn < tbd) { tbd = dHorn; this.trainTargetKind = "horn"; this.trainTargetLabel = "[F] SOUND HORN"; }
+      if (dHorn < tbd) { tbd = dHorn; this.trainTargetKind = "horn"; this.trainTargetLabel = `[${bindLabel("use")}] SOUND HORN`; }
       const dBrake = lever(LEVER_BRAKE.car, LEVER_BRAKE.x, LEVER_BRAKE.y, LEVER_BRAKE.z);
-      if (dBrake < tbd) { tbd = dBrake; this.trainTargetKind = "brake"; this.trainTargetLabel = rig.sim.brake ? "[F] RESUME TRAIN" : "[F] BRAKE TRAIN"; }
+      if (dBrake < tbd) { tbd = dBrake; this.trainTargetKind = "brake"; this.trainTargetLabel = rig.sim.brake ? `[${bindLabel("use")}] RESUME TRAIN` : `[${bindLabel("use")}] BRAKE TRAIN`; }
       const dAmmo = lever(AMMO_LOCAL.car, AMMO_LOCAL.x, AMMO_LOCAL.y, AMMO_LOCAL.z);
       if (dAmmo < 3.0 * 3.0 && this.trainTargetKind === "") {
         this.trainTargetKind = "ammo";
-        this.trainTargetLabel = "[F] REFILL AMMO";
+        this.trainTargetLabel = `[${bindLabel("use")}] REFILL AMMO`;
       }
     }
   }

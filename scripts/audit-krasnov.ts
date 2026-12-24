@@ -186,6 +186,14 @@ check("bot defaults", KRASNOV_DEF.botDefault === 36 && SECTOR04_DEF.botDefault =
   check("plaza support sane", Math.abs(sup - world.getHeight(-10, 30)) < 2.5, `sup=${sup.toFixed(1)}`);
 }
 
+// doorway clearance: no prop collider intrudes on any door portal
+{
+  const doorProps = world.doorwayBlockers.filter((b) => !b.structural);
+  check("doorway clearance", doorProps.length === 0,
+    `portals=${world.doorPortals.length} propBlockers=${doorProps.length} structural=${world.doorwayStructural}` +
+    (doorProps[0] ? ` first=(${doorProps[0].px.toFixed(1)},${doorProps[0].pz.toFixed(1)})` : ""));
+}
+
 // dispose + switch back to sector 04 (module constants must restore)
 const beforeChildren = scene.children.length;
 world.dispose(scene);

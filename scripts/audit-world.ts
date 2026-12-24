@@ -231,6 +231,14 @@ note.push(`stair flights=${nodes.length / 2}, broken=${stairFail}`);
   note.push(`ziplines: ascenders=${asc.length}, zips=${hor.length}, balloons=${bal.length}, fails=${zipFail}`);
 }
 
+// ---- doorway clearance: no prop collider intrudes on any door portal ----
+{
+  const doorProps = world.doorwayBlockers.filter((b) => !b.structural);
+  note.push(`doorways: portals=${world.doorPortals.length}, propBlockers=${doorProps.length}, structural=${world.doorwayStructural}`);
+  for (const b of doorProps.slice(0, 12))
+    fail.push(`doorway prop intrudes at (${b.px.toFixed(1)},${b.pz.toFixed(1)}) centre(${b.x.toFixed(1)},${b.y.toFixed(1)},${b.z.toFixed(1)}) size ${b.dx.toFixed(2)}x${b.dy.toFixed(2)}x${b.dz.toFixed(2)}`);
+}
+
 // ---- report ----
 for (const n of note) console.log("  " + n);
 if (fail.length) {

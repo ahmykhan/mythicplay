@@ -430,6 +430,20 @@ export class World {
   /** live balloon HP/redeploy state, indexed by balloon ordinal (host-owned, mirrored to clients) */
   balloons: BalloonState[] = [];
   readonly doors: Door[] = [];
+  /** Doorway keep-clear portals (registered by spawnDoorOpening): no static
+   *  collider may intrude on the zone — opening width + 1.0 m, 2.6 m deep
+   *  (front and behind the leaf line), 2.8 m tall. The wall band ±0.26 m
+   *  around the portal plane is exempt so jambs and wall runs never flag. */
+  readonly doorPortals: { x: number; z: number; along: "x" | "z"; w: number; y0: number; thick: number }[] = [];
+  /** Authoritative pre-merge audit (finalizeColliders): static colliders found
+   *  inside a portal keep-clear zone, with the portal they block. Must be
+   *  empty on both maps — audits assert this. */
+  readonly doorwayBlockers: { x: number; y: number; z: number; px: number; pz: number; along: "x" | "z"; py0: number; dx: number; dy: number; dz: number; structural: boolean }[] = [];
+  /** Build-time guard hits (block/addRamp placed inside a registered portal). */
+  doorwayWarns = 0;
+  /** Portal intrusions by load-bearing shell pieces (walls, partitions, stair
+   *  ramps) — architecture, not props; counted for visibility, never removed. */
+  doorwayStructural = 0;
   /** breakable window panes: no movement collider (body/bullet/throwable checks shatter them) */
   readonly glass: GlassPane[] = [];
   /** Climbable facade ladders (mantle onto the roof from the ground). */
@@ -1040,10 +1054,135 @@ export class World {
     return g;
   }
 
+  /** First registered door portal whose keep-clear zone the AABB intrudes on. */
+  private portalHit(minX: number, maxX: number, minY: number, maxY: number, minZ: number, maxZ: number) {
+    for (const p of this.doorPortals) {
+      // floor/landing tolerance (colliders topping out at the threshold) and
+      // overhead exemption (lintels / ceilings wholly above the door head
+      // cannot obstruct the passage; player capsule is 1.8 m)
+      if (maxY <= p.y0 + 0.2 || minY >= p.y0 + 2.4) continue;
+      const hw = p.w / 2 + 0.5 - 0.02; // 2 cm shrink: boundary-touching counts as clear
+      const band = p.thick / 2 + 0.12; // wall + trim band stays exempt
+      const reach = 1.28;
+      if (p.along === "x") {
+        if (maxX <= p.x - hw || minX >= p.x + hw) continue;
+        if ((minZ < p.z + reach && maxZ > p.z + band) || (maxZ > p.z - reach && minZ < p.z - band)) return p;
+      } else {
+        if (maxZ <= p.z - hw || minZ >= p.z + hw) continue;
+        if ((minX < p.x + reach && maxX > p.x + band) || (maxX > p.x - reach && minX < p.x - band)) return p;
+      }
+    }
+    return null;
+  }
+
+  /** Cylinder-aware portal test: circle vs the two keep-clear lobes either
+   *  side of the wall band (mirrors portalHit's zones and y exemptions). */
+  private portalHitCyl(cx: number, cz: number, r: number, minY: number, maxY: number) {
+    for (const p of this.doorPortals) {
+      if (maxY <= p.y0 + 0.2 || minY >= p.y0 + 2.4) continue;
+      const hw = p.w / 2 + 0.5 - 0.02;
+      const band = p.thick / 2 + 0.12;
+      const reach = 1.28;
+      const lobes: [number, number, number, number][] = p.along === "x"
+        ? [[p.x - hw, p.x + hw, p.z + band, p.z + reach], [p.x - hw, p.x + hw, p.z - reach, p.z - band]]
+        : [[p.x + band, p.x + reach, p.z - hw, p.z + hw], [p.x - reach, p.x - band, p.z - hw, p.z + hw]];
+      for (const [x0, x1, z0, z1] of lobes) {
+        const qx = Math.max(x0, Math.min(x1, cx));
+        const qz = Math.max(z0, Math.min(z1, cz));
+        if ((qx - cx) ** 2 + (qz - cz) ** 2 < r * r) return p;
+      }
+    }
+    return null;
+  }
+
+  /** Load-bearing shell piece vs a movable prop: walls, partitions, lintels,
+   *  railings, floor/roof plates and whole building masses may sit inside a
+   *  portal side margin without obstructing the passage; crates, dumpsters,
+   *  platforms (< 8 m plates), pillars and barriers may not. */
+  private wallLike(dx: number, dy: number, dz: number) {
+    const lo = Math.min(dx, dz), hi = Math.max(dx, dz);
+    if (lo <= 0.2 && hi >= 0.9) return true; // wall / partition / lintel / railing runs
+    if (lo <= 0.5 && hi >= 0.9 && dy >= 1.6) return true; // full-height wall stacks
+    if (dy <= 0.35 && dx >= 8 && dz >= 8) return true; // floor / roof plates
+    if (dx >= 10 && dz >= 10) return true; // whole building masses
+    return false;
+  }
+
+  private portalWarn(kind: string, cx: number, cy: number, cz: number, p: { x: number; z: number }) {
+    this.doorwayWarns++;
+    if (this.doorwayWarns <= 40) {
+      console.warn(`[doorway] ${kind} at (${cx.toFixed(1)}, ${cy.toFixed(1)}, ${cz.toFixed(1)}) blocks door portal (${p.x.toFixed(1)}, ${p.z.toFixed(1)}) - move the prop or the door`);
+    }
+  }
+
+  /**
+   * Doorway clearance guard: a prop-classified block that intrudes on a door
+   * portal keep-clear zone is slid along the wall (or away from the doorway)
+   * to the nearest spot clear of every portal — the mesh and its collider
+   * move together, deterministically, so all peers agree. Returns the new
+   * centre, or null when the spot is boxed in (finalize audit then flags it
+   * for a manual fix). Structural shell pieces never reach here.
+   */
+  /** True when an AABB would interpenetrate an already-placed static
+   *  collider (2 cm shrink so flush contact — crates against walls, stacked
+   *  crates — still counts as clear). Used to keep portal nudges from
+   *  sliding props into neighbouring geometry. */
+  private spotOverlapsColliders(minX: number, maxX: number, minY: number, maxY: number, minZ: number, maxZ: number) {
+    const S = 0.02;
+    for (const c of this.colliders) {
+      if (c.t === "cyl") {
+        if (maxY <= c.minY + S || minY >= c.maxY - S) continue;
+        const qx = Math.max(minX, Math.min(maxX, c.x));
+        const qz = Math.max(minZ, Math.min(maxZ, c.z));
+        if ((qx - c.x) ** 2 + (qz - c.z) ** 2 < (c.r - S) * (c.r - S)) return true;
+      } else {
+        if (maxX <= c.minX + S || minX >= c.maxX - S) continue;
+        if (maxY <= c.minY + S || minY >= c.maxY - S) continue;
+        if (maxZ <= c.minZ + S || minZ >= c.maxZ - S) continue;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private nudgeOutOfPortals(cx: number, cy: number, cz: number, w: number, h: number, d: number): [number, number] | null {
+    const p0 = this.portalHit(cx - w / 2, cx + w / 2, cy - h / 2, cy + h / 2, cz - d / 2, cz + d / 2);
+    if (!p0) return null;
+    const hw = p0.w / 2 + 0.5 - 0.02;
+    const reach = 1.28;
+    const cands: [number, number][] = p0.along === "x"
+      ? [
+          [(p0.x + hw) - (cx - w / 2), 0], [(p0.x - hw) - (cx + w / 2), 0],
+          [0, (p0.z + reach) - (cz - d / 2)], [0, (p0.z - reach) - (cz + d / 2)],
+        ]
+      : [
+          [0, (p0.z + hw) - (cz - d / 2)], [0, (p0.z - hw) - (cz + d / 2)],
+          [(p0.x + reach) - (cx - w / 2), 0], [(p0.x - reach) - (cx + w / 2), 0],
+        ];
+    for (const extra of [2.2, 4.4]) {
+      for (const [dx, dz] of [...cands]) cands.push([dx + Math.sign(dx) * extra, dz + Math.sign(dz) * extra]);
+    }
+    cands.sort((a, b) => Math.hypot(a[0], a[1]) - Math.hypot(b[0], b[1]));
+    for (const [dx, dz] of cands) {
+      const nx = cx + dx, nz = cz + dz;
+      if (!this.portalHit(nx - w / 2, nx + w / 2, cy - h / 2, cy + h / 2, nz - d / 2, nz + d / 2)
+        && !this.spotOverlapsColliders(nx - w / 2, nx + w / 2, cy - h / 2, cy + h / 2, nz - d / 2, nz + d / 2)) {
+        this.portalWarn("nudged prop", cx, cy, cz, p0);
+        return [nx, nz];
+      }
+    }
+    this.portalWarn("BLOCKED prop (no clear spot)", cx, cy, cz, p0);
+    return null;
+  }
+
   private block(
     bucket: string, cx: number, cy: number, cz: number, w: number, h: number, d: number,
     color: number, collide = true, uvScale = 2.5,
   ) {
+    if (collide && !this.wallLike(w, h, d)) {
+      const n = this.nudgeOutOfPortals(cx, cy, cz, w, h, d);
+      if (n) { cx = n[0]; cz = n[1]; }
+    }
     const g = this.boxGeo(w, h, d, uvScale);
     g.translate(cx, cy, cz);
     this.add(bucket, paint(g, color));
@@ -1287,6 +1426,7 @@ export class World {
     ocx: number, ocz: number, along: "x" | "z", w: number, y0: number, y1: number,
     inDir: number, steel: boolean, double: boolean, thick = 0.3,
   ) {
+    this.doorPortals.push({ x: ocx, z: ocz, along, w, y0, thick });
     const bucket = steel ? "metal" : "wood";
     const trimC = steel ? 0x3c4046 : 0x5f4630;
     const midY = (y0 + y1) / 2;
@@ -1379,6 +1519,34 @@ export class World {
 
   /** Glowing supply crate: static body + collider here, animated lid/beacon in Pickups. */
   private lootCrate(x: number, z: number, gold?: boolean, floorY?: number, yaw = 0) {
+    // keep supply crates out of door portal keep-clear zones: slide along the
+    // portal axis (then perpendicular) to the first clear spot within 3.2 m.
+    // Pure function of build order, so every peer nudges identically.
+    {
+      const side0 = Math.abs(Math.sin(yaw)) > 0.5;
+      const cw = side0 ? 0.95 : 1.5, cd = side0 ? 1.5 : 0.95;
+      const y0of = (cx2: number, cz2: number) => floorY ?? Math.max(this.getHeight(cx2, cz2), this.supportHeight(cx2, cz2, this.getHeight(cx2, cz2) + 1.5));
+      const hitAt = (cx2: number, cz2: number) => {
+        const yy = y0of(cx2, cz2);
+        return this.portalHit(cx2 - cw / 2, cx2 + cw / 2, yy, yy + 0.9, cz2 - cd / 2, cz2 + cd / 2);
+      };
+      let hit = hitAt(x, z);
+      if (hit) {
+        const clearAt = (nx: number, nz: number) => {
+          if (hitAt(nx, nz)) return false;
+          const yy = y0of(nx, nz);
+          return !this.spotOverlapsColliders(nx - cw / 2, nx + cw / 2, yy, yy + 0.9, nz - cd / 2, nz + cd / 2);
+        };
+        const cands: [number, number][] = [];
+        for (const s of [1.5, -1.5, 2.4, -2.4, 3.2, -3.2]) {
+          cands.push(hit.along === "x" ? [x + s, z] : [x, z + s]);
+          cands.push(hit.along === "x" ? [x, z + s] : [x + s, z]);
+        }
+        for (const [nx, nz] of cands) {
+          if (clearAt(nx, nz)) { x = nx; z = nz; break; }
+        }
+      }
+    }
     const gy0 = this.getHeight(x, z);
     const y = floorY ?? Math.max(gy0, this.supportHeight(x, z, gy0 + 1.5));
     if (gold === undefined) {
@@ -1698,7 +1866,7 @@ export class World {
       this.drainpipe(px, pz, base + 0.12, base + H - 0.3);
     }
     // entrance step + tilted canopy awning on struts
-    this.block("concrete", doorCx + outX * 0.72, base + 0.07, doorCz + outZ * 0.72,
+    this.block("concrete", doorCx + outX * 0.72, base - 0.02, doorCz + outZ * 0.72,
       doorAlongX ? 3.0 : 1.15, 0.14, doorAlongX ? 1.15 : 3.0, 0x8d8579);
     const awn = this.boxGeo(doorAlongX ? 3.0 : 1.1, 0.07, doorAlongX ? 1.1 : 3.0, 2.5);
     if (doorAlongX) awn.rotateX(0.42 * outZ); else awn.rotateZ(-0.42 * outX);
@@ -1860,6 +2028,9 @@ export class World {
   }
 
   private sandbags(x: number, z: number, alongX: boolean, len: number) {
+    // doorway clearance: slide the whole bag line (visuals + collider) clear
+    const n = this.nudgeOutOfPortals(x, this.getHeight(x, z) + 0.26, z, alongX ? len : 0.55, 1.52, alongX ? 0.55 : len);
+    if (n) { x = n[0]; z = n[1]; }
     const base = this.getHeight(x, z);
     for (let layer = 0; layer < 4; layer++) {
       const n = Math.floor(len / 0.62) - (layer % 2);
@@ -2202,8 +2373,9 @@ export class World {
           const dcx = cx + uc + s3 * 0.34;
           const fz = cz + sign * (D / 2);
           this.block("concrete", dcx, yB + 2.62, fz + sign * 0.62, 2.6, 0.16, 1.35, 0x8f8a7e);
-          for (const px of [-1.15, 1.15]) this.block("steel", dcx + px, yB + 1.3, fz + sign * 1.18, 0.14, 2.6, 0.14, 0x707b84);
-          this.block("concrete", dcx, yB + 0.05, fz + sign * 0.55, 2.4, 0.1, 1.1, 0x9a958a);
+          // posts stand clear of the door portal zone (1.3 m deep, width + 1.0 m)
+          for (const px of [-1.15, 1.15]) this.block("steel", dcx + px, yB + 1.3, fz + sign * 1.38, 0.14, 2.6, 0.14, 0x707b84);
+          this.block("concrete", dcx, yB - 0.02, fz + sign * 0.55, 2.4, 0.1, 1.1, 0x9a958a);
         }
       }
       // painted floor number beside the stairwell door
@@ -2214,7 +2386,7 @@ export class World {
         this.group.add(plate);
       }
       // interior: stairwell partition, corridor walls, unit cross walls
-      this.wallRun(cx + partX, cz, yB, yT, "z", D - 2 * T, 0.15, "plaster", 0xd8d0c0, [doorOp(0, yB), doorOp(-D / 2 + 1.05, yB), doorOp(-D / 2 + 3.15, yB)]);
+      this.wallRun(cx + partX, cz, yB, yT, "z", D - 2 * T, 0.15, "plaster", 0xd8d0c0, [doorOp(0, yB), doorOp(-D / 2 + 1.85, yB), doorOp(-D / 2 + 3.95, yB)]);
       const corrLen = cx + W / 2 - T - (cx + partX);
       const corrC = cx + partX + corrLen / 2;
       const corrDoors = unitC.map((uc) => doorOp(uc - (corrC - cx), yB));
@@ -2243,14 +2415,17 @@ export class World {
       } else {
         this.lootCrate(cx + unitC[i % 3] - s3 * 0.3 + 0.35, cz - sign * (D / 2 - T - 0.62), undefined, yB, sign > 0 ? 0 : Math.PI);
       }
-      // balconies on the street facade (floors 1+)
+      // balconies on the street facade (floors 1+) — centred on the balcony
+      // door (uc + s3*0.34) so the side cheeks stand clear of its portal zone
       if (i >= 1) {
         for (const uc of unitC) {
           const bz = cz + sign * (D / 2 + 0.75);
-          this.block("concrete", cx + uc, yB - 0.07, bz, 3.2, 0.18, 1.5, 0xa8a294);
-          this.railing(cx + uc, bz + sign * 0.68, yB + 0.02, "x", 3.2, "metal", 0x8a959e);
-          this.railing(cx + uc - 1.54, bz - sign * 0.1, yB + 0.02, "z", 1.3, "metal", 0x8a959e);
-          this.railing(cx + uc + 1.54, bz - sign * 0.1, yB + 0.02, "z", 1.3, "metal", 0x8a959e);
+          const dcx = cx + uc + s3 * 0.34;
+          const bw = Math.min(3.4, s3 * 0.92);
+          this.block("concrete", dcx, yB - 0.07, bz, bw, 0.18, 1.5, 0xa8a294);
+          this.railing(dcx, bz + sign * 0.68, yB + 0.02, "x", bw, "metal", 0x8a959e);
+          this.railing(dcx - bw / 2 + 0.06, bz - sign * 0.1, yB + 0.02, "z", 1.3, "metal", 0x8a959e);
+          this.railing(dcx + bw / 2 - 0.06, bz - sign * 0.1, yB + 0.02, "z", 1.3, "metal", 0x8a959e);
         }
       }
       if (i < floors) this.slab(cx, cz, fy(i + 1) === fy(floors) ? fy(i + 1) + 0.25 : fy(i + 1), W - 0.2, D - 0.2, i === 0 ? "linoleum" : "concrete", 0xb3aa9c, [hole]);
@@ -2322,7 +2497,7 @@ export class World {
     // front porch: deck, corner posts and a flat cap over the facade door
     {
       const pz = cz + faceSign * (d / 2 + 0.8);
-      this.block("concrete", cx, fy(0) + 0.06, pz, 3.6, 0.12, 1.7, 0xa8a294);
+      this.block("concrete", cx, fy(0) - 0.01, pz, 3.6, 0.12, 1.7, 0xa8a294);
       for (const px of [-1.6, 1.6]) this.block("wood", cx + px, fy(0) + 1.35, pz + faceSign * 0.72, 0.15, 2.7, 0.15, 0x6b4a2c);
       this.block("roof", cx, fy(0) + 2.78, pz, 3.9, 0.12, 1.9, 0x6e6a62);
     }
@@ -2399,9 +2574,9 @@ export class World {
         this.block("metal", cx + w * 0.3 - 1.35, yB + 0.92, cz - faceSign * (d / 2 - T - 0.45), 0.58, 0.05, 0.55, 0x14161a, false);
         this.block("metal", cx + w / 2 - T - 0.42, yB + 0.95, cz - faceSign * (d / 2 - T - 0.5), 0.8, 1.9, 0.75, 0xb9bcbe);
         // dining table (east room, clear of both door paths)
-        this.block("wood", cx + w * 0.3, yB + 0.74, cz - faceSign * 0.7, 1.7, 0.08, 1.0, 0x8a6a44);
+        this.block("wood", cx + w * 0.3, yB + 0.74, cz - faceSign * 2.3, 1.7, 0.08, 1.0, 0x8a6a44);
         for (const lx of [-0.75, 0.75]) for (const lz of [-0.4, 0.4]) {
-          this.block("wood", cx + w * 0.3 + lx, yB + 0.35, cz - faceSign * 0.7 + lz, 0.09, 0.7, 0.09, 0x6b4a2c);
+          this.block("wood", cx + w * 0.3 + lx, yB + 0.35, cz - faceSign * 2.3 + lz, 0.09, 0.7, 0.09, 0x6b4a2c);
         }
         // west-room living corner: sofa + coffee table on a rug, shelf on the partition
         this.block("plaster", cx - w * 0.24, yB + 0.38, cz - faceSign * (d / 2 - T - 0.62), 1.95, 0.5, 0.95, 0x5d6b52);
@@ -2520,7 +2695,7 @@ export class World {
     this.twoStoryHouse(p.x - 34, p.z - 11, 14, 10, "N", "brick", 0xab9478);
     this.twoStoryHouse(p.x + 26.5, p.z - 11, 13, 10, "N", "plaster", 0xcfc3a8);
     this.twoStoryHouse(p.x + 22, p.z + 14, 14, 10, "S", "brick", 0x9c8874);
-    this.lootCrate(p.x - 29.5, p.z - 13, false, this.getHeight(p.x - 34, p.z - 11) + 0.15);
+    this.lootCrate(p.x - 29.5, p.z - 8.5, false, this.getHeight(p.x - 34, p.z - 11) + 0.15); // east room floor, clear of table + partition door
     this.lootCrate(p.x + 26, p.z - 13, true, this.getHeight(p.x + 26.5, p.z - 11) + 0.15);
     this.block("metal", p.x - 3, base + 0.7, p.z - 2.5, 2.2, 1.4, 1.2, 0x3e5a44);
     this.sandbags(p.x - 12, p.z - 2, true, 3.8);
@@ -3142,8 +3317,8 @@ export class World {
     const base = this.getHeight(p.x, p.z);
     const pad = base + 0.12;
     this.slab(p.x, p.z + 2, pad, 18, 13, "asphalt", 0x6e6e70);
-    // canopy over the pumps
-    const cx = p.x - 2;
+    // canopy over the pumps (east pillars stand clear of the kiosk door lane)
+    const cx = p.x - 3.5;
     const cz = p.z + 2;
     for (const sx of [-5, 5]) for (const sz of [-3.2, 3.2])
       this.block("steel", cx + sx, pad + 2.2, cz + sz, 0.35, 4.4, 0.35, 0x9aa4ac);
@@ -3168,7 +3343,7 @@ export class World {
     this.parapet(kx, kz, base + 3.55, 7.4, 5.4, 0.5, "plaster", 0xcabfa2);
     this.roofProps(kx, kz, base + 3.55, 7.4, 5.4, 0xd8cfb8, []);
     this.block("wood", kx + 2.6, kFloor + 0.5, kz, 0.7, 1.0, 3.2, 0x8a6a48);
-    this.block("metal", kx - 1, kFloor + 0.8, kz + 1.6, 2.2, 1.6, 0.6, 0x77828b);
+    this.block("metal", kx - 0.3, kFloor + 0.8, kz + 1.6, 2.2, 1.6, 0.6, 0x77828b);
     this.dropLoot(kx + 1, kFloor, kz); // kiosk — standard
     this.dropLoot(kx - 2, kFloor, kz - 1);
     // horizontal storage tank behind the kiosk
@@ -3188,7 +3363,7 @@ export class World {
     this.sandbags(p.x - 6, p.z - 6, true, 3.4);
     // rear storage shed, crouch walls and pump-side jersey barriers
     this.shed(p.x + 11, p.z - 10, 5, 4, "S", "metal", 0x8a959e, 0x707578);
-    this.coverWall(p.x - 8, p.z - 9, "x", 7, 1.15, "concrete", 0xa8a294);
+    this.coverWall(p.x - 4, p.z - 16, "x", 7, 1.15, "concrete", 0xa8a294); // north of the warehouse, clear of its east door
     this.coverWall(p.x + 12, p.z + 4, "z", 6, 1.2, "concrete", 0x9a958a);
     this.block("concrete", p.x - 7, base + 0.5, p.z - 3, 2.2, 1.0, 0.6, 0xa8a294);
     this.block("concrete", p.x + 7, base + 0.5, p.z + 8, 2.2, 1.0, 0.6, 0xa8a294);
@@ -3487,8 +3662,10 @@ export class World {
     if (alongX) this.sandbags(x + 2.8, z - 2.9, true, 3.4);
     else this.sandbags(x - 2.9, z + 2.8, false, 3.4);
     // Czech hedgehog in the ditch line (beams visual; thin bullet-open box)
-    const hx = alongX ? x - 3.4 : x + 3.2;
-    const hz = alongX ? z + 3.4 : z - 3.4;
+    let hx = alongX ? x - 3.4 : x + 3.2;
+    let hz = alongX ? z + 3.4 : z - 3.4;
+    const hn = this.nudgeOutOfPortals(hx, this.getHeight(hx, hz) + 0.5, hz, 1.7, 1.4, 1.7);
+    if (hn) { hx = hn[0]; hz = hn[1]; }
     const hy = this.getHeight(hx, hz);
     this.beam(hx - 0.8, hy + 0.25, hz - 0.8, hx + 0.8, hy + 1.15, hz + 0.8, 0.17, "steel", 0x707b84);
     this.beam(hx - 0.8, hy + 1.15, hz + 0.8, hx + 0.8, hy + 0.25, hz - 0.8, 0.17, "steel", 0x707b84);
@@ -3505,7 +3682,6 @@ export class World {
       const cone = new THREE.ConeGeometry(0.17, 0.52, 8);
       cone.translate(cx, cy + 0.26, cz);
       this.add("concrete", paint(cone, 0xd86a20));
-      this.colliders.push({ t: "cyl", x: cx, z: cz, r: 0.16, minY: cy, maxY: cy + 0.5, bullet: false });
     }
     // boom gate across the blocked lane (post + striped arm; bullets pass)
     const gx = alongX ? x + 1.8 : x - 3.3;
@@ -3552,7 +3728,7 @@ export class World {
     const iron = this.pois.find((p) => p.name === "IRONWORKS")!;
     this.checkpoint(iron.x + 36, iron.z + 2, false);
     const acad = this.pois.find((p) => p.name === "THE ACADEMY")!;
-    this.checkpoint(acad.x - 24, acad.z + 26, true);
+    this.checkpoint(acad.x - 24, acad.z + 40, true); // north of the west wing (was inside its footprint)
   }
 
   /**
@@ -4657,7 +4833,7 @@ export class World {
     // radar dome (NE corner): equipment drum + annex entry + hemispherical radome
     this.kvBuildingCount++;
     {
-      const rx = p.x + 31, rz = p.z - 22;
+      const rx = p.x + 31, rz = p.z - 26; // south enough to clear the east barracks corner
       const gy = this.getHeight(rx, rz);
       const drum = new THREE.CylinderGeometry(4.2, 4.5, 3.2, 14);
       drum.translate(rx, gy + 1.6, rz);
@@ -4667,11 +4843,11 @@ export class World {
       dome.translate(rx, gy + 3.2, rz);
       this.add("plaster", paint(dome, 0xdcd8cc));
       this.colliders.push({ t: "cyl", x: rx, z: rz, r: 4.0, minY: gy + 3.2, maxY: gy + 6.4 });
-      // annex entry hut on the south tangent
+      // annex entry hut on the south tangent (door faces away from the drum)
       const ax = rx, az = rz + 5.6;
       this.outerWalls(ax, az, gy, gy + 3.0, 3.6, 2.8, 0.25, "concrete", 0xa8a294, {
-        S: [doorOp(0, gy + 0.1)],
-        N: [winOp(0, gy + 0.1)],
+        S: [winOp(0, gy + 0.1)],
+        N: [doorOp(0, gy + 0.1)],
         E: [], W: [],
       });
       this.slab(ax, az, gy + 3.0, 3.8, 3.0, "roof", 0x6e6a62);
@@ -4682,7 +4858,7 @@ export class World {
     this.kvGuardTower(p.x + 38, p.z - 28);
     this.kvGuardTower(p.x + 38, p.z + 28);
     // interior barricade lines + sandbag nests
-    for (const [bx, bz, yaw] of [[-8, -22, 0.4], [12, 22, -0.3], [26, -4, 1.2], [-26, 4, 0.9]] as const) {
+    for (const [bx, bz, yaw] of [[-14, -24, 0.4], [12, 22, -0.3], [26, -4, 1.2], [-26, 4, 0.9]] as const) { // SW line shifted clear of the west barracks door
       for (let i = -1; i <= 1; i++) {
         this.kvBox("concrete", p.x + bx + Math.cos(yaw) * i * 2.4, this.getHeight(p.x + bx, p.z + bz) + 0.55, p.z + bz + Math.sin(yaw) * i * 2.4, 2.2, 1.0, 0.7, 0x9a958a, -yaw);
       }
@@ -5084,12 +5260,14 @@ export class World {
     for (const kx of [-16, 16]) {
       this.block("metal", cx + kx, f0 + 0.6, cz + 16, 4, 1.2, 1.6, 0x565e64);
     }
-    // loading dock decks + rolled-up door panels on the rear wall
+    // loading dock decks + rolled-up door panels on the rear (bay) wall: the
+    // rear wall line is cz + 21, so decks sit at cz + 23.4 in front of the four
+    // raised rear bays — never across the storefront double doors (cz - 21).
     for (const dx of [-18, -6, 6, 18]) {
-      this.slab(cx + dx, cz - 23.4, f0 + 0.9, 5.4, 4.6, "concrete", 0x8f8a7e);
-      this.block("steel", cx + dx, f0 + 4.35, cz - 20.8, 4.0, 0.8, 0.16, 0x707b84, false);
-      this.block("concrete", cx + dx + 2.6, f0 + 0.45, cz - 25.4, 0.5, 0.9, 0.5, 0x9a958a, false);
-      this.block("concrete", cx + dx - 2.6, f0 + 0.45, cz - 25.4, 0.5, 0.9, 0.5, 0x9a958a, false);
+      this.slab(cx + dx, cz + 23.4, f0 + 0.9, 5.4, 4.6, "concrete", 0x8f8a7e);
+      this.block("steel", cx + dx, f0 + 4.35, cz + 20.8, 4.0, 0.8, 0.16, 0x707b84, false);
+      this.block("concrete", cx + dx + 2.6, f0 + 0.45, cz + 25.4, 0.5, 0.9, 0.5, 0x9a958a, false);
+      this.block("concrete", cx + dx - 2.6, f0 + 0.45, cz + 25.4, 0.5, 0.9, 0.5, 0x9a958a, false);
     }
     this.ladder(cx + 32.6, cz + 10, f0 - 0.2, topY, 1, 0);
     this.ladder(cx - 32.6, cz - 10, f0 - 0.2, topY, -1, 0);
@@ -5249,7 +5427,7 @@ export class World {
     const T3 = { x: p.x + 30, z: towerZ, fl: 8 };
     const blocks: [number, number, number, number, number, string, Side][] = [
       [p.x - 32, p.z + 30, 22, 16, 4, "plaster", "S"],
-      [p.x + 2, p.z + 38, 24, 16, 3, "brick", "S"],
+      [p.x + 4.4, p.z + 38, 24, 16, 3, "brick", "S"], // shifted east: shell cleared the mid-west tower by 0.4 m
       [p.x + 33, p.z + 27, 20, 15, 4, "plaster", "S"],
       [p.x + 41, p.z - 6, 18, 20, 3, "plaster", "S"],
       [p.x - 44, p.z - 6, 18, 20, 4, "brick", "S"],
@@ -5796,7 +5974,7 @@ export class World {
       const lx = p.x - 30 + i * 12;
       this.block("metal", lx, gyT + 2.2, p.z + 36.5, 0.16, 4.2, 0.16, 0x4a5058, false);
       this.block("steel", lx, gyT + 4.4, p.z + 36.5, 0.5, 0.2, 0.5, 0xd8d3c3, false);
-      this.kvBox("rock", lx + 5, gyT + 0.5, p.z + 38.5, 2.6, 0.9, 1.0, 0x3f5a34, 0);
+      this.kvBox("rock", lx + 11, gyT + 0.5, p.z + 38.5, 2.6, 0.9, 1.0, 0x3f5a34, 0); // between shopfront doors, clear of their portals
     }
     this.kvSupply(p.x - 13, p.z + 38.4);
     this.kvSupply(p.x + 9, p.z + 38.4);
@@ -8172,6 +8350,32 @@ export class World {
   }
 
   finalizeColliders() {
+    // doorway clearance audit over the raw (pre-merge) static collider list
+    this.doorwayBlockers.length = 0;
+    this.doorwayStructural = 0;
+    for (const c of this.colliders) {
+      const b = c.t === "cyl"
+        ? { minX: c.x - c.r, maxX: c.x + c.r, minY: c.minY, maxY: c.maxY, minZ: c.z - c.r, maxZ: c.z + c.r }
+        : c;
+      const hit = c.t === "cyl"
+        ? this.portalHitCyl(c.x, c.z, c.r, c.minY, c.maxY)
+        : this.portalHit(b.minX, b.maxX, b.minY, b.maxY, b.minZ, b.maxZ);
+      if (hit) {
+        const dx = b.maxX - b.minX, dy = b.maxY - b.minY, dz = b.maxZ - b.minZ;
+        const structural = c.t === "ramp" || this.wallLike(dx, dy, dz);
+        if (structural) this.doorwayStructural++;
+        this.doorwayBlockers.push({
+          x: (b.minX + b.maxX) / 2, y: (b.minY + b.maxY) / 2, z: (b.minZ + b.maxZ) / 2,
+          px: hit.x, pz: hit.z, along: hit.along, py0: hit.y0, dx, dy, dz, structural,
+        });
+      }
+    }
+    const props = this.doorwayBlockers.length - this.doorwayStructural;
+    if (props) {
+      console.warn(`[doorway] ${props} prop collider(s) intrude on ${this.doorPortals.length} door portals (${this.doorwayStructural} structural, ${this.doorwayWarns} guard actions) - see doorwayBlockers`);
+    } else {
+      console.info(`[doorway] ${this.doorPortals.length} portals clear of props (${this.doorwayStructural} structural shell pieces in side margins, ${this.doorwayWarns} props nudged clear at build)`);
+    }
     this.mergeColliders();
     this.grid.clear();
     for (const c of this.colliders) this.grid.insert(c);
@@ -8668,9 +8872,9 @@ export class World {
       g.strokeStyle = "rgba(20,20,20,0.8)";
       g.strokeRect(px(f.x + f.w / 2), pz(f.z + f.d / 2), f.w, f.d);
     }
-    // POI markers + uppercase labels
-    g.textAlign = "center";
-    g.font = "700 25px system-ui, sans-serif";
+    // POI dot markers only — names are drawn exactly once, dynamically, by
+    // hudDraw on the full tactical map. Baking text into this shared raster
+    // duplicated it on the full map and blew giant letters up on the minimap.
     for (const p of this.pois) {
       const X = px(p.x), Y = pz(p.z);
       g.beginPath();
@@ -8680,11 +8884,6 @@ export class World {
       g.strokeStyle = "#111";
       g.lineWidth = 2;
       g.stroke();
-      g.lineWidth = 5;
-      g.strokeStyle = "rgba(10,14,18,0.85)";
-      g.strokeText(p.name, X, Y - 12);
-      g.fillStyle = "#ffffff";
-      g.fillText(p.name, X, Y - 12);
     }
   }
 }

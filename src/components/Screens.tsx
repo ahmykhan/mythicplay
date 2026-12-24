@@ -10,6 +10,7 @@ import { MAX_PLAYERS } from "../game/net";
 import type { FriendView, HudState, Results, Toast as ToastData } from "../game/store";
 import type { Loadout } from "../game/loadout";
 import type { LethalId, Perk1, Perk2, Perk3, TacticalId } from "../game/types";
+import { BIND_CATEGORIES, BIND_DEFS, bindLabel, bindingLabel, findBindingConflict, getBinding, onBindingsChanged, resetBindings, setBinding } from "../game/keybinds";
 import { cn } from "../utils/cn";
 import { Icon, WeaponIcon } from "./Icons";
 
@@ -88,6 +89,110 @@ function VolSlider({ label, value, onChange }: { label: string; value: number; o
         <span className="w-10 text-right text-sm tabular-nums">{Math.round(value * 100)}%</span>
       </span>
     </label>
+  );
+}
+
+function KeybindPanel() {
+  const [, setVer] = useState(0);
+  const [captureId, setCaptureId] = useState<string | null>(null);
+  const [conflict, setConflict] = useState<{ id: string; code: string; other: string } | null>(null);
+
+  useEffect(() => onBindingsChanged(() => setVer((v) => v + 1)), []);
+
+  // while capturing, the next key or mouse button becomes the new binding
+  useEffect(() => {
+    if (!captureId) return;
+    const apply = (code: string) => {
+      const other = findBindingConflict(captureId, code);
+      setCaptureId(null);
+      if (other) setConflict({ id: captureId, code, other });
+      else setBinding(captureId, code);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.code === "Escape") setCaptureId(null); // ESC cancels (it stays the fixed pause key)
+      else apply(e.code);
+    };
+    const onMouse = (e: MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      apply(`mouse${e.button}`);
+    };
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("mousedown", onMouse, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("mousedown", onMouse, true);
+    };
+  }, [captureId]);
+
+  const swapConflict = () => {
+    if (!conflict) return;
+    setBinding(conflict.other, getBinding(conflict.id));
+    setBinding(conflict.id, conflict.code);
+    setConflict(null);
+  };
+  const labelOf = (id: string) => BIND_DEFS.find((d) => d.id === id)?.label ?? id;
+  const miniBtn = "pointer-events-auto rounded-sm border border-white/30 bg-black/55 px-2 py-0.5 text-[11px] font-bold tracking-wider text-white transition hover:bg-white/15 active:scale-95";
+
+  return (
+    <div className="space-y-3">
+      <p className="text-xs font-semibold text-white/50">Click a binding, then press any key or mouse button. ESC cancels. Changes apply instantly and are saved.</p>
+      {BIND_CATEGORIES.map((cat) => (
+        <div key={cat}>
+          <div className="mb-1 mt-2 font-display text-sm tracking-widest text-pubg">{cat.toUpperCase()}</div>
+          {BIND_DEFS.filter((d) => d.category === cat).map((d) => (
+            <div key={d.id}>
+              <div className="flex items-center justify-between gap-3 border-b border-white/5 py-1">
+                <span className="text-sm font-bold text-white/85">
+                  {d.label}
+                  {d.hint && <span className="block text-[10px] font-semibold text-white/40">{d.hint}</span>}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConflict(null);
+                    setCaptureId(captureId === d.id ? null : d.id);
+                  }}
+                  className={cn(
+                    "pointer-events-auto min-w-28 rounded-sm border px-3 py-1 text-center font-display text-base tracking-wider transition active:scale-95",
+                    captureId === d.id ? "animate-pulse border-pubg bg-pubg text-neutral-900" : "border-white/30 bg-black/55 text-white hover:bg-white/15",
+                  )}
+                >
+                  {captureId === d.id ? "PRESS KEY…" : bindingLabel(getBinding(d.id))}
+                </button>
+              </div>
+              {conflict && conflict.id === d.id && (
+                <div className="flex items-center gap-2 bg-amber-500/15 px-2 py-1.5 text-xs font-bold text-amber-200">
+                  <span className="flex-1">
+                    {bindingLabel(conflict.code)} is already bound to {labelOf(conflict.other)}. Swap the two?
+                  </span>
+                  <button type="button" onClick={swapConflict} className={miniBtn}>SWAP</button>
+                  <button type="button" onClick={() => setConflict(null)} className={miniBtn}>CANCEL</button>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      ))}
+      <div className="flex items-center justify-between gap-3 pt-1">
+        <p className="text-[11px] font-semibold leading-snug text-white/45">
+          Fixed keys: ESC pause · mouse wheel cycles weapons · Ctrl+1–4 vehicle seats · middle mouse optic/ping · side buttons melee · 7/8/9 buy quick-select
+        </p>
+        <button
+          type="button"
+          onClick={() => {
+            setConflict(null);
+            setCaptureId(null);
+            resetBindings();
+          }}
+          className={cn(miniBtn, "!px-3 !py-1 !text-xs shrink-0")}
+        >
+          RESET DEFAULTS
+        </button>
+      </div>
+    </div>
   );
 }
 
@@ -1067,7 +1172,8 @@ function LoadoutPanel({ game, hud }: { game: Game; hud: HudState }) {
 }
 
 export function MainMenu({ game, hud }: { game: Game; hud: HudState }) {
-  const [panel, setPanel] = useState<"help" | "settings" | "profile" | "loadout" | "friends" | "outfits" | "guns" | null>(null);
+  const [tab, setTab] = useState<"play" | "loadout" | "settings" | "controls">("play");
+  const [panel, setPanel] = useState<"help" | "profile" | "friends" | "outfits" | "guns" | null>(null);
   const [code, setCode] = useState(hud.joinCode);
   const profile = hud.profile;
   const unlocked = profile?.unlocked ?? 1;
@@ -1079,14 +1185,14 @@ export function MainMenu({ game, hud }: { game: Game; hud: HudState }) {
   }, [hud.joinCode]);
 
   useEffect(() => {
-    if (panel) return;
+    if (panel || tab !== "play") return;
     const onKey = (e: KeyboardEvent) => {
       if (e.repeat || e.target instanceof HTMLButtonElement || e.target instanceof HTMLInputElement) return;
       if (e.code === "Enter" || e.code === "NumpadEnter") game.startCampaign(level);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [game, panel, level]);
+  }, [game, panel, level, tab]);
 
   const join = () => void game.joinRoom(code);
   const arrow = "pointer-events-auto w-10 rounded-sm border border-white/30 bg-black/55 font-display text-2xl disabled:opacity-30";
@@ -1094,7 +1200,7 @@ export function MainMenu({ game, hud }: { game: Game; hud: HudState }) {
   return (
     <div className="pointer-events-none absolute inset-0">
       <div className="absolute inset-0 bg-gradient-to-r from-black/75 via-black/25 to-transparent portrait:bg-gradient-to-t portrait:from-black/85 portrait:via-transparent portrait:to-black/55" />
-      <div className="relative flex h-full flex-col justify-between gap-2 p-5 sm:p-10 short:p-3">
+      <div className="relative flex h-full flex-col gap-2 p-5 sm:p-10 short:p-3">
         <div className="flex items-start justify-between gap-3">
           <Title />
           <div className="flex flex-col items-end gap-2">
@@ -1111,6 +1217,43 @@ export function MainMenu({ game, hud }: { game: Game; hud: HudState }) {
           </div>
         </div>
 
+        <div className="flex flex-wrap gap-1">
+          {([["play", "PLAY"], ["loadout", "LOADOUT"], ["settings", "SETTINGS"], ["controls", "CONTROLS"]] as const).map(([id, name]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setTab(id)}
+              className={cn(
+                "pointer-events-auto rounded-sm border px-4 py-1 font-display text-lg tracking-wider transition active:scale-95",
+                tab === id ? "border-pubg bg-pubg text-neutral-900" : "border-white/30 bg-black/55 text-white/75 hover:bg-white/10",
+              )}
+            >
+              {name}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="font-display text-sm tracking-widest text-white/60">MAP</span>
+          {([["sector04", "SECTOR 04"], ["krasnov_valley", "KRASNOV VALLEY"]] as const).map(([id, name]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => game.updateSettings({ mapId: id })}
+              className={cn(
+                "pointer-events-auto rounded-sm border px-3 py-1 font-display text-base tracking-wider transition active:scale-95",
+                (hud.settings.mapId ?? hud.mapId) === id ? "border-pubg bg-pubg text-neutral-900" : "border-white/30 bg-black/55 text-white/75 hover:bg-white/10",
+              )}
+            >
+              {name}
+            </button>
+          ))}
+          <span className="text-[11px] font-bold text-white/45">solo BR + new rooms · the lobby host can still override</span>
+        </div>
+
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          {tab === "play" && (
+            <div className="flex min-h-full flex-col justify-end">
         <div className="flex w-full max-w-sm flex-col gap-2 portrait:mx-auto short:max-w-[300px] short:gap-1.5">
           <div className="flex gap-1.5">
             <button
@@ -1171,17 +1314,11 @@ export function MainMenu({ game, hud }: { game: Game; hud: HudState }) {
             </Button>
           </div>
           <div className="grid grid-cols-2 gap-1.5">
-            <Button onClick={() => setPanel("loadout")} className="!px-2 !text-lg !text-pubg">
-              LOADOUT
-            </Button>
             <Button onClick={() => setPanel("friends")} className="!px-2 !text-lg !text-[#7ab8ff]">
               FRIENDS{hud.friends.length ? ` (${hud.friends.length})` : ""}
             </Button>
             <Button onClick={() => setPanel("help")} className="!px-2 !text-lg">
               HOW TO PLAY
-            </Button>
-            <Button onClick={() => setPanel("settings")} className="!px-2 !text-lg">
-              SETTINGS
             </Button>
             <Button onClick={() => setPanel("outfits")} className="!px-2 !text-lg !text-pubg">
               OUTFITS
@@ -1191,21 +1328,29 @@ export function MainMenu({ game, hud }: { game: Game; hud: HudState }) {
             </Button>
           </div>
         </div>
+            </div>
+          )}
+          {tab === "loadout" && (
+            <div className="pointer-events-auto mx-auto w-full max-w-2xl border-t-4 border-pubg bg-[#171b1f]/90 p-4">
+              <LoadoutPanel game={game} hud={hud} />
+            </div>
+          )}
+          {tab === "settings" && (
+            <div className="pointer-events-auto mx-auto w-full max-w-md border-t-4 border-pubg bg-[#171b1f]/90 p-4">
+              <SettingsPanel game={game} hud={hud} />
+            </div>
+          )}
+          {tab === "controls" && (
+            <div className="pointer-events-auto mx-auto w-full max-w-md border-t-4 border-pubg bg-[#171b1f]/90 p-4">
+              <KeybindPanel />
+            </div>
+          )}
+        </div>
       </div>
 
       {panel === "help" && (
         <Modal title="HOW TO PLAY" onClose={() => setPanel(null)}>
           <HowToPlay />
-        </Modal>
-      )}
-      {panel === "settings" && (
-        <Modal title="SETTINGS" onClose={() => setPanel(null)}>
-          <SettingsPanel game={game} hud={hud} />
-        </Modal>
-      )}
-      {panel === "loadout" && (
-        <Modal title="LOADOUT" onClose={() => setPanel(null)}>
-          <LoadoutPanel game={game} hud={hud} />
         </Modal>
       )}
       {panel === "friends" && (
@@ -1295,7 +1440,7 @@ export function LobbyScreen({ game, hud }: { game: Game; hud: HudState }) {
                     {hud.voiceTalking && <span className="ml-2 text-[#7dffb0]">● LIVE</span>}
                   </span>
                   <button type="button" onClick={() => game.toggleVoiceChannel()} className={chip(false)}>
-                    SWITCH (Y)
+                    SWITCH ({bindLabel("voiceChannel")})
                   </button>
                 </>
               ) : (
@@ -1309,7 +1454,7 @@ export function LobbyScreen({ game, hud }: { game: Game; hud: HudState }) {
             </div>
             {hud.voiceError && <div className="mt-1 text-xs font-bold text-red-300">{hud.voiceError}</div>}
             <div className="mt-1 text-[11px] text-white/45">
-              Hold <b className="text-white/70">V</b> to talk{hud.settings.openMic ? " (open mic on)" : " (push-to-talk)"} · <b className="text-white/70">Y</b> switches EVERYONE ⇄ TEAM
+              Hold <b className="text-white/70">{bindLabel("ptt")}</b> to talk{hud.settings.openMic ? " (open mic on)" : " (push-to-talk)"} · <b className="text-white/70">{bindLabel("voiceChannel")}</b> switches EVERYONE ⇄ TEAM
             </div>
           </div>
           <div className="flex gap-1.5">
@@ -1377,13 +1522,14 @@ export function LobbyScreen({ game, hud }: { game: Game; hud: HudState }) {
 
 export function PauseMenu({ game, hud }: { game: Game; hud: HudState }) {
   const [help, setHelp] = useState(false);
+  const [tab, setTab] = useState<"game" | "controls">("game");
   const online = hud.online !== "off";
 
   useEffect(() => {
-    // while online the game itself handles P / Esc
+    // while online the game itself handles the pause key / Esc
     if (help || online) return;
     const onKey = (e: KeyboardEvent) => {
-      if (!e.repeat && (e.code === "KeyP" || e.code === "Escape")) {
+      if (!e.repeat && (e.code === getBinding("pause") || e.code === "Escape")) {
         e.preventDefault();
         game.resume();
       }
@@ -1399,6 +1545,22 @@ export function PauseMenu({ game, hud }: { game: Game; hud: HudState }) {
           <h2 className="font-display text-4xl tracking-wide short:text-3xl">{online ? "MENU" : "PAUSED"}</h2>
           <span className="text-sm font-bold text-white/60">{online ? "The match keeps running" : `LEVEL ${hud.level} · ${hud.themeName}`}</span>
         </div>
+        <div className="mb-3 flex gap-1">
+          {([["game", "GAME"], ["controls", "CONTROLS"]] as const).map(([t, name]) => (
+            <button
+              key={t}
+              type="button"
+              onClick={() => setTab(t)}
+              className={cn(
+                "flex-1 rounded-sm border px-3 py-1 font-display text-lg tracking-wider transition active:scale-95",
+                tab === t ? "border-pubg bg-pubg text-neutral-900" : "border-white/30 bg-black/55 text-white/75 hover:bg-white/10",
+              )}
+            >
+              {name}
+            </button>
+          ))}
+        </div>
+        {tab === "game" && (
         <div className="flex flex-col gap-4 short:flex-row short:items-center">
           <div className="flex flex-1 flex-col gap-2">
             <Button primary onClick={() => game.resume()}>
@@ -1406,13 +1568,22 @@ export function PauseMenu({ game, hud }: { game: Game; hud: HudState }) {
             </Button>
             {!online && <Button onClick={() => game.retry()}>RESTART LEVEL</Button>}
             {hud.online === "host" && <Button onClick={() => game.backToRoom()}>END MATCH</Button>}
-            <Button onClick={() => setHelp(true)}>CONTROLS</Button>
+            <Button onClick={() => setTab("controls")}>CONTROLS</Button>
             <Button onClick={() => game.toMenu()}>{online ? "LEAVE ROOM" : "QUIT TO MENU"}</Button>
           </div>
           <div className="flex-1 border-t border-white/10 pt-3 short:border-l short:border-t-0 short:pl-4 short:pt-0">
             <SettingsPanel game={game} hud={hud} />
           </div>
         </div>
+        )}
+        {tab === "controls" && (
+          <div className="space-y-3">
+            <KeybindPanel />
+            <Button onClick={() => setHelp(true)} className="w-full">
+              HOW TO PLAY GUIDE
+            </Button>
+          </div>
+        )}
       </div>
       {help && (
         <Modal title="CONTROLS" onClose={() => setHelp(false)}>
