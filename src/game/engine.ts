@@ -1,4 +1,7 @@
 import * as THREE from "three";
+import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { Accounts, type Profile } from "./accounts";
 import { Actor, CHUTE, FALL, GROUND, PLANE } from "./actor";
 import { AudioEngine } from "./audio";
@@ -126,6 +129,7 @@ export class Game {
   private world: World;
   private readonly effects: Effects;
   private readonly thermal: ThermalPass;
+  private readonly composer: EffectComposer;
   private readonly zone: Zone;
   private readonly pickups: Pickups;
   private readonly grenades: Grenades;
@@ -291,6 +295,16 @@ export class Game {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.scene.background = new THREE.Color(0xa7a093);
     this.renderer.setClearColor(0xa7a093);
+    // HDR pipeline: the scene renders into a HalfFloat target and the
+    // OutputPass applies the renderer's ACES tone mapping + sRGB conversion
+    // at the end, so emissives can exceed 1.0 without clipping. The thermal
+    // pass bypasses this entirely (it renders to screen itself).
+    this.composer = new EffectComposer(
+      this.renderer,
+      new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 }),
+    );
+    this.composer.addPass(new RenderPass(this.scene, this.camera));
+    this.composer.addPass(new OutputPass());
     this.renderer.domElement.className = "block h-full w-full touch-none outline-none";
     container.appendChild(this.renderer.domElement);
 
@@ -458,6 +472,10 @@ export class Game {
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
     this.renderer.setSize(w, h, false);
+    if (this.composer) {
+      this.composer.setPixelRatio(this.renderer.getPixelRatio());
+      this.composer.setSize(w, h);
+    }
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
   }
@@ -2715,7 +2733,8 @@ export class Game {
       this.thermal.renderFrame(l.me, this.actors, this.vehicles, l.thermalPal, l.thermalScreenMesh);
     } else {
       this.thermal.clearScreen();
-      this.renderer.render(this.scene, this.camera);
+      this.world.updateWaterReflection(this.renderer, this.camera);
+      this.composer.render();
     }
     const renderMs = performance.now() - t0;
     this.adaptResolution(dt);

@@ -524,6 +524,22 @@ export class World {
   private grassKey = "";
   private sky!: THREE.Mesh;
   private water!: THREE.Mesh;
+  // planar water reflection (HalfFloat target + mirrored virtual camera)
+  private waterTier: "high" | "medium" | "low" = "high";
+  private reflRT: THREE.WebGLRenderTarget | null = null;
+  private readonly reflCamera = new THREE.PerspectiveCamera();
+  private readonly reflMatrix = new THREE.Matrix4();
+  private reflFrame = 0;
+  private readonly _reflSize = new THREE.Vector2();
+  private readonly _rwPos = new THREE.Vector3();
+  private readonly _rwLook = new THREE.Vector3();
+  private readonly _rwUp = new THREE.Vector3();
+  private readonly _rwFwd = new THREE.Vector3();
+  private readonly _rwPlane = new THREE.Plane();
+  private readonly _rwQ = new THREE.Vector4();
+  private readonly _rwProjInv = new THREE.Matrix4();
+  private readonly _rwN = new THREE.Vector3();
+  private readonly _rwP = new THREE.Vector3();
   private readonly clouds: THREE.Sprite[] = [];
   private readonly smoke: { s: THREE.Sprite; x: number; y: number; z: number; p: number }[] = [];
   private readonly sun = new THREE.DirectionalLight(0xffffff, 2.5);
@@ -7483,10 +7499,81 @@ export class World {
   /* ------------------------------------------------------------ sky & lights */
 
   private buildBackdrop() {
-    const water = new THREE.Mesh(
-      new THREE.PlaneGeometry(1100, 1100),
-      new THREE.MeshLambertMaterial({ color: 0x2f6d8a, transparent: true, opacity: 0.93 }),
-    );
+    // Reflective water: planar-reflection texture (projective UVs from the
+    // mirrored camera, see updateWaterReflection) + fresnel + sun glitter.
+    // The reflection target is linear HDR; tone mapping / colour-space
+    // conversion happen in the OutputPass (or the direct renderer on low).
+    const waterVert = /* glsl */ `
+      #include <fog_pars_vertex>
+      varying vec3 vWorldPos;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        vec4 mvPosition = viewMatrix * wp;
+        gl_Position = projectionMatrix * mvPosition;
+        #include <fog_vertex>
+      }`;
+    const waterFrag = /* glsl */ `
+      uniform sampler2D tReflect;
+      uniform mat4 uTexMatrix;
+      uniform vec3 uSunDir;
+      uniform vec3 uSunColor;
+      uniform vec3 uDeepColor;
+      uniform float uTime;
+      varying vec3 vWorldPos;
+      #include <fog_pars_fragment>
+      float waterHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123); }
+      float waterNoise(vec2 p) {
+        vec2 i = floor(p), f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(waterHash(i), waterHash(i + vec2(1.0, 0.0)), f.x),
+                   mix(waterHash(i + vec2(0.0, 1.0)), waterHash(i + vec2(1.0, 1.0)), f.x), f.y);
+      }
+      void main() {
+        vec3 V = normalize(cameraPosition - vWorldPos);
+        vec2 p = vWorldPos.xz;
+        float n1 = waterNoise(p * 0.32 + vec2(uTime * 0.055, uTime * 0.04));
+        float n2 = waterNoise(p * 1.35 + vec2(-uTime * 0.085, uTime * 0.06));
+        float n3 = waterNoise(p * 3.1 + vec2(uTime * 0.14, -uTime * 0.1));
+        vec3 N = normalize(vec3((n1 - 0.5) * 0.24 + (n2 - 0.5) * 0.12 + (n3 - 0.5) * 0.05,
+                                1.0,
+                                (n2 - 0.5) * 0.24 + (n1 - 0.5) * 0.12 + (n3 - 0.5) * 0.05));
+        vec4 proj = uTexMatrix * vec4(vWorldPos, 1.0);
+        vec2 ruv = proj.xy / max(proj.w, 0.0001) + N.xz * 0.35;
+        ruv = clamp(ruv, vec2(0.002), vec2(0.998));
+        vec3 refl = texture2D(tReflect, ruv).rgb;
+        float fres = 0.025 + 0.975 * pow(1.0 - max(dot(V, N), 0.0), 5.0);
+        float dist = length(cameraPosition - vWorldPos);
+        vec3 body = mix(uDeepColor, uDeepColor * 1.5, clamp(dist / 240.0, 0.0, 1.0));
+        vec3 col = mix(body, refl, clamp(fres * 1.2, 0.05, 1.0));
+        vec3 H = normalize(V + uSunDir);
+        float ndh = max(dot(N, H), 0.0);
+        col += uSunColor * (pow(ndh, 260.0) * 3.2 + pow(ndh, 40.0) * 0.16);
+        gl_FragColor = vec4(col, 1.0);
+        #include <fog_fragment>
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`;
+    const waterMat = new THREE.ShaderMaterial({
+      uniforms: THREE.UniformsUtils.merge([
+        THREE.UniformsLib.fog,
+        {
+          tReflect: { value: null },
+          uTexMatrix: { value: new THREE.Matrix4() },
+          uSunDir: { value: this.sunDir },
+          uSunColor: { value: new THREE.Color(1.15, 1.05, 0.9) },
+          uDeepColor: { value: new THREE.Color(0x1e5568) },
+          uTime: { value: 0 },
+        },
+      ]),
+      vertexShader: waterVert,
+      fragmentShader: waterFrag,
+      fog: true,
+    });
+    // merge() clones uniform values: rebind the shared ones by reference
+    waterMat.uniforms.uTexMatrix.value = this.reflMatrix;
+    waterMat.uniforms.uSunDir.value = this.sunDir;
+    const water = new THREE.Mesh(new THREE.PlaneGeometry(1100, 1100), waterMat);
     water.rotation.x = -Math.PI / 2;
     water.position.y = WATER_Y;
     water.userData.noBatch = true;
@@ -7628,7 +7715,97 @@ export class World {
     this.clouds.forEach((c) => c.material.color.copy(cloudTint));
   }
 
+  /**
+   * Pose the mirrored reflection camera for a main camera and the water
+   * plane height: reflect position/forward/up across y=planeY, rebuild a
+   * right-handed camera via lookAt (the projective UVs un-mirror it),
+   * install the oblique near plane, and bake the texture matrix
+   * (bias · proj · viewInverse, world-position based for the shader).
+   */
+  computeReflectionCamera(camera: THREE.PerspectiveCamera, planeY: number) {
+    const cam = this.reflCamera;
+    cam.fov = camera.fov;
+    cam.aspect = camera.aspect;
+    cam.near = camera.near;
+    cam.far = camera.far;
+    camera.getWorldDirection(this._rwFwd);
+    this._rwPos.copy(camera.position);
+    this._rwPos.y = 2 * planeY - this._rwPos.y;
+    this._rwLook.copy(camera.position).add(this._rwFwd);
+    this._rwLook.y = 2 * planeY - this._rwLook.y;
+    this._rwUp.set(0, 1, 0).applyQuaternion(camera.quaternion);
+    this._rwUp.y *= -1;
+    cam.position.copy(this._rwPos);
+    cam.up.copy(this._rwUp);
+    cam.lookAt(this._rwLook);
+    cam.updateProjectionMatrix();
+    cam.updateMatrixWorld();
+    // oblique near plane (terathon): rewrite proj row 2 so the water plane
+    // itself becomes the near plane in view space
+    this._rwPlane.setFromNormalAndCoplanarPoint(this._rwN.set(0, 1, 0), this._rwP.set(0, planeY, 0));
+    this._rwPlane.applyMatrix4(cam.matrixWorldInverse);
+    this._rwProjInv.copy(cam.projectionMatrix).invert();
+    this._rwQ.set(Math.sign(this._rwPlane.normal.x), Math.sign(this._rwPlane.normal.y), 1, 1).applyMatrix4(this._rwProjInv);
+    const pl = this._rwPlane;
+    const denom = pl.normal.x * this._rwQ.x + pl.normal.y * this._rwQ.y + pl.normal.z * this._rwQ.z + pl.constant * this._rwQ.w;
+    const lam = 2.0 / denom;
+    const e = cam.projectionMatrix.elements;
+    e[2] = pl.normal.x * lam;
+    e[6] = pl.normal.y * lam;
+    e[10] = pl.normal.z * lam + 1.0;
+    e[14] = pl.constant * lam;
+    cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
+    // projective texture matrix: bias * proj * viewInverse (world-pos based)
+    this.reflMatrix.set(
+      0.5, 0, 0, 0.5,
+      0, 0.5, 0, 0.5,
+      0, 0, 0, 0.5,
+      0, 0, 0, 1,
+    );
+    this.reflMatrix.multiply(cam.projectionMatrix);
+    this.reflMatrix.multiply(cam.matrixWorldInverse);
+  }
+
+  /**
+   * Planar water reflection: mirror the camera across the water plane and
+   * render the scene into a HalfFloat target the water shader samples with
+   * projective UVs. An oblique near plane clips everything below the
+   * surface out of the reflection. Called by the engine before the main
+   * render — the thermal pass renders the scene itself, so it never
+   * triggers this. Cadence/resolution follow the graphics tier.
+   */
+  updateWaterReflection(renderer: THREE.WebGLRenderer, camera: THREE.PerspectiveCamera) {
+    if (!this.built || !this.sceneRef) return;
+    const water = this.water;
+    const planeY = water.position.y;
+    if (camera.position.y < planeY + 0.35) return; // at/below the surface: keep the last frame
+    this.reflFrame++;
+    const low = this.waterTier === "low";
+    if (low && this.reflFrame % 3 !== 0) return;
+    const scale = low ? 0.35 : 0.5;
+    renderer.getDrawingBufferSize(this._reflSize);
+    const tw = Math.max(256, Math.round(this._reflSize.x * scale));
+    const th = Math.max(256, Math.round(this._reflSize.y * scale));
+    if (!this.reflRT) {
+      this.reflRT = new THREE.WebGLRenderTarget(tw, th, { type: THREE.HalfFloatType });
+      (water.material as THREE.ShaderMaterial).uniforms.tReflect.value = this.reflRT.texture;
+    } else if (Math.abs(this.reflRT.width - tw) > tw * 0.25 || Math.abs(this.reflRT.height - th) > th * 0.25) {
+      this.reflRT.setSize(tw, th);
+    }
+    this.computeReflectionCamera(camera, planeY);
+    const cam = this.reflCamera;
+    water.visible = false;
+    const prevShadow = renderer.shadowMap.autoUpdate;
+    renderer.shadowMap.autoUpdate = false;
+    renderer.setRenderTarget(this.reflRT);
+    renderer.render(this.sceneRef, cam);
+    renderer.setRenderTarget(null);
+    renderer.shadowMap.autoUpdate = prevShadow;
+    water.visible = true;
+  }
+
   setQuality(q: "high" | "medium" | "low") {
+    this.waterTier = q;
     this.grassRadius = q === "high" ? 29 : q === "medium" ? 22 : 17;
     this.grassKey = "";
     // shadows render on the high tier only (1024 map, tight player-following box);
@@ -7690,6 +7867,7 @@ export class World {
       m.s.material.opacity = Math.min(1, p * 8) * (1 - p) * 0.85;
     }
     this.water.position.y = WATER_Y + Math.sin(this.time * 0.9) * 0.05;
+    (this.water.material as THREE.ShaderMaterial).uniforms.uTime.value = this.time;
     if (this.mapId === "krasnov_valley") this.chunkCuller.update(camera.x, camera.z);
     if (this.frameNo % 10 === 0 && this.batches.interior.length) tickInteriorChunks(this.batches.interior, camera.x, camera.y, camera.z);
     for (const sc of this.extraScrollTexs) sc.tex.offset.y = -((this.time * sc.speed) % 1);
