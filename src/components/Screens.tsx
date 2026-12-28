@@ -241,6 +241,7 @@ function SettingsPanel({ game, hud }: { game: Game; hud: HudState }) {
         </div>
       </div>
       <Toggle label="Performance HUD (F3)" value={s.perfHud} on="ON" off="OFF" onChange={(v) => game.updateSettings({ perfHud: v })} />
+      <Toggle label="Detailed 3D models" value={s.models} on="ON" off="OFF" onChange={(v) => game.updateSettings({ models: v })} />
       <Toggle label="BR format (local)" value={s.brMode === "duos"} on="DUOS" off="SOLOS" onChange={(v) => game.updateSettings({ brMode: v ? "duos" : "solos" })} />
       <div className="grid grid-cols-[1fr_auto] items-center gap-3 py-1">
         <span className="text-sm text-white/80">Bot difficulty</span>

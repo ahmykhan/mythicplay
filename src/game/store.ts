@@ -115,6 +115,9 @@ export interface Settings {
   dotColor: "red" | "cyan" | "green";
   /** bot intelligence tier (Lobby selector; host syncs it into MatchSetup) */
   botDifficulty: BotDifficulty;
+  /** detailed drop-in GLB models (public/models/*.glb) instead of procedural
+   *  placeholder bodies; off = the original look (default on) */
+  models: boolean;
 }
 
 export type PopKind = "armor" | "elim" | "head" | "long" | "multi" | "info" | "silent" | "melee" | "cash" | "downed";

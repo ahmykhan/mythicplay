@@ -1,0 +1,189 @@
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
+
+/**
+ * Drop-in detailed model swaps.
+ *
+ * Ready-made, textured GLB files placed in `public/models/` replace the
+ * procedural placeholder bodies at runtime — positions, colliders, driving
+ * physics and behaviour are untouched; only the visible mesh changes. A
+ * missing/unreadable file is a silent no-op (the placeholder stays), so the
+ * directory can be populated incrementally. See public/models/README.md for
+ * the approved source models + licences and the per-slot orientation notes.
+ *
+ * Slots (public/models/<file>):
+ *  - atv.glb         → drivable ATV body (vehicles.ts)
+ *  - plane.glb       → drop-plane exterior (engine.ts; cargo-bay interior kept)
+ *  - locomotive.glb  → locomotive shell (train.ts; interior/colliders kept)
+ *  - pine.glb        → showcase pine accents (world.ts, Sector 04)
+ *  - rock.glb        → showcase boulder accents (world.ts, Sector 04)
+ */
+
+export type ModelSlot = "atv" | "plane" | "locomotive" | "pine" | "rock";
+
+const SLOT_FILES: Record<ModelSlot, string> = {
+  atv: "models/atv.glb",
+  plane: "models/plane.glb",
+  locomotive: "models/locomotive.glb",
+  pine: "models/pine.glb",
+  rock: "models/rock.glb",
+};
+
+/** How a loaded GLB is normalized into its placeholder's local frame
+ *  (+Z forward, ground at y=0 unless centerY). Uniform scale only — the
+ *  model's own proportions and embedded PBR textures are never altered. */
+export interface ModelFit {
+  /** exact size along local Z after `yaw` (the model's length axis, m) */
+  targetLength?: number;
+  /** exact size along local Y (m) */
+  targetHeight?: number;
+  /** cap on local X size (m); shrinks the uniform scale if exceeded */
+  maxWidth?: number;
+  /** cap on local Y size (m); shrinks the uniform scale if exceeded */
+  maxHeight?: number;
+  /** pre-rotation so the model's nose points along parent +Z (radians) */
+  yaw?: number;
+  /** center vertically on parent origin instead of grounding at y=0 (plane) */
+  centerY?: boolean;
+  /** extra shift along local Z after fitting (m, e.g. plane length center) */
+  zOffset?: number;
+  castShadow?: boolean;
+  receiveShadow?: boolean;
+}
+
+let swapEnabled = true;
+const appliers = new Set<(on: boolean) => void>();
+
+export function modelSwapEnabled(): boolean {
+  return swapEnabled;
+}
+
+export function setModelSwapEnabled(on: boolean): void {
+  swapEnabled = on;
+  for (const fn of appliers) fn(on);
+}
+
+/** Register a toggle listener; invoked immediately with the current state. */
+export function registerModelSwapApply(fn: (on: boolean) => void): void {
+  appliers.add(fn);
+  fn(swapEnabled);
+}
+
+let loader: GLTFLoader | null = null;
+const cache = new Map<ModelSlot, Promise<THREE.Group | null>>();
+
+/** Load (once, cached) the source scene for a slot; null when the file is
+ *  absent or fails to parse — callers keep their placeholder then. */
+export function loadModelAsset(slot: ModelSlot): Promise<THREE.Group | null> {
+  const hit = cache.get(slot);
+  if (hit) return hit;
+  const p = (async (): Promise<THREE.Group | null> => {
+    // headless audits/probes have no web server; placeholders stay there
+    if (typeof window === "undefined") return null;
+    try {
+      const base = import.meta.env?.BASE_URL ?? "/";
+      const root = base.endsWith("/") ? base : `${base}/`;
+      loader ??= new GLTFLoader();
+      loader.setMeshoptDecoder(MeshoptDecoder);
+      // NOTE: no DRACOLoader — its decoder assets would be base64-inlined by
+      // the single-file build (+~1.9 MB). Draco-compressed GLBs simply fail
+      // to load and the placeholder stays; use uncompressed/meshopt GLBs
+      // (Mint's downloads are uncompressed).
+      const url = `${root}${SLOT_FILES[slot]}`;
+      const gltf = await loader.loadAsync(url);
+      return gltf.scene;
+    } catch {
+      return null;
+    }
+  })();
+  cache.set(slot, p);
+  return p;
+}
+
+/** Deep-clone a loaded scene with per-instance materials (per-vehicle char
+ *  toggling must not leak between instances sharing one source scene). */
+export function cloneModel(src: THREE.Object3D): THREE.Group {
+  const c = src.clone(true) as THREE.Group;
+  c.traverse((o) => {
+    if (o instanceof THREE.Mesh) {
+      const m = o.material;
+      o.material = Array.isArray(m) ? m.map((x) => x.clone()) : m.clone();
+    }
+  });
+  return c;
+}
+
+/** Wrap a cloned scene into the placeholder local frame per `fit`. */
+export function fitModel(src: THREE.Object3D, fit: ModelFit): THREE.Group {
+  const yawG = new THREE.Group();
+  yawG.rotation.y = fit.yaw ?? 0;
+  yawG.add(src);
+  const box = new THREE.Box3().setFromObject(yawG);
+  const size = box.getSize(new THREE.Vector3());
+  const center = box.getCenter(new THREE.Vector3());
+  let s = Infinity;
+  if (fit.targetLength && size.z > 0) s = Math.min(s, fit.targetLength / size.z);
+  if (fit.targetHeight && size.y > 0) s = Math.min(s, fit.targetHeight / size.y);
+  if (fit.maxWidth && size.x > 0) s = Math.min(s, fit.maxWidth / size.x);
+  if (fit.maxHeight && size.y > 0) s = Math.min(s, fit.maxHeight / size.y);
+  if (!Number.isFinite(s) || s <= 0) s = 1;
+  const inner = new THREE.Group();
+  inner.position.set(-center.x, fit.centerY ? -center.y : -box.min.y, -center.z);
+  inner.add(yawG);
+  const scaled = new THREE.Group();
+  scaled.scale.setScalar(s);
+  scaled.add(inner);
+  const wrap = new THREE.Group();
+  wrap.add(scaled);
+  wrap.position.z = fit.zOffset ?? 0;
+  const cast = fit.castShadow ?? true;
+  const receive = fit.receiveShadow ?? true;
+  wrap.traverse((o) => {
+    if (o instanceof THREE.Mesh) {
+      o.castShadow = cast;
+      o.receiveShadow = receive;
+    }
+  });
+  return wrap;
+}
+
+/** Load → clone → fit a slot asset; null when the slot has no usable file. */
+export async function instantiateModel(slot: ModelSlot, fit: ModelFit): Promise<THREE.Group | null> {
+  const src = await loadModelAsset(slot);
+  return src ? fitModel(cloneModel(src), fit) : null;
+}
+
+export interface AttachOpts {
+  /** explicit placeholder objects to hide while swapped (default: none) */
+  hide?: THREE.Object3D[];
+  /** hide every current child of `parent` except those flagged
+   *  `userData.keepOnModelSwap` (captured now, at attach time) */
+  hideAll?: boolean;
+}
+
+/**
+ * Attach a slot model under `parent`, hiding the placeholder visuals while
+ * the swap is on. The toggle flips visibility only — transforms, colliders
+ * and behaviour of the host object are never touched. Resolves silently to
+ * the placeholder when the slot file is missing.
+ */
+export function attachModelSwap(parent: THREE.Object3D, slot: ModelSlot, fit: ModelFit, opts: AttachOpts = {}): void {
+  const hideList = opts.hideAll
+    ? parent.children.filter((c) => !c.userData.keepOnModelSwap)
+    : [...(opts.hide ?? [])];
+  const prevVis = new Map<THREE.Object3D, boolean>(hideList.map((o) => [o, o.visible]));
+  let wrapper: THREE.Group | null = null;
+  const apply = (on: boolean) => {
+    const show = on && wrapper !== null;
+    if (wrapper) wrapper.visible = show;
+    for (const o of hideList) o.visible = show ? false : prevVis.get(o) ?? true;
+  };
+  registerModelSwapApply(apply);
+  void instantiateModel(slot, fit).then((m) => {
+    if (!m) return;
+    wrapper = m;
+    parent.add(wrapper);
+    apply(swapEnabled);
+  });
+}

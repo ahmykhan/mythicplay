@@ -192,6 +192,8 @@ export class InfilDirector {
   }
 
   attachTo(plane: THREE.Group) {
+    // the cargo bay stays visible even when a GLB plane exterior is swapped in
+    this.bay.group.userData.keepOnModelSwap = true;
     plane.add(this.bay.group);
   }
 

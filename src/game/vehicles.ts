@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { createATV, createSUV } from "./models";
 import { clamp, damp, wrapAngle } from "./utils";
 import type { World } from "./world";
+import { attachModelSwap } from "./modelAssets";
 import { collideTrainWalls } from "./train";
 import type { Actor } from "./actor";
 
@@ -201,6 +202,10 @@ export class Vehicle {
     this.syncPX = x;
     this.syncPZ = z;
     scene.add(this.mesh);
+    // detailed GLB body swap (Settings toggle; placeholder when file absent)
+    if (kind === "atv") {
+      attachModelSwap(this.mesh, "atv", { targetLength: 2.3, maxWidth: 1.4, maxHeight: 1.45 }, { hideAll: true });
+    }
     this.sync(0.016);
   }
 
