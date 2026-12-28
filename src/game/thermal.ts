@@ -57,6 +57,8 @@ interface HotEntry {
   heat: THREE.ShaderMaterial;
   gunHeat: THREE.ShaderMaterial | null;
   gunMesh: THREE.Mesh | null;
+  /** soldier.root.userData.glbStamp at cache time (GLB avatar arrival bumps it) */
+  stamp: number;
 }
 
 function makeHeatMaterial(): THREE.ShaderMaterial {
@@ -122,8 +124,9 @@ export class ThermalPass {
   }
 
   private actorEntry(a: Actor): HotEntry {
+    const stamp = (a.soldier.root.userData.glbStamp as number) ?? 0;
     const hit = this.actorEntries.get(a);
-    if (hit) return hit;
+    if (hit && hit.stamp === stamp) return hit;
     const meshes: THREE.Mesh[] = [];
     a.soldier.root.traverse((o) => {
       const m = o as THREE.Mesh;
@@ -132,9 +135,10 @@ export class ThermalPass {
     const e: HotEntry = {
       meshes,
       orig: meshes.map((m) => m.material as THREE.Material),
-      heat: makeHeatMaterial(),
-      gunHeat: makeHeatMaterial(),
+      heat: hit?.heat ?? makeHeatMaterial(),
+      gunHeat: hit?.gunHeat ?? makeHeatMaterial(),
       gunMesh: a.soldier.gunMesh,
+      stamp,
     };
     this.actorEntries.set(a, e);
     return e;
@@ -154,6 +158,7 @@ export class ThermalPass {
       heat: makeHeatMaterial(),
       gunHeat: null,
       gunMesh: null,
+      stamp: 0,
     };
     this.vehicleEntries.set(v, e);
     return e;

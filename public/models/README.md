@@ -82,3 +82,7 @@ automatic (bounding-box fit); the plane additionally uses `centerY` +
 
 - ATV (drivable variant), plane, locomotive, pine, rock: Mint (mint.gg),
   CC0 1.0 — no attribution required, credited here anyway.
+- Soldier: Grab3D (grab3d.com), CC0 1.0 — no attribution required. Its
+  LICENSE.txt discloses AI-assisted origin (Meshy-generated base mesh,
+  cleaned up in Blender); this counts as AI-assisted content where a
+  platform asks.

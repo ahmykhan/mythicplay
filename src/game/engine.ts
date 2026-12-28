@@ -20,7 +20,7 @@ import { applyCustomSlot, loadLoadout, saveLoadout, type Loadout } from "./loado
 import { LocalPlayer, type LocalFrame } from "./local";
 import { Match, flashDuration } from "./match";
 import { createContractRadio, createMunitionsCrate, createPlane, createPod, createUplinkTerminal, LOOT_COLORS, type MunitionsCrate, type PodDevice } from "./models";
-import { attachModelSwap, modelSwapEnabled, registerModelSwapApply, removeDiscBlades, setModelSwapEnabled } from "./modelAssets";
+import { attachModelSwap, modelSwapEnabled, registerModelSwapApply, removeDiscBlades, setModelSwapEnabled, setSoldierModelAllowed } from "./modelAssets";
 import { FIELD_INFO, FIELD_RECHARGE, POD_CHARGES, POD_LIFE, POD_RADIUS, cleanField } from "./fieldUpgrades";
 import { PERK_SLOT1, PERK_SLOT2, PERK_SLOT3 } from "./loadout";
 import {
@@ -543,6 +543,8 @@ export class Game {
       mats.forEach((m) => (m.needsUpdate = true));
     }
     this.effects.density = gq === "high" ? 1 : gq === "medium" ? 0.65 : 0.4;
+    // skinned soldier GLBs (~20k tris × ~46 actors) are too heavy for Low
+    setSoldierModelAllowed(gq !== "low");
     this.resize();
   }
 

@@ -3,6 +3,8 @@ import { WEAPON_OPTICS, type MagSlot, type MuzzleSlot, type OpticId, type Weapon
 import { gunSkinGeometry } from "./cosmetics";
 import { MUZZLE_Z, PALETTES, ball, box, characterMaterial, cyl, gunMaterial, headgear, headgearStyle, merge, type HeadStyle, type Palette, type SoldierKind } from "./models";
 import { getSharedGeometry } from "./geometryCache";
+import { GlbSoldierAvatar } from "./soldierGlb";
+import { soldierModelEnabled } from "./modelAssets";
 import { clamp, damp, lerp } from "./utils";
 
 export interface Pose {
@@ -227,6 +229,9 @@ export class Soldier {
   private flinchAmp = 1;
   private fadeSaved: { mesh: THREE.Mesh; orig: THREE.Material }[] | null = null;
   private readonly bodyPlate!: THREE.Mesh;
+  private glbAvatar: GlbSoldierAvatar | null = null;
+  private glbReady = false;
+  private glbStarted = false;
 
   private readonly shoulder = new THREE.Vector3();
   private readonly hip = new THREE.Vector3();
@@ -335,6 +340,46 @@ export class Soldier {
     if (on === this.shadows) return;
     this.shadows = on;
     for (const m of this.meshes) m.castShadow = on;
+    this.glbAvatar?.setShadows(on);
+  }
+
+  /** Show the GLB soldier (posed by soldierGlb.ts from this rig) when the
+   *  model swap is on; the procedural meshes stay hidden underneath as the
+   *  pose source + toggle-off fallback. The gun and body plate stay visible. */
+  private syncGlbAvatar() {
+    if (!this.glbAvatar) {
+      this.glbAvatar = new GlbSoldierAvatar({
+        root: this.root,
+        spine: this.spine,
+        neck: this.neck,
+        armUpper: [this.limbs[0], this.limbs[2]],
+        armLower: [this.limbs[1], this.limbs[3]],
+        legUpper: [this.limbs[4], this.limbs[6]],
+        legLower: [this.limbs[5], this.limbs[7]],
+        upperLen: UPPER,
+        foreLen: FORE,
+        thighLen: THIGH,
+        shinLen: SHIN,
+      });
+    }
+    const on = soldierModelEnabled();
+    if (on && !this.glbStarted) {
+      this.glbStarted = true;
+      void this.glbAvatar.attach().then((ok) => {
+        if (!ok) return;
+        this.glbReady = true;
+        this.glbAvatar?.setShadows(this.shadows);
+        // thermal.ts caches the root's mesh list; the stamp forces a rebuild
+        // that includes the GLB mesh
+        this.root.userData.glbStamp = ((this.root.userData.glbStamp as number) ?? 0) + 1;
+      });
+    }
+    const show = on && this.glbReady;
+    this.torsoMesh.visible = !show;
+    this.headMesh.visible = !show;
+    for (const m of this.limbs) m.visible = !show;
+    this.glbAvatar.setVisible(show);
+    if (show) this.glbAvatar.applyPose();
   }
 
   recoil() {
@@ -565,5 +610,7 @@ export class Soldier {
       }
       solve(this.hip, this.foot, THIGH, SHIN, this.pole, this.limbs[4 + side * 2], this.limbs[5 + side * 2]);
     }
+
+    this.syncGlbAvatar();
   }
 }

@@ -18,9 +18,11 @@ import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
  *  - locomotive.glb  → locomotive shell (train.ts; interior/colliders kept)
  *  - pine.glb        → showcase pine accents (world.ts, Sector 04)
  *  - rock.glb        → showcase boulder accents (world.ts, Sector 04)
+ *  - soldier.glb     → soldier body (soldier.ts; posed onto its skeleton by
+ *                      soldierGlb.ts, procedural rig stays hidden underneath)
  */
 
-export type ModelSlot = "atv" | "plane" | "locomotive" | "pine" | "rock";
+export type ModelSlot = "atv" | "plane" | "locomotive" | "pine" | "rock" | "soldier";
 
 const SLOT_FILES: Record<ModelSlot, string> = {
   atv: "models/atv.glb",
@@ -28,6 +30,7 @@ const SLOT_FILES: Record<ModelSlot, string> = {
   locomotive: "models/locomotive.glb",
   pine: "models/pine.glb",
   rock: "models/rock.glb",
+  soldier: "models/soldier.glb",
 };
 
 /** How a loaded GLB is normalized into its placeholder's local frame
@@ -68,6 +71,19 @@ export function modelSwapEnabled(): boolean {
 export function setModelSwapEnabled(on: boolean): void {
   swapEnabled = on;
   for (const fn of appliers) fn(on);
+}
+
+/** Soldier bodies are skinned and per-actor (~20k tris × ~46), so the
+ *  engine disables just that slot on the Low quality tier even when the
+ *  master swap is on; the static swaps are cheap and stay. */
+let soldierAllowed = true;
+
+export function setSoldierModelAllowed(on: boolean): void {
+  soldierAllowed = on;
+}
+
+export function soldierModelEnabled(): boolean {
+  return swapEnabled && soldierAllowed;
 }
 
 /** Register a toggle listener; invoked immediately with the current state. */
