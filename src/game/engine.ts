@@ -499,9 +499,14 @@ export class Game {
    */
   private addGlbProps(wrap: THREE.Group) {
     const bladeMat = new THREE.MeshBasicMaterial({ color: 0x191919 });
-    const discMat = new THREE.MeshBasicMaterial({ color: 0x222222, transparent: true, opacity: 0.13, depthWrite: false, side: THREE.DoubleSide });
+    const discMat = new THREE.MeshBasicMaterial({ color: 0x222222, transparent: true, opacity: 0.09, depthWrite: false, side: THREE.DoubleSide });
+    // Hubs measured from plane.glb blade-face clusters (raw inner
+    // (±0.268, −0.115, 0.42), outer (±0.512, −0.128, 0.39)) → fitted
+    // (±3.43, 0.58, 4.8) / (±6.57, 0.41, 4.35). Listed in WRAPPER space:
+    // wrap-local = fitted − (0, yOffset 2.02, zOffset −0.8), since the
+    // wrapper itself carries that position offset.
     const hubs: [number, number, number][] = [
-      [-6.57, 0.41, 4.35], [-3.43, 0.58, 4.8], [3.43, 0.58, 4.8], [6.57, 0.41, 4.35],
+      [-6.57, -1.61, 5.15], [-3.43, -1.44, 5.6], [3.43, -1.44, 5.6], [6.57, -1.61, 5.15],
     ];
     for (const [x, y, z] of hubs) {
       const g = new THREE.Group();
