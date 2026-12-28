@@ -40,7 +40,10 @@ Per-slot notes:
   placeholder's 22.6 m length (a real C-130 is larger; the flight path and
   bay alignment are preserved instead). Props are static (part of the
   mesh). The exit pull-out camera may briefly clip the tail cone. Nose is
-  +Z as authored (tail fin at −Z), so yaw 0.
+  +Z as authored (tail fin at −Z), so yaw 0. The model's bbox center is
+  skewed by its tall tail fin, so the fit uses `yOffset: 2.02` to put the
+  *fuselage* centerline on the bay axis (measured from the mesh:
+  fuselage center −0.16 raw vs bbox center −0.003, ×12.86 scale).
 - **`locomotive.glb`** — solid exterior shell over the existing loco (whose
   cab interior, levers, colliders and exhaust/headlight beam stay). The
   model is authored taller than the placeholder, so the height cap

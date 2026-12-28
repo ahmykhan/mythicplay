@@ -48,6 +48,9 @@ export interface ModelFit {
   centerY?: boolean;
   /** extra shift along local Z after fitting (m, e.g. plane length center) */
   zOffset?: number;
+  /** extra shift along local Y after fitting (m, e.g. plane fuselage
+   *  centerline — its bbox center is skewed by the tail fin) */
+  yOffset?: number;
   castShadow?: boolean;
   receiveShadow?: boolean;
 }
@@ -137,6 +140,7 @@ export function fitModel(src: THREE.Object3D, fit: ModelFit): THREE.Group {
   const wrap = new THREE.Group();
   wrap.add(scaled);
   wrap.position.z = fit.zOffset ?? 0;
+  wrap.position.y = fit.yOffset ?? 0;
   const cast = fit.castShadow ?? true;
   const receive = fit.receiveShadow ?? true;
   wrap.traverse((o) => {

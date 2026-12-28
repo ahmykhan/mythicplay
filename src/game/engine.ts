@@ -1069,8 +1069,10 @@ export class Game {
     if (!this.bayAttached) {
       this.infil.attachTo(this.planeMesh);
       this.bayAttached = true;
-      // detailed GLB plane exterior (cargo-bay interior stays on top)
-      attachModelSwap(this.planeMesh, "plane", { targetLength: 22.6, centerY: true, zOffset: -0.8, castShadow: false, receiveShadow: false }, { hideAll: true });
+      // detailed GLB plane exterior (cargo-bay interior stays on top).
+      // yOffset lifts the GLB so its fuselage centerline (not bbox center,
+      // skewed by the tall tail fin) sits on the bay axis — see README.
+      attachModelSwap(this.planeMesh, "plane", { targetLength: 22.6, centerY: true, zOffset: -0.8, yOffset: 2.02, castShadow: false, receiveShadow: false }, { hideAll: true });
     }
     this.infil.reset(this.store.get().settings.quickDrop ?? false);
     // BR drop rules (online matches, non-sandbox): everyone lands with the
