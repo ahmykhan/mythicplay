@@ -53,6 +53,9 @@ export interface ModelFit {
   yOffset?: number;
   castShadow?: boolean;
   receiveShadow?: boolean;
+  /** polygon-offset the skin toward the camera so geometry just inside
+   *  the surface (e.g. the plane's cargo bay) cannot z-fight through */
+  skinBias?: boolean;
 }
 
 let swapEnabled = true;
@@ -147,6 +150,14 @@ export function fitModel(src: THREE.Object3D, fit: ModelFit): THREE.Group {
     if (o instanceof THREE.Mesh) {
       o.castShadow = cast;
       o.receiveShadow = receive;
+      if (fit.skinBias) {
+        const mats = Array.isArray(o.material) ? o.material : [o.material];
+        for (const m of mats) {
+          m.polygonOffset = true;
+          m.polygonOffsetFactor = -2;
+          m.polygonOffsetUnits = -2;
+        }
+      }
     }
   });
   return wrap;

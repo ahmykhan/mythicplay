@@ -197,6 +197,17 @@ export class InfilDirector {
     plane.add(this.bay.group);
   }
 
+  /**
+   * Scale the bay to fit inside a swapped GLB fuselage slimmer than the
+   * placeholder tube (bay width 3.36 m vs GLB rear fuselage ~2.9 m).
+   * Crew counter-scale to keep their authored size. 1 = authored size.
+   */
+  setBayFit(k: number) {
+    this.bay.group.scale.setScalar(k);
+    const ck = k > 0 ? 1 / k : 1;
+    for (const s of this.bay.crew) s.root.scale.setScalar(ck);
+  }
+
   reset(quickDrop: boolean) {
     this.quickDrop = quickDrop;
     this.rampSaid = quickDrop;

@@ -38,12 +38,17 @@ Per-slot notes:
 - **`plane.glb`** — replaces only the drop plane's exterior; the enterable
   cargo-bay interior, ramp and jump sequence are untouched. Scaled to the
   placeholder's 22.6 m length (a real C-130 is larger; the flight path and
-  bay alignment are preserved instead). Props are static (part of the
-  mesh). The exit pull-out camera may briefly clip the tail cone. Nose is
+  bay alignment are preserved instead). Spinning prop overlays (discs +
+  crossed blades at the measured hub positions) turn over the static
+  modelled props. The exit pull-out camera may briefly clip the tail cone.
+  Nose is
   +Z as authored (tail fin at −Z), so yaw 0. The model's bbox center is
   skewed by its tall tail fin, so the fit uses `yOffset: 2.02` to put the
   *fuselage* centerline on the bay axis (measured from the mesh:
-  fuselage center −0.16 raw vs bbox center −0.003, ×12.86 scale).
+  fuselage center −0.16 raw vs bbox center −0.003, ×12.86 scale). The bay
+  also scales to 0.82 inside the slimmer GLB rear fuselage (crew keep
+  full size via counter-scale), and the skin gets a polygon-offset bias
+  so the bay cannot z-fight through.
 - **`locomotive.glb`** — solid exterior shell over the existing loco (whose
   cab interior, levers, colliders and exhaust/headlight beam stay). The
   model is authored taller than the placeholder, so the height cap

@@ -20,7 +20,7 @@ import { applyCustomSlot, loadLoadout, saveLoadout, type Loadout } from "./loado
 import { LocalPlayer, type LocalFrame } from "./local";
 import { Match, flashDuration } from "./match";
 import { createContractRadio, createMunitionsCrate, createPlane, createPod, createUplinkTerminal, LOOT_COLORS, type MunitionsCrate, type PodDevice } from "./models";
-import { attachModelSwap, setModelSwapEnabled } from "./modelAssets";
+import { attachModelSwap, modelSwapEnabled, registerModelSwapApply, setModelSwapEnabled } from "./modelAssets";
 import { FIELD_INFO, FIELD_RECHARGE, POD_CHARGES, POD_LIFE, POD_RADIUS, cleanField } from "./fieldUpgrades";
 import { PERK_SLOT1, PERK_SLOT2, PERK_SLOT3 } from "./loadout";
 import {
@@ -154,6 +154,8 @@ export class Game {
   private readonly hero = new Soldier("player", "rifle");
   private readonly plane = createPlane();
   private readonly planeMesh = this.plane.group;
+  private planeGlbWrap: THREE.Group | null = null;
+  private glbProps: THREE.Group[] = [];
   private readonly planeSpin = this.plane.spin;
   private readonly infil = new InfilDirector();
   private bayAttached = false;
@@ -483,6 +485,39 @@ export class Game {
   }
 
   private shadowEnabled: boolean | null = null;
+
+  /** Re-fit the cargo bay inside the GLB fuselage (bay is wider than the
+   *  Mint fuselage's rear section) while the plane swap is showing. */
+  private applyBayFit() {
+    this.infil.setBayFit(this.planeGlbWrap && modelSwapEnabled() ? 0.82 : 1);
+  }
+
+  /**
+   * Spinning prop overlays at the GLB's measured hub positions (blade-face
+   * clusters in plane.glb, fitted frame): the Mint props are merged into
+   * the static mesh, so discs + crossed blades spin over them.
+   */
+  private addGlbProps(wrap: THREE.Group) {
+    const bladeMat = new THREE.MeshBasicMaterial({ color: 0x191919 });
+    const discMat = new THREE.MeshBasicMaterial({ color: 0x222222, transparent: true, opacity: 0.13, depthWrite: false, side: THREE.DoubleSide });
+    const hubs: [number, number, number][] = [
+      [-6.57, 0.41, 4.35], [-3.43, 0.58, 4.8], [3.43, 0.58, 4.8], [6.57, 0.41, 4.35],
+    ];
+    for (const [x, y, z] of hubs) {
+      const g = new THREE.Group();
+      g.position.set(x, y, z);
+      const bladeH = new THREE.Mesh(new THREE.BoxGeometry(4.1, 0.17, 0.05), bladeMat);
+      const bladeV = new THREE.Mesh(new THREE.BoxGeometry(0.17, 4.1, 0.05), bladeMat);
+      const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.22, 0.55, 8), bladeMat);
+      hub.rotation.x = Math.PI / 2;
+      hub.position.z = 0.12;
+      const disc = new THREE.Mesh(new THREE.CircleGeometry(2.05, 24), discMat);
+      disc.position.z = -0.04;
+      g.add(bladeH, bladeV, hub, disc);
+      wrap.add(g);
+      this.glbProps.push(g);
+    }
+  }
 
   private applyQuality() {
     const gq = this.store.get().settings.graphicsQuality;
@@ -1072,7 +1107,14 @@ export class Game {
       // detailed GLB plane exterior (cargo-bay interior stays on top).
       // yOffset lifts the GLB so its fuselage centerline (not bbox center,
       // skewed by the tall tail fin) sits on the bay axis — see README.
-      attachModelSwap(this.planeMesh, "plane", { targetLength: 22.6, centerY: true, zOffset: -0.8, yOffset: 2.02, castShadow: false, receiveShadow: false }, { hideAll: true });
+      attachModelSwap(this.planeMesh, "plane", { targetLength: 22.6, centerY: true, zOffset: -0.8, yOffset: 2.02, skinBias: true, castShadow: false, receiveShadow: false }, { hideAll: true })
+        .then((wrap) => {
+          if (!wrap) return;
+          this.planeGlbWrap = wrap;
+          this.addGlbProps(wrap);
+          this.applyBayFit();
+        });
+      registerModelSwapApply(() => this.applyBayFit());
     }
     this.infil.reset(this.store.get().settings.quickDrop ?? false);
     // BR drop rules (online matches, non-sandbox): everyone lands with the
@@ -2917,6 +2959,7 @@ export class Game {
     this.planeMesh.position.copy(this.planePos);
     this.planeMesh.rotation.y = flightYaw(setup.path);
     this.planeSpin(dt);
+    for (let i = 0; i < this.glbProps.length; i++) this.glbProps[i].rotation.z += dt * (i % 2 ? 36 : -36);
     this.infil.update(dt, this.mt, local?.me ?? null, this.planePos, flightYaw(setup.path), this.audio, local?.airSink ?? 0, this.planeMesh.visible);
 
     if (this.client) {
