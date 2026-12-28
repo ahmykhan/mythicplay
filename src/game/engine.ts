@@ -20,6 +20,7 @@ import { applyCustomSlot, loadLoadout, saveLoadout, type Loadout } from "./loado
 import { LocalPlayer, type LocalFrame } from "./local";
 import { Match, flashDuration } from "./match";
 import { createContractRadio, createMunitionsCrate, createPlane, createPod, createUplinkTerminal, LOOT_COLORS, type MunitionsCrate, type PodDevice } from "./models";
+import { attachModelSwap, setModelSwapEnabled } from "./modelAssets";
 import { FIELD_INFO, FIELD_RECHARGE, POD_CHARGES, POD_LIFE, POD_RADIUS, cleanField } from "./fieldUpgrades";
 import { PERK_SLOT1, PERK_SLOT2, PERK_SLOT3 } from "./loadout";
 import {
@@ -272,7 +273,7 @@ export class Game {
   constructor(container: HTMLElement) {
     this.container = container;
     const touch = window.matchMedia?.("(pointer: coarse)").matches ?? false;
-    const settings = loadSettings({ sensitivity: 1, sound: true, autoFire: false, sprintLock: true, autoTac: true, openMic: false, voiceChannel: "all", graphicsQuality: defaultGraphicsQuality(), perfHud: false, brMode: "solos", resurgence: false, variant: "br", sixthSense: true, visual: "gritty", volMaster: 1, volSfx: 1, volVeh: 1, audioPreset: "boost_high", muted: false, quickDrop: false, reticleStyle: 0, dotColor: "red", botDifficulty: "tactical" });
+    const settings = loadSettings({ sensitivity: 1, sound: true, autoFire: false, sprintLock: true, autoTac: true, openMic: false, voiceChannel: "all", graphicsQuality: defaultGraphicsQuality(), perfHud: false, brMode: "solos", resurgence: false, variant: "br", sixthSense: true, visual: "gritty", volMaster: 1, volSfx: 1, volVeh: 1, audioPreset: "boost_high", muted: false, quickDrop: false, reticleStyle: 0, dotColor: "red", botDifficulty: "tactical", models: true });
     const profile = this.accounts.restore();
     this.store = createStore<HudState>({
       phase: profile ? "menu" : "auth", touch, settings, profile, persistent: this.accounts.persistent,
@@ -417,6 +418,7 @@ export class Game {
     this.resizer = new ResizeObserver(() => this.resize());
     this.resizer.observe(container);
     this.applyQuality();
+    setModelSwapEnabled(settings.models);
     document.addEventListener("visibilitychange", this.onVisibility);
     window.addEventListener("pointerdown", this.onPointer, true);
 
@@ -517,6 +519,7 @@ export class Game {
     this.voice?.setChannel(settings.voiceChannel);
     this.audio.applySettings(settings);
     if (partial.graphicsQuality) this.applyQuality();
+    if (partial.models !== undefined) setModelSwapEnabled(partial.models);
     if (partial.perfHud === false && this.overlay.perf) this.overlay.perf.textContent = "";
     if (partial.visual) this.applyVisualGrade();
   }
@@ -1066,6 +1069,8 @@ export class Game {
     if (!this.bayAttached) {
       this.infil.attachTo(this.planeMesh);
       this.bayAttached = true;
+      // detailed GLB plane exterior (cargo-bay interior stays on top)
+      attachModelSwap(this.planeMesh, "plane", { targetLength: 22.6, centerY: true, zOffset: -0.8, castShadow: false, receiveShadow: false }, { hideAll: true });
     }
     this.infil.reset(this.store.get().settings.quickDrop ?? false);
     // BR drop rules (online matches, non-sandbox): everyone lands with the

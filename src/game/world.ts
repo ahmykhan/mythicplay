@@ -18,6 +18,7 @@ import { krasnovRawHeight, riverInfo, RIVER_SAMPLES, KRASNOV_ROAD_LINES, type Br
 import { ChunkCuller, InstancedPropRegistry, SpatialGrid, disposeObject, type ChunkTier } from "./spatialWorld";
 import { createBatchJob, logPerfAudit, tickInteriorChunks, type BatchJob, type BatchResult } from "./worldBatcher";
 import { Elevator, type ElevatorOpts } from "./elevators";
+import { instantiateModel, registerModelSwapApply } from "./modelAssets";
 
 // Per-map dimensions: the World constructor rewrites these from its MapDef
 // before building anything (Sector 04 values are the defaults below). Only
@@ -384,6 +385,7 @@ const TMP_Y = new THREE.Vector3(0, 1, 0);
 export class World {
   readonly group = new THREE.Group();
   readonly mapId: MapId;
+  private modelAccents: THREE.Group | null = null;
   readonly def: MapDef;
   /** world half-extent (mirrors the module HALF the builders read) */
   readonly half: number;
@@ -659,6 +661,7 @@ export class World {
     steps.push({ label: "RAISING SKY & LIGHTS", weight: 120, run: () => { this.buildBackdrop(); this.buildLights(); } });
     steps.push({ label: "KINDLING SIGNAL FIRES", weight: 60, run: () => { this.buildSmoke(); this.buildDust(); } });
     steps.push({ label: "LOCKING COLLIDERS", weight: 120, run: () => this.finalizeColliders() });
+    steps.push({ label: "PLANTING MODEL ACCENTS", weight: 8, run: () => this.buildModelAccents() });
     steps.push({ label: "GLAZING WINDOWS", weight: 160, run: () => this.buildGlassInstances() });
     {
       const S = HALF * 2;
@@ -7802,6 +7805,49 @@ export class World {
     renderer.setRenderTarget(null);
     renderer.shadowMap.autoUpdate = prevShadow;
     water.visible = true;
+  }
+
+  /**
+   * Detailed GLB showcase accents (Sector 04 crossroads): real pine/boulder
+   * meshes from public/models when present; silent no-op otherwise. Toggle
+   * via Settings → Detailed 3D models (group visibility only). Accents sit
+   * clear of the asphalt and carry no colliders (walk-through trunks are
+   * the accepted trade-off for this first slice — see models README).
+   */
+  private buildModelAccents() {
+    if (this.mapId !== "sector04" || this.modelAccents) return;
+    const g = new THREE.Group();
+    g.name = "model-accents";
+    this.group.add(g);
+    this.modelAccents = g;
+    registerModelSwapApply((on) => { g.visible = on; });
+    // [dx, dz from showcase, height m] — clear of the crossroads asphalt
+    const pines: [number, number, number][] = [
+      [-18, -10, 7.5], [14, -16, 8.5], [22, 12, 7.0],
+      [-21, 16, 8.0], [8, -26, 6.5], [-9, 22, 7.5],
+    ];
+    pines.forEach(([dx, dz, h], i) => {
+      const x = SHOWCASE.x + dx, z = SHOWCASE.z + dz;
+      void instantiateModel("pine", { targetHeight: h }).then((m) => {
+        if (!m) return;
+        m.position.set(x, this.getHeight(x, z) - 0.05, z);
+        m.rotation.y = (Math.sin(i * 12.9898) * 0.5 + 0.5) * Math.PI * 2;
+        g.add(m);
+      });
+    });
+    // [dx, dz, length m]
+    const rocks: [number, number, number][] = [
+      [11, 5, 2.2], [-14, 19, 1.7], [18, -4, 2.6], [-7, -18, 1.5], [13, 23, 2.0],
+    ];
+    rocks.forEach(([dx, dz, len], i) => {
+      const x = SHOWCASE.x + dx, z = SHOWCASE.z + dz;
+      void instantiateModel("rock", { targetLength: len, maxHeight: 2.4 }).then((m) => {
+        if (!m) return;
+        m.position.set(x, this.getHeight(x, z) - 0.08, z);
+        m.rotation.y = (Math.sin(i * 78.233) * 0.5 + 0.5) * Math.PI * 2;
+        g.add(m);
+      });
+    });
   }
 
   setQuality(q: "high" | "medium" | "low") {

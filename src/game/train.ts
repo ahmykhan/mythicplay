@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { box, cyl, merge, paint } from "./models";
 import { clamp, lerp, smoothstep, wrapAngle } from "./utils";
 import type { World } from "./world";
+import { attachModelSwap } from "./modelAssets";
 
 /**
  * Island Rail Network: closed-loop track, steel truss bridges, grand station,
@@ -1062,6 +1063,17 @@ function buildCarGroup(kind: CarKind, weathered: boolean): CarExtras {
 
 /* -------------------------------------------------------------------- the rig */
 
+/** Detailed GLB locomotive shell swap: procedural car visuals hide while
+ *  swapped (exhaust puffs + headlight beam stay), colliders and the cab
+ *  interior logic are untouched. No-op when public/models/locomotive.glb
+ *  is absent. Yaw: model nose must end along car-local +Z. */
+function maybeSwapLocomotive(group: THREE.Group) {
+  group.traverse((o) => {
+    if (o instanceof THREE.SpotLight || o instanceof THREE.Sprite) o.userData.keepOnModelSwap = true;
+  });
+  attachModelSwap(group, "locomotive", { targetLength: CAR_LENGTHS[0], maxWidth: 3.0, maxHeight: 3.9 }, { hideAll: true });
+}
+
 export class TrainRig {
   readonly sim: TrainSim;
   readonly groups: THREE.Group[] = [];
@@ -1073,7 +1085,10 @@ export class TrainRig {
     this.sim = new TrainSim(path);
     for (let i = 0; i < 5; i++) {
       const built = buildCarGroup(CAR_KINDS[i], false);
-      if (i === 0) this.puffs = built.puffs;
+      if (i === 0) {
+        this.puffs = built.puffs;
+        maybeSwapLocomotive(built.group);
+      }
       this.groups.push(built.group);
       scene.add(built.group);
     }
@@ -1218,6 +1233,7 @@ function staticCarColliders(world: World, f: RailFrame, kind: CarKind) {
 
 function placeStaticCar(world: World, kind: CarKind, f: RailFrame) {
   const built = buildCarGroup(kind, true);
+  if (kind === "loco") maybeSwapLocomotive(built.group);
   built.group.position.set(f.x, f.y, f.z);
   built.group.rotation.set(-f.pitch, f.yaw, 0);
   world.group.add(built.group);
