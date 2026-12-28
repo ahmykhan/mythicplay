@@ -132,6 +132,11 @@ export class Vehicle {
   readonly kind: VehicleKind;
   readonly spec: VehicleSpec;
   readonly mesh: THREE.Group;
+  /** GLB wheel nodes by placeholder tire index (0 FL, 1 FR, 2 RL, 3 RR);
+   *  null until/unless the drivable-variant GLB swap lands */
+  private glbWheels: (THREE.Object3D | null)[] = [null, null, null, null];
+  private glbSteers: THREE.Object3D[] = [];
+  private readonly glbWheelBaseY = [0, 0, 0, 0];
   private readonly spinWheels: THREE.Group[];
   private readonly steerWheels: THREE.Group[];
   private readonly squashWheels: THREE.Group[];
@@ -202,9 +207,12 @@ export class Vehicle {
     this.syncPX = x;
     this.syncPZ = z;
     scene.add(this.mesh);
-    // detailed GLB body swap (Settings toggle; placeholder when file absent)
+    // detailed GLB body swap (Settings toggle; placeholder when file absent).
+    // The drivable-variant GLB carries real steer pivots + wheel nodes, so
+    // they are spun/steered/squashed in sync() like the placeholder rig.
     if (kind === "atv") {
-      attachModelSwap(this.mesh, "atv", { targetLength: 2.3, maxWidth: 1.4, maxHeight: 1.45 }, { hideAll: true });
+      void attachModelSwap(this.mesh, "atv", { targetLength: 2.3, maxWidth: 1.4, maxHeight: 1.45 }, { hideAll: true })
+        .then((wrap) => { if (wrap) this.captureGlbWheels(wrap); });
     }
     this.sync(0.016);
   }
@@ -412,12 +420,32 @@ export class Vehicle {
     }
   }
 
+  /** Bind the GLB swap's named wheel/steer nodes (pivot centres verified
+   *  against the placeholder track/wheelbase in public/models/README.md). */
+  private captureGlbWheels(wrap: THREE.Object3D) {
+    const idx: Record<string, number> = { FrontLeftWheel: 0, FrontRightWheel: 1, RearLeftWheel: 2, RearRightWheel: 3 };
+    wrap.traverse((o) => {
+      if (o.name in idx) {
+        this.glbWheels[idx[o.name]] = o;
+        this.glbWheelBaseY[idx[o.name]] = o.position.y;
+      } else if (o.name.includes("Steer")) {
+        this.glbSteers.push(o);
+      }
+    });
+    for (let w = 0; w < 4; w++) this.applySquash(w);
+  }
+
   private applySquash(w: number) {
     const g = this.squashWheels[w];
     if (!g) return;
     const flat = this.flat[w];
     g.scale.y = flat ? 0.52 : 1;
     g.position.y = (this.wheelBaseY[w] ?? g.position.y) - (flat ? this.spec.wheelR * 0.42 : 0);
+    const gw = this.glbWheels[w];
+    if (gw) {
+      gw.scale.y = flat ? 0.52 : 1;
+      gw.position.y = (this.glbWheelBaseY[w] ?? gw.position.y) - (flat ? this.spec.wheelR * 0.42 : 0);
+    }
   }
 
   /** World position of wheel w's hub (0 FL, 1 FR, 2 RL, 3 RR) — FX anchor. */
@@ -602,6 +630,9 @@ export class Vehicle {
       const spin = (vf / spec.wheelR) * dt;
       for (const w of this.spinWheels) w.rotation.x += spin;
       for (const w of this.steerWheels) w.rotation.y = -this.steerVis * 0.42;
+      // GLB swap mirrors the same spin/steer on its real wheel nodes
+      for (const w of this.glbWheels) if (w) w.rotation.x += spin;
+      for (const s of this.glbSteers) s.rotation.y = -this.steerVis * 0.42;
       for (const b of this.bars) b.rotation.y = -this.steerVis * 0.5;
     }
   }

@@ -25,9 +25,11 @@ is on, and only once per session.
 
 Per-slot notes:
 
-- **`atv.glb`** — replaces the drivable ATV's bodywork+wheels (single-mesh
-  model: wheels are part of the mesh and won't spin/steer visually; driving
-  physics unchanged). Scaled to the placeholder's 2.3 m length.
+- **`atv.glb`** — use Mint's **drivable** variant (separate steer pivots +
+  wheel nodes): the game wires them to the placeholder's spin/steer/flat-tire
+  rig, so wheels roll, front wheels turn, and burst tires squash visually.
+  (The static single-mesh variant also works, with fixed wheels.) Scaled to
+  the placeholder's 2.3 m length; model's nose is +Z as authored (yaw 0).
 - **`plane.glb`** — replaces only the drop plane's exterior; the enterable
   cargo-bay interior, ramp and jump sequence are untouched. Scaled to the
   placeholder's 22.6 m length (a real C-130 is larger; the flight path and

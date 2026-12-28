@@ -168,7 +168,7 @@ export interface AttachOpts {
  * and behaviour of the host object are never touched. Resolves silently to
  * the placeholder when the slot file is missing.
  */
-export function attachModelSwap(parent: THREE.Object3D, slot: ModelSlot, fit: ModelFit, opts: AttachOpts = {}): void {
+export function attachModelSwap(parent: THREE.Object3D, slot: ModelSlot, fit: ModelFit, opts: AttachOpts = {}): Promise<THREE.Group | null> {
   const hideList = opts.hideAll
     ? parent.children.filter((c) => !c.userData.keepOnModelSwap)
     : [...(opts.hide ?? [])];
@@ -180,10 +180,17 @@ export function attachModelSwap(parent: THREE.Object3D, slot: ModelSlot, fit: Mo
     for (const o of hideList) o.visible = show ? false : prevVis.get(o) ?? true;
   };
   registerModelSwapApply(apply);
+  let resolveReady: (m: THREE.Group | null) => void = () => undefined;
+  const ready = new Promise<THREE.Group | null>((res) => { resolveReady = res; });
   void instantiateModel(slot, fit).then((m) => {
-    if (!m) return;
+    if (!m) {
+      resolveReady(null);
+      return;
+    }
     wrapper = m;
     parent.add(wrapper);
     apply(swapEnabled);
+    resolveReady(wrapper);
   });
+  return ready;
 }
