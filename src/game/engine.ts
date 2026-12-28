@@ -20,7 +20,7 @@ import { applyCustomSlot, loadLoadout, saveLoadout, type Loadout } from "./loado
 import { LocalPlayer, type LocalFrame } from "./local";
 import { Match, flashDuration } from "./match";
 import { createContractRadio, createMunitionsCrate, createPlane, createPod, createUplinkTerminal, LOOT_COLORS, type MunitionsCrate, type PodDevice } from "./models";
-import { attachModelSwap, modelSwapEnabled, registerModelSwapApply, setModelSwapEnabled } from "./modelAssets";
+import { attachModelSwap, modelSwapEnabled, registerModelSwapApply, removeDiscBlades, setModelSwapEnabled } from "./modelAssets";
 import { FIELD_INFO, FIELD_RECHARGE, POD_CHARGES, POD_LIFE, POD_RADIUS, cleanField } from "./fieldUpgrades";
 import { PERK_SLOT1, PERK_SLOT2, PERK_SLOT3 } from "./loadout";
 import {
@@ -499,7 +499,7 @@ export class Game {
    */
   private addGlbProps(wrap: THREE.Group) {
     const bladeMat = new THREE.MeshBasicMaterial({ color: 0x191919 });
-    const discMat = new THREE.MeshBasicMaterial({ color: 0x222222, transparent: true, opacity: 0.09, depthWrite: false, side: THREE.DoubleSide });
+    const discMat = new THREE.MeshBasicMaterial({ color: 0x222222, transparent: true, opacity: 0.12, depthWrite: false, side: THREE.DoubleSide });
     // Hubs measured from plane.glb blade-face clusters (raw inner
     // (±0.268, −0.115, 0.42), outer (±0.512, −0.128, 0.39)) → fitted
     // (±3.43, 0.58, 4.8) / (±6.57, 0.41, 4.35). Listed in WRAPPER space:
@@ -511,12 +511,12 @@ export class Game {
     for (const [x, y, z] of hubs) {
       const g = new THREE.Group();
       g.position.set(x, y, z);
-      const bladeH = new THREE.Mesh(new THREE.BoxGeometry(4.1, 0.17, 0.05), bladeMat);
-      const bladeV = new THREE.Mesh(new THREE.BoxGeometry(0.17, 4.1, 0.05), bladeMat);
-      const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.22, 0.55, 8), bladeMat);
+      const bladeH = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.14, 0.05), bladeMat);
+      const bladeV = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.6, 0.05), bladeMat);
+      const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.18, 0.5, 8), bladeMat);
       hub.rotation.x = Math.PI / 2;
-      hub.position.z = 0.12;
-      const disc = new THREE.Mesh(new THREE.CircleGeometry(2.05, 24), discMat);
+      hub.position.z = 0.1;
+      const disc = new THREE.Mesh(new THREE.CircleGeometry(1.3, 24), discMat);
       disc.position.z = -0.04;
       g.add(bladeH, bladeV, hub, disc);
       wrap.add(g);
@@ -1116,6 +1116,11 @@ export class Game {
         .then((wrap) => {
           if (!wrap) return;
           this.planeGlbWrap = wrap;
+          // cut the static modelled blades so only the spinning overlays show
+          removeDiscBlades(wrap, [
+            { x: -0.512, y: -0.128, z: 0.394 }, { x: -0.268, y: -0.115, z: 0.448 },
+            { x: 0.268, y: -0.115, z: 0.448 }, { x: 0.512, y: -0.128, z: 0.394 },
+          ]);
           this.addGlbProps(wrap);
           this.applyBayFit();
         });

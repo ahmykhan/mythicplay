@@ -163,6 +163,51 @@ export function fitModel(src: THREE.Object3D, fit: ModelFit): THREE.Group {
   return wrap;
 }
 
+/**
+   * Remove static propeller-blade faces merged into a GLB mesh: triangles
+   * facing along ±Z (disc plane) whose centroid sits in a thin slab at a
+   * hub's z and in the blade annulus (clear of the spinner cone). Fuselage
+   * and wing faces near the hubs have sideways/up normals, so they are
+   * untouched. `hubs` are in raw geometry coordinates. Returns faces cut.
+   */
+export function removeDiscBlades(root: THREE.Object3D, hubs: { x: number; y: number; z: number }[]): number {
+  let cut = 0;
+  const v = new THREE.Vector3();
+  root.traverse((o) => {
+    if (!(o instanceof THREE.Mesh)) return;
+    const geo = o.geometry;
+    const pos = geo.attributes.position;
+    const nor = geo.attributes.normal;
+    const idx = geo.index;
+    if (!pos || !nor || !idx) return;
+    const keep: number[] = [];
+    for (let f = 0; f < idx.count; f += 3) {
+      const a = idx.getX(f), b = idx.getX(f + 1), c = idx.getX(f + 2);
+      v.fromBufferAttribute(pos, a);
+      v.fromBufferAttribute(nor, a); // reuse v for first-vertex normal below via nz capture
+      const nzAbs = Math.abs(v.z);
+      let cx = 0, cy = 0, cz = 0;
+      for (const vi of [a, b, c]) {
+        v.fromBufferAttribute(pos, vi);
+        cx += v.x / 3; cy += v.y / 3; cz += v.z / 3;
+      }
+      let drop = false;
+      if (nzAbs > 0.65) {
+        for (const h of hubs) {
+          if (Math.abs(cz - h.z) < 0.035) {
+            const r = Math.hypot(cx - h.x, cy - h.y);
+            if (r > 0.05 && r < 0.14) { drop = true; break; }
+          }
+        }
+      }
+      if (drop) cut++;
+      else keep.push(a, b, c);
+    }
+    if (keep.length !== idx.count) geo.setIndex(keep);
+  });
+  return cut;
+}
+
 /** Load → clone → fit a slot asset; null when the slot has no usable file. */
 export async function instantiateModel(slot: ModelSlot, fit: ModelFit): Promise<THREE.Group | null> {
   const src = await loadModelAsset(slot);
