@@ -1071,7 +1071,7 @@ function maybeSwapLocomotive(group: THREE.Group) {
   group.traverse((o) => {
     if (o instanceof THREE.SpotLight || o instanceof THREE.Sprite) o.userData.keepOnModelSwap = true;
   });
-  attachModelSwap(group, "locomotive", { targetLength: CAR_LENGTHS[0], maxWidth: 3.0, maxHeight: 3.9 }, { hideAll: true });
+  attachModelSwap(group, "locomotive", { targetLength: CAR_LENGTHS[0], maxWidth: 3.0, maxHeight: 4.05 }, { hideAll: true });
 }
 
 export class TrainRig {

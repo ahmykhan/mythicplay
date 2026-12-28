@@ -18,10 +18,15 @@ is on, and only once per session.
 | File                  | Slot (file name)      | Source | License |
 |-----------------------|-----------------------|--------|---------|
 | Green Utility ATV     | `atv.glb`             | https://mint.gg/free-3d-models/green-utility-atv | CC0 1.0 |
-| FAB C-130 Hercules    | `plane.glb`           | https://sketchfab.com/3d-models/fab-2471-c-130-hercules-free-f5fae27c4270472fac399055699facb4 | CC BY 4.0 (see credit below) |
+| Cargo Transport Plane | `plane.glb`           | https://mint.gg/free-3d-models/cargo-transport-plane | CC0 1.0 |
 | Blue Freight Locomotive | `locomotive.glb`    | https://mint.gg/free-3d-models/blue-freight-diesel-locomotive | CC0 1.0 |
+
 | Pine Tree             | `pine.glb`            | https://mint.gg/free-3d-models/pine-tree | CC0 1.0 |
 | Basalt Column Rock    | `rock.glb`            | https://mint.gg/free-3d-models/basalt-column-rock | CC0 1.0 |
+
+All five slots are populated. (A higher-fidelity plane alternative exists —
+Sketchfab "FAB 2471 C-130 Hercules-Free" by KOG_THORNS, CC BY 4.0 — same
+slot/fit if a Sketchfab login is available later.)
 
 Per-slot notes:
 
@@ -33,11 +38,15 @@ Per-slot notes:
 - **`plane.glb`** — replaces only the drop plane's exterior; the enterable
   cargo-bay interior, ramp and jump sequence are untouched. Scaled to the
   placeholder's 22.6 m length (a real C-130 is larger; the flight path and
-  bay alignment are preserved instead). The exit pull-out camera may briefly
-  clip the tail cone.
+  bay alignment are preserved instead). Props are static (part of the
+  mesh). The exit pull-out camera may briefly clip the tail cone. Nose is
+  +Z as authored (tail fin at −Z), so yaw 0.
 - **`locomotive.glb`** — solid exterior shell over the existing loco (whose
-  cab interior, levers, colliders and exhaust/headlight beam stay). Scaled
-  to 11.4 m length, capped to the placeholder's width/height envelope.
+  cab interior, levers, colliders and exhaust/headlight beam stay). The
+  model is authored taller than the placeholder, so the height cap
+  (4.05 m = placeholder horn line) binds: ~10.4 m long, 2.8 m wide.
+  Nose (low tapered hood end) is +Z as authored, so yaw 0 — if it runs
+  cab-first in game, set yaw: Math.PI in train.ts.
 - **`pine.glb` / `rock.glb`** — a handful of showcase accents near the
   Sector 04 crossroads (−14, −30), scaled to match the existing vegetation
   size band. They have **no colliders** (walk-through) in this first slice.
@@ -63,7 +72,5 @@ automatic (bounding-box fit); the plane additionally uses `centerY` +
 
 ## Credits
 
-- Plane model: "FAB 2471 C-130 Hercules-Free" by **KOG_THORNS**, licensed
-  CC BY 4.0 — https://sketchfab.com/3d-models/fab-2471-c-130-hercules-free-f5fae27c4270472fac399055699facb4
-- ATV, locomotive, pine, rock: Mint (mint.gg), CC0 1.0 — no attribution
-  required, credited here anyway.
+- ATV (drivable variant), plane, locomotive, pine, rock: Mint (mint.gg),
+  CC0 1.0 — no attribution required, credited here anyway.
